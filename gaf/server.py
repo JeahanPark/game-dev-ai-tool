@@ -20,6 +20,7 @@ from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__, changes, cloudvoice, desktop, doors, launch, library, newproject, pickfolder, projects, remote_ops, tailnet
+from . import limits as limits_mod
 from .app import pid_alive, read_server
 from .dictation import Dictation, WAV_MAX_BYTES, STREAM_ID
 from .paths import Paths, _read_json
@@ -74,6 +75,8 @@ ROUTES = {
     "/api/outside": "POST",
     # GPT 받아쓰기의 API 키를 넣고 지운다(gaf/cloudvoice.py · 1.9.0) — PC에서만 · 키 값은 답 · 기록에 싣지 않는다.
     "/api/voice": "POST",
+    # 한도 모드를 바꾼다(gaf/limits.py · 1.18.0) — 엔진마다 아껴 쓰기 · 끝까지 쓰기 · 이 PC 의 모든 프로젝트. PC에서만 · 모드는 상태(`limits`)에 싣는다.
+    "/api/limits": "POST",
     # 총괄 명령(`gaf team` · `gaf assign` …). 세션은 접근 값 대신 자기 표(X-GAF-Session)로 부른다.
     "/api/tool": "POST",
     # 문: 엔진의 PreToolUse 훅(gaf/hook.py)이 「이 도구를 써도 되나」를 묻는다. 세션의 표로만 부른다.
@@ -93,7 +96,7 @@ ROUTES = {
 OUTSIDE_MAX = 64                         # 한 번에 승인 · 거두는 프로젝트 밖 폴더의 수
 # 사설망 앞단을 거쳐 온 요청(원격)이 쓰지 못하는 길 — 세션 길 · 끄기 · 기기 관리는 PC에서만 한다.
 LOCAL_ONLY = frozenset({"/api/tool", "/api/gate", "/api/shutdown", "/api/pair/start", "/api/devices",
-                        "/api/remote", "/api/remote/qr", "/api/voice", "/api/outside"})
+                        "/api/remote", "/api/remote/qr", "/api/voice", "/api/outside", "/api/limits"})
 # 등록하지 않은 기기에도 여는 길 — 화면 한 장과 앱 파일, 등록.
 REMOTE_OPEN = frozenset({("GET", "/"), ("GET", "/favicon.ico"), ("POST", "/api/pair")}
                         | {("GET", path) for path in OPEN_ASSETS})
@@ -1281,6 +1284,8 @@ class Server:
             raise RequestError(400, "action은 new · off · on · reset · model 중 하나다")
         if path == "/api/outside":
             return self._outside(c, data)
+        if path == "/api/limits":
+            return await self._limit_mode(c, data)
         if path == "/api/notices":
             if data.get("clear") is not True:
                 raise RequestError(400, "clear: true를 보낸다")
@@ -1432,6 +1437,26 @@ class Server:
         except OSError as exc:
             raise RequestError(500, f"적지 못했다: {type(exc).__name__}") from None
         return {"ok": True, "outside": view}
+
+    @staticmethod
+    async def _limit_mode(c, data) -> dict:
+        """한도 모드 하나를 바꾼다 — {"engine": claude|codex, "mode": save|full}(2026-11-30 사용자 · 1.18.0).
+
+        PC에서만(LOCAL_ONLY): 끝까지 쓰기는 계정에 사용 크레딧이 켜져 있으면 돈이 들 수 있다 — 프로젝트 밖 폴더의 승인 · 원격 켜기와
+        같은 줄에 둔다(원격 기기는 상태의 모드를 보기만 한다). 세션은 접근 값이 없어 이 길을 못 부르고 총괄 명령에도 없다 — 하는 쪽
+        (limits.set_mode)도 세션이 띄운 프로세스면 거절한다. 이 지휘자는 바로 따르고, 다른 프로젝트의 지휘자는 다음 점검(1분 안)에 따른다."""
+        if set(data) != {"engine", "mode"} or not all(isinstance(value, str) for value in data.values()):
+            raise RequestError(400, "engine(claude · codex)과 mode(save · full) 둘만 적는다")
+        try:
+            rows = await asyncio.to_thread(limits_mod.set_mode, data["engine"], data["mode"])
+        except ValueError as exc:
+            raise RequestError(400, str(exc)) from None
+        except PermissionError as exc:
+            raise RequestError(403, str(exc)) from None
+        except OSError as exc:
+            raise RequestError(500, f"적지 못했다: {type(exc).__name__}") from None
+        c.limit_mode_changed()
+        return {"ok": True, "mode": rows}
 
     def _file(self, value):
         try:

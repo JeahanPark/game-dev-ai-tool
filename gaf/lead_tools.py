@@ -244,6 +244,7 @@ _USAGE = """[명령 쓰는 법 — 지휘자가 붙인 글]
 | `gaf library take <칸>/<id>… [--to <폴더>]` | 필요한 글만 프로젝트 문서에 꺼낸다 |
 | `gaf role off <이름>` · `gaf role on <이름>` | 역할을 끄거나 켠다 |
 | `gaf role reset <이름>` | 역할을 새로 시작하게 한다(인계를 지난-인계로 옮기고 세션을 비운다) |
+| `gaf role set <이름> [--engine …] [--model …] [--effort …]` | 역할의 엔진 · 모델 · 세기를 바꾼다(주지 않은 것은 그대로 · 다음 일부터 · 지금 값과 고를 수 있는 모델은 `gaf team` 에 나온다 · 총괄 자신은 못 바꾼다) |
 
 {long_text}
 - 같은 실수가 되풀이되면 역할 글 · 공통 글에 줄을 더하기 전에 그 실수를 잡는 시험 · lint · 검증 스크립트를 만들게 하고 `gaf check add` 로 기본 검사에 올린다(사람이 승인해야 들어간다). 그 뒤 모든 일에서 바뀐 파일에 맞춰 스스로 돈다.
@@ -326,6 +327,7 @@ _TOOLS_USAGE = """[도구 쓰는 법 — 지휘자가 붙인 글]
 | `mcp__gaf__library_take`(items · to) | 필요한 글만 프로젝트 문서에 꺼낸다 |
 | `mcp__gaf__role_off`(name · off) | 역할을 끄거나 켠다 |
 | `mcp__gaf__reset_role`(name) | 역할을 새로 시작하게 한다(인계를 지난-인계로 옮기고 세션을 비운다) |
+| `mcp__gaf__set_role`(name · engine · model · effort) | 역할의 엔진 · 모델 · 세기를 바꾼다(주지 않은 것은 그대로 · 다음 일부터 · 지금 값과 고를 수 있는 모델은 `mcp__gaf__team` 에 나온다 · 총괄 자신은 못 바꾼다) |
 
 - 같은 실수가 되풀이되면 역할 글 · 공통 글에 줄을 더하기 전에 시험 · lint · 검증 스크립트를 만들게 하고 `mcp__gaf__check_add`로 기본 검사에 올린다(사람이 승인해야 들어간다). 그 뒤 모든 일에서 바뀐 파일에 맞춰 스스로 돈다.
 - 약속한 파일은 expect 로 적는다. 지휘자는 파일의 존재 · 비어 있지 않음 · 이번 일의 수정을 확인한다(내용은 보지 않는다).
@@ -484,6 +486,23 @@ def peer_team_text(conductor, sender: str) -> str:
     return "\n".join(lines)
 
 
+def models_text(conductor) -> list[str]:
+    """이 PC 에서 쓸 수 있는 엔진마다 고를 수 있는 모델과 받는 세기(1.18.0 — 총괄이 set_role 로 바꿀 때 고른다).
+
+    지휘자가 이미 읽어 둔 목록만 싣는다(conductor.known_models — 엔진에 새로 묻지 않는다). 못 읽었으면 이름을 그대로 적게 한다."""
+    known = getattr(conductor, "known_models", None)      # 시험의 가짜 지휘자에는 없다
+    if known is None:
+        return []
+    rows = []
+    for name in sorted(conductor.engines):
+        engine = conductor.engines[name]
+        if not engine.available()[0]:
+            continue
+        models = " · ".join(f"{item['id'] or '엔진 기본'}({'/'.join(item['efforts']) or '세기 없음'})" for item in known(name))
+        rows.append(f"- {name} — 모델 {models or '아직 못 읽음(이름을 그대로 적는다)'} · 세기 {' · '.join(getattr(engine, 'efforts', EFFORTS))}")
+    return ["고를 수 있는 엔진 · 모델(바꾸기: set_role — 괄호 안은 그 모델이 받는 세기):", *rows] if rows else []
+
+
 def team_text(conductor, sender: str | None) -> str:
     """역할마다 한 줄 + 켜 둔 외부 도구. 총괄 자신은 빼고 보여 준다(맡길 수 있는 곳만). 총괄이 아닌 역할이 치면 peer_team_text."""
     asker = conductor.roles.get(sender) if sender else None
@@ -506,7 +525,9 @@ def team_text(conductor, sender: str | None) -> str:
             parts.append(f"· 마지막 {last.get('task')} {TASK_WORDS.get(last.get('status'), last.get('status'))}: "
                          f"{str(last.get('summary') or '')[:80]}")
             parts.append("· 확인 " + verify_word(last.get("verify"), last.get("reviewed", False)))
-        parts.append(f"· {view.get('engine')}/{view.get('model')} · 쓰기 {', '.join(view.get('write') or []) or '없음'}")
+        # 엔진 · 모델 · 세기(1.18.0) — 총괄이 set_role 로 바꾸기 전에 지금 값을 본다(빈 것은 엔진이 제 기본을 쓴다)
+        parts.append(f"· 엔진 {view.get('engine')} · 모델 {view.get('model') or '엔진 기본'} · 세기 {view.get('effort') or '엔진 기본'}"
+                     f" · 쓰기 {', '.join(view.get('write') or []) or '없음'}")
         sandbox = conductor._sandbox_dirs(conductor.roles[view["name"]])
         if sandbox:
             parts.append(f"· 샌드박스 {', '.join(sandbox)}")
@@ -524,6 +545,7 @@ def team_text(conductor, sender: str | None) -> str:
         lines.append("(역할이 없다 — `new_role` 도구로 만든다)")
     else:
         lines.append("(맡긴 일은 줄에 서고 차례가 되면 스스로 시작한다 — 깨우거나 확인할 필요가 없다. 끝나면 「일 끝」 글이 온다.)")
+    lines += models_text(conductor)
     tools = [tool for tool in conductor.config.tools if isinstance(tool, dict) and tool.get("on")]
     if tools:
         lines.append("")
@@ -677,6 +699,18 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
             return "오류: off 는 true 또는 false 다"
         outcome = conductor.set_role_off(args.get("name"), off, by=sender)
         return f"역할 「{outcome['role']}」을 {'껐다' if off else '켰다'}" if outcome.get("ok") else _fail(outcome)
+
+    async def set_role(args: dict[str, Any]) -> str:
+        outcome = conductor.set_role(args.get("name"), engine=args.get("engine"), model=args.get("model"),
+                                     effort=args.get("effort"), by=sender)
+        if not outcome.get("ok"):                 # 값이 틀렸으면 고를 수 있는 것을 같이 보인다(엔진마다 모델 · 세기)
+            choices = models_text(conductor)[1:] if outcome.get("choices") else []
+            return _fail(outcome) + ("\n고를 수 있는 것:\n" + "\n".join(choices) if choices else "")
+        text = (f"역할 「{outcome['role']}」: 엔진 {outcome['engine']} · 모델 {outcome['model'] or '엔진 기본'} · "
+                f"세기 {outcome['effort'] or '엔진 기본'} — 다음 일부터 쓴다")
+        if outcome.get("note"):
+            text += f"({outcome['note']})"
+        return text + (" · 지금 도는 턴은 앞 설정 그대로 끝난다" if outcome.get("busy") else "")
 
     async def reset_role(args: dict[str, Any]) -> str:
         outcome = await conductor.reset_role(args.get("name"))
@@ -881,6 +915,14 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
                         ["name", "off"]), _safe(role_off)),
         ToolDef("reset_role", "역할을 「새로 시작」하게 한다: 인계를 지난-인계로 옮기고 세션을 비운다. 일하는 중이면 안 된다.",
                 _schema({"name": role_name}, ["name"]), _safe(reset_role)),
+        ToolDef("set_role", "역할의 엔진 · 모델 · 세기를 바꾼다(지휘자가 역할 글 머리말을 고친다 · 주지 않은 것은 그대로). 도는 턴은 그대로 두고 "
+                "다음 일부터 쓴다. 지금 값과 고를 수 있는 모델은 team 에 나온다. 총괄 자신 · 쓰기 범위는 바꾸지 못한다(사람이 화면에서).",
+                _schema({"name": role_name,
+                         "engine": _text("엔진(선택 · team 의 「고를 수 있는 엔진」 · 바꾸고 model 을 비워 두면 그 엔진의 기본 모델)"),
+                         "model": _text("모델 이름(선택 · 빈 글이면 엔진 기본)"),
+                         "effort": {"type": "string", "enum": ["", *dict.fromkeys((*EFFORTS, *CodexEngine.efforts))],
+                                    "description": "세기(선택 · 빈 글이면 엔진 기본 · ultra 는 GPT 만)"}},
+                        ["name"]), _safe(set_role)),
         ToolDef("job_run", "긴 명령을 배경 일로 띄운다. 번호를 받으면 답을 마친다. 끝나면 종료 코드와 출력의 끝이 글로 온다.",
                 _schema({"command": _text("돌릴 명령"), "name": _text("이름(선택)"), "cwd": _text("작업 폴더(선택)"),
                          "shell": {"type": "string", "enum": ["", "bash", "powershell"]},

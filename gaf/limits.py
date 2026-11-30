@@ -1,12 +1,15 @@
-"""엔진과 읽기 전용 캐시에서 한도 관찰을 고른다."""
+"""엔진과 읽기 전용 캐시에서 한도 관찰을 고른다 · 한도 모드(끝까지 쓰기 · 아껴 쓰기 — 사람이 이 PC 에 정한다)를 읽고 쓴다."""
 from __future__ import annotations
 
+import datetime
 import json
 import math
 import os
 import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
+
+from .paths import _atomic_json, _read_json, file_lock, run_dir
 
 
 @dataclass
@@ -83,6 +86,118 @@ def judge(limit: Limit, hold: float, stop: float) -> str:
     if limit.pct >= hold:
         return "hold"
     return "ok"
+
+
+# 창이 어느 모델의 일에 걸리나(2026-11-30). 11-30 08:45 이 PC 의 진짜 프로젝트에서 Claude 의 `seven_day_overage_included` 96% 가
+# 왔을 때(주간 전체 seven_day 는 61%) 지휘자가 그 엔진 전체를 보류해 Sonnet 을 쓰는 역할 셋의 새 일까지 멈췄다. 그 창은 모델마다의
+# 주간 몫이다 — 근거는 SDK 0.2.180 에 묶인 CLI(claude_agent_sdk/_bundled/claude.exe)의 글: 이름표 {five_hour:"5-hour limit",
+# seven_day:"weekly limit", seven_day_opus:"Opus limit", seven_day_sonnet:"Sonnet limit", seven_day_overage_included:"Fable limit",
+# overage:"usage credit limit"} · 스키마 설명 「…overage-included weekly (per-model bucket…」 · 한도가 어느 모델에 걸리는지 보는
+# 함수(seven_day_opus 는 Opus 모델 · seven_day_sonnet 은 Sonnet 모델 · seven_day_overage_included 는 Fable 급 모델 목록에 든 모델만).
+# 같은 CLI 의 다른 목록에는 다른 제품의 창(seven_day_cowork · seven_day_omelette · seven_day_oauth_apps …)도 있다 — 서버는 새 이름을
+# 글자 그대로 보낸다(SDK 의 RateLimitType 에는 아직 seven_day_overage_included 도 없다). 그래서 모르는 창은 사용률로 막지 않는다:
+# 다른 제품의 몫이 이 틀의 역할을 막으면 안 되고, 앞으로 생길 이름이 누구에게 걸리는지는 모른다. 다만 원래 상태가 rejected 인
+# 관찰은 창 이름을 몰라도 멈춘다(gates) — 진짜로 거절됐으면 일을 보내도 거절된다.
+ACCOUNT_WINDOWS = frozenset({"five_hour", "seven_day", "overage"})
+MODEL_WINDOWS = {"seven_day_opus": ("opus",), "seven_day_sonnet": ("sonnet",),
+                 "seven_day_overage_included": ("fable", "mythos")}
+
+
+def per_model(window: str, engine: str = "claude") -> bool:
+    """모델마다의 창인가(Claude 엔진만 — 다른 엔진의 창 이름에는 이 규칙을 대지 않는다)."""
+    return engine == "claude" and window in MODEL_WINDOWS
+
+
+def applies(window: str, model: str | None, engine: str = "claude") -> bool:
+    """그 창의 사용률이 이 모델의 새 일을 막나.
+
+    Claude 가 아닌 엔진(Codex 는 창 길이로 이름을 짓는다 — seven_day · five_hour · 60m · primary)은 창이 다 걸린다(지금 동작).
+    모델이 빈 글(역할 글의 model: 이 비어 엔진 기본을 쓴다 — 어느 모델인지 모른다)이면 모델마다의 창도 걸리는 것으로 본다(조심하는 쪽).
+    """
+    if engine != "claude" or window in ACCOUNT_WINDOWS:
+        return True
+    marks = MODEL_WINDOWS.get(window)
+    if marks is None:
+        return False                                  # 모르는 창 — 사용률로는 아무도 막지 않는다(위 까닭)
+    name = (model or "").strip().lower()
+    return not name or any(mark in name for mark in marks)
+
+
+def gates(limit: Limit, model: str | None) -> bool:
+    """이 관찰이 그 모델의 문(보류 · 멈춤)에 드나 — 걸리는 창이거나, 모르는 창이 진짜로 거절됐을 때(rejected)."""
+    if applies(limit.window, model, limit.engine):
+        return True
+    return limit.raw_status == "rejected" and not per_model(limit.window, limit.engine)
+
+
+# 한도 모드(1.18.0 — 2026-11-30 사용자 「한도를 100% 다 쓸 수 있는 모드랑 지금처럼 … 한도가 걸렸을 때 멈췄다가 다시 진행하는 모드」).
+# save(아껴 쓰기 · 기본 · 그 전의 동작) = 보류 기준(limits.<엔진>_hold_pct)에서 새 일을 보류하고 풀리면 이어 간다.
+# full(끝까지 쓰기) = 보류 기준에서 세우지 않고 멈춤 기준(_stop_pct) · 거절(rejected)까지 새 일을 시작한다 — 멈춘 뒤는 두 모드가 같다.
+# 엔진마다 하나 · 이 PC 의 모든 프로젝트에 걸린다(한도는 계정 하나를 같이 쓴다) — 그래서 프로젝트의 gaf.json 이 아니라 접근 값 폴더
+# (paths.run_dir — 세션이 읽지도 쓰지도 못한다)의 limits.json 에 적는다. 바꾸는 것은 사람이다(PC 화면의 설정 · 사람의 터미널): 계정에
+# 사용 크레딧이 켜져 있으면 끝까지 쓰기에서 100% 를 넘는 순간 돈이 들 수 있다 — 이 틀은 크레딧을 켜고 끄지 않는다.
+MODES = ("save", "full")
+MODE_ENGINES = ("claude", "codex")
+MODE_FILE = "limits.json"
+_mode_seen: tuple | None = None          # (파일 경로, 파일의 표, 읽은 모드) — 표가 그대로면 다시 읽지 않는다
+
+
+def _mode_stamp(target: Path) -> tuple | None:
+    """파일의 표(없으면 None). 바꿔치기 쓰기는 새 파일을 둔다 — save ↔ full 은 글자 수가 같아 크기만으로는 모른다(번호 · 시각도 본다)."""
+    try:
+        info = target.stat()
+    except OSError:
+        return None
+    return info.st_ino, info.st_mtime_ns, info.st_size
+
+
+def _mode_rows(data) -> dict[str, str]:
+    written = data.get("mode") if isinstance(data, dict) else None
+    written = written if isinstance(written, dict) else {}
+    return {engine: written[engine] if written.get(engine) in MODES else "save" for engine in MODE_ENGINES}
+
+
+def modes() -> dict[str, str]:
+    """엔진마다의 한도 모드. 파일이 없거나 깨졌거나 모르는 값이면 save.
+
+    지휘자가 판정마다 부른다 — 파일의 표(번호 · 시각 · 크기)가 그대로면 다시 읽지 않는다. 다른 프로세스(다른 프로젝트의 지휘자 ·
+    사람의 터미널)가 바꾸면 표가 바뀌어 다음 부름에 바로 따른다. 있는데 못 읽은 것(쥐고 있는 순간 · 깨짐)은 쥐어 두지 않는다."""
+    global _mode_seen
+    target = run_dir() / MODE_FILE
+    stamp = _mode_stamp(target)
+    seen = _mode_seen
+    if seen is not None and seen[0] == target and seen[1] == stamp:
+        return dict(seen[2])
+    data = _read_json(target) if stamp is not None else None
+    found = _mode_rows(data)
+    _mode_seen = (target, stamp, found) if stamp is None or data is not None else None
+    return dict(found)
+
+
+def mode(engine: str) -> str:
+    """그 엔진의 한도 모드 — 모르는 엔진(시험의 fake 등)은 save."""
+    return modes().get(engine, "save")
+
+
+def set_mode(engine: str, value: str) -> dict[str, str]:
+    """그 엔진의 한도 모드를 바꾼다(사람만) → 바꾼 뒤의 엔진마다의 모드.
+
+    세션이 띄운 프로세스(환경에 GAF_SESSION — 지휘자가 세션 · 배경 일 · 검사를 띄울 때 넣는다)면 PermissionError: 세션의 셸이
+    `python -c "…"` 로 이 함수를 바로 부르는 꼴은 셸의 문이 이름으로 다 막지 못한다(gaf/rea/state.py 의 human_only 와 같은 까닭)."""
+    if os.environ.get("GAF_SESSION"):
+        raise PermissionError("한도 모드를 바꾸는 것은 사람이 한다(PC 화면의 설정 · 사람의 터미널) — 세션이 띄운 프로세스에서는 하지 않는다")
+    if not isinstance(engine, str) or engine not in MODE_ENGINES:
+        raise ValueError(f"모르는 엔진이다: {engine!r}(쓸 수 있는 것: {' · '.join(MODE_ENGINES)})")
+    if not isinstance(value, str) or value not in MODES:
+        raise ValueError(f"모르는 모드다: {value!r}(쓸 수 있는 것: save(아껴 쓰기) · full(끝까지 쓰기))")
+    global _mode_seen
+    target = run_dir() / MODE_FILE
+    with file_lock(target):
+        rows = _mode_rows(_read_json(target))
+        rows[engine] = value
+        _atomic_json(target, {"mode": rows, "at": datetime.datetime.now().astimezone().isoformat(timespec="seconds")})
+    _mode_seen = None
+    return rows
 
 
 def free_ram_mb() -> int | None:

@@ -29,7 +29,7 @@ from .server import IMAGE_LIMIT, IMAGE_TYPES, Server
 STATUS_WORDS = {"idle": "쉼", "working": "일하는 중", "waiting": "기다림", "blocked": "막힘", "off": "꺼짐"}
 TOOL_TIMEOUT = 90           # 총괄 명령을 기다리는 시간(초) — stop 은 도는 턴이 끝나기를 30초까지 기다린다
 SHUTDOWN_WAIT_STEP = 2.0     # 비었는지 다시 청하는 간격(초)
-SESSION_ONLY = "team · send(= SendMessage) · assign · tell · result · ask · show · commit · push · custom · stop <역할> · role new|off|on|reset · library list|show|take · check list|add|remove · job run|list|out|stop · research run"
+SESSION_ONLY = "team · send(= SendMessage) · assign · tell · result · ask · show · commit · push · custom · stop <역할> · role new|off|on|reset|set · library list|show|take · check list|add|remove · job run|list|out|stop · research run"
 PORT_IN_USE = (48, 98, 10048)   # 「주소를 이미 쓰고 있다」의 오류 번호(macOS · Linux · Windows)
 START_LOCK_SECONDS = 30          # 같은 프로젝트의 다른 serve 가 뜨는 것을 기다리는 시간
 WIKI_IGNORE = "wiki/.obsidian/workspace*.json"
@@ -219,6 +219,10 @@ def _parser():
     for action in ("off", "on", "reset"):
         child = command(action, {"off": "역할을 끈다", "on": "역할을 켠다", "reset": "역할을 새로 시작한다"}[action], actions)
         child.add_argument("name", metavar="이름")
+    setting = command("set", "역할의 엔진 · 모델 · 세기를 바꾼다(주지 않은 것은 그대로 · 빈 글은 엔진 기본 · 다음 일부터 — 총괄 세션은 총괄 자신을 못 바꾼다)", actions)
+    setting.add_argument("name", metavar="이름")
+    for option in ("engine", "model", "effort"):
+        setting.add_argument("--" + option, metavar="값")
     shelf = commands.add_parser("library", help="서랍을 보고 필요한 글만 꺼낸다")
     actions = shelf.add_subparsers(dest="action", required=True)
     listing = command("list", "서랍 목록을 본다", actions)
@@ -262,6 +266,12 @@ def _parser():
     command("status", "REA · Node · Ghidra(판까지) · Java 가 이 PC 에 있는지와 켰는지를 본다", actions)
     command("on", "REA 를 이 PC 에 (없으면) 깔고 켠다 — 맞는 Node 가 없으면 Node 도 받는다(인터넷 · 사람만)", actions)
     command("off", "REA 를 이 PC 에서 끈다 — 깐 것은 그대로 둔다(사람만)", actions)
+    usage = command("limits", "한도 모드(엔진마다 · 이 PC 의 모든 프로젝트)와 엔진마다의 한도를 본다 · "
+                    "`limits mode <claude|codex> <save|full>` 로 모드를 바꾼다 — save 는 아껴 쓰기(보류 기준에서 새 일을 보류) · "
+                    "full 은 끝까지 쓰기(한도가 찰 때까지) — 사람만")
+    usage.add_argument("action", nargs="?", default="status", choices=["status", "mode"], metavar="mode")
+    usage.add_argument("engine", nargs="?", choices=["claude", "codex"], metavar="엔진")
+    usage.add_argument("value", nargs="?", choices=["save", "full"], metavar="모드")
     return parser
 
 
@@ -462,6 +472,51 @@ def _rea(args):
             return 1
     rea_state.enable()
     print("REA 를 켰다 — REA 를 맡은 역할이 지휘자를 거쳐 쓴다. 끄기: python -m gaf rea off")
+    return 0
+
+
+LIMIT_MODE_WORDS = {"save": "아껴 쓰기", "full": "끝까지 쓰기"}
+LIMIT_WORDS = {"ok": "여유 있음", "hold": "새 일 보류", "stop": "멈춤", "unknown": "모름"}     # 화면의 사용량 줄과 같은 말
+CREDIT_WARNING = "계정에 사용 크레딧이 켜져 있으면 100% 뒤에 돈이 들 수 있다"
+
+
+def _limits(paths, args):
+    """한도 모드의 사람 쪽 명령(1.18.0) — 엔진마다의 모드와 한도를 한 줄씩 본다 · 모드를 바꾼다(지휘자가 떠 있지 않아도 된다).
+
+    모드는 이 PC 의 모든 프로젝트에 걸린다(gaf/limits.py). 바꾸는 것은 사람이 터미널에서 친 이 명령이 곧 승인이다(`gaf rea on` 과 같다)
+    — 세션이 띄운 프로세스면 limits.set_mode 가 거절한다. 한도는 그 프로젝트의 지휘자가 마지막에 적은 상태(state.json)에서 읽는다."""
+    from . import limits as limits_mod
+    if args.action == "mode":
+        limits_mod.set_mode(args.engine, args.value)
+        word = f"{args.engine} 를 {LIMIT_MODE_WORDS[args.value]}({args.value})로 바꿨다"
+        print(word + (f" — {CREDIT_WARNING}" if args.value == "full" else ""))
+        print("이 PC 의 모든 프로젝트에 걸린다 — 떠 있는 지휘자는 다음 점검(1분 안)에 따른다")
+        return 0
+    from .config import DEFAULTS
+    try:
+        marks = load_config(paths).limits if paths.config.is_file() else DEFAULTS["limits"]
+    except ConfigError:
+        marks = DEFAULTS["limits"]
+    shown = (_read_json(paths.state) or {}).get("limits")
+    shown = shown if isinstance(shown, dict) else {}
+    for engine in limits_mod.MODE_ENGINES:
+        hold = float(marks.get(f"{engine}_hold_pct", marks["claude_hold_pct"]))
+        stop = float(marks.get(f"{engine}_stop_pct", marks["claude_stop_pct"]))
+        current = limits_mod.mode(engine)
+        line = f"{engine}: {LIMIT_MODE_WORDS[current]}({current}) — " + (
+            f"한도가 찰 때까지 계속한다({stop:g}% 에서 멈춘다) · {CREDIT_WARNING}" if current == "full"
+            else f"{hold:g}% 에서 새 일을 보류하고 풀리면 이어 간다")
+        view = shown.get(engine)
+        if isinstance(view, dict):                    # 그 엔진을 쓰는 역할이 없거나 지휘자를 띄운 적이 없으면 한도는 적지 않는다
+            pct, status = view.get("pct"), view.get("status")
+            if type(pct) in (int, float):
+                over = current == "full" and status == "ok" and pct >= hold
+                window = view.get("label") or {"seven_day": "주간", "five_hour": "5시간"}.get(view.get("window"), view.get("window"))
+                line += f" · {window} {pct:g}%({'끝까지 쓰는 중' if over else LIMIT_WORDS.get(status, status)})"
+            else:
+                line += " · 한도는 아직 못 읽음"
+        print(line)
+    print("바꾸기: python -m gaf limits mode <claude|codex> <save|full> — 이 PC 의 모든 프로젝트에 걸린다(사람만)")
     return 0
 
 
@@ -912,6 +967,8 @@ def _tool_request(args):
         return "research", plan
     if command == "rea":
         return None                              # REA 를 보고 깔고 켜고 끄는 것은 사람만 한다(역할은 rea_tools · rea_call 로 쓴다)
+    if command == "limits":
+        return None                              # 한도 모드는 사람만 보고 바꾼다(끝까지 쓰기는 돈이 들 수 있다 — 1.18.0)
     if command == "job":
         if args.action == "run":
             return "job_run", {"command": _body(args.job_command, args.file), "name": args.name, "cwd": args.cwd,
@@ -959,6 +1016,9 @@ def _tool_request(args):
             return "new_role", data
         if args.action in ("off", "on"):
             return "role_off", {"name": args.name, "off": args.action == "off"}
+        if args.action == "set":
+            return "set_role", {"name": args.name, **{key: getattr(args, key) for key in ("engine", "model", "effort")
+                                                       if getattr(args, key) is not None}}
         return "reset_role", {"name": args.name}
     return None
 
@@ -1129,7 +1189,8 @@ def _remote(args, paths):
         return _shutdown(record, args.wait)
     if command == "inbox":
         return _inbox(record, paths, args)
-    if command in ("team", "tell", "send", "result", "job", "commit", "push", "custom"):  # 사람이 친 총괄 명령(보낸 이 없음)
+    if command in ("team", "tell", "send", "result", "job", "commit", "push", "custom") or (command == "role" and args.action == "set"):
+        # 사람이 친 총괄 명령(보낸 이 없음) — `role set` 은 총괄의 set_role 과 같은 길이다(1.18.0 · 사람은 총괄도 바꾼다)
         if command == "result" and args.wait is not None:
             waited = _wait_task(record, args.task, args.wait)
             if waited is not None:
@@ -1403,6 +1464,8 @@ def main(argv: list[str] | None = None) -> int:
         # 둘 다 안 적은 것만 쓰는 법 오류(종료 2)다. `--duty "  "` 처럼 빈 글을 적은 것은 전처럼 지휘자가 거절한다(종료 1).
         if args.command == "role" and args.action == "new" and args.duty is None and not args.template:
             parser.usage_error("--duty 또는 --from 가운데 하나는 꼭 적는다")
+        if args.command == "role" and args.action == "set" and all(getattr(args, key) is None for key in ("engine", "model", "effort")):
+            parser.usage_error("--engine · --model · --effort 가운데 바꿀 것을 하나 이상 적는다")
         if args.command == "serve" and args.port is not None and not 0 <= args.port <= 65535:
             parser.usage_error("포트는 0~65535여야 한다")
         if args.command == "remote" and args.serve_port is not None and not 1 <= args.serve_port <= 65535:
@@ -1412,6 +1475,9 @@ def main(argv: list[str] | None = None) -> int:
                 parser.usage_error("--public 은 사설망 선택사항과 같이 쓰지 않는다")
             if args.funnel_port is not None and (not args.public or args.funnel_port not in tailnet.FUNNEL_PORTS):
                 parser.usage_error("포트는 --public 과 함께 443 · 8443 · 10000 중 하나를 쓴다")
+        if args.command == "limits" and (args.engine is None or args.value is None if args.action == "mode"
+                                         else args.engine is not None or args.value is not None):
+            parser.usage_error("모드를 바꾸려면 `limits mode <claude|codex> <save|full>` · 보기는 `limits` 만 친다")
         if ((args.command == "projects" and args.action == "forget" and args.folder is None)
                 or (args.command == "remote" and args.action == "forget" and not args.device)):
             parser.usage_error("무엇을 뺄지 적는다")
@@ -1470,6 +1536,8 @@ def main(argv: list[str] | None = None) -> int:
             return _voice(args.action)
         if args.command == "rea":
             return _rea(args)
+        if args.command == "limits":
+            return _limits(paths, args)
         if args.command == "setup":
             return firstrun.setup(args.root, no_shortcut=args.no_shortcut, no_open=args.no_open, codex=args.codex, ask=args.ask)
         if args.command == "open":

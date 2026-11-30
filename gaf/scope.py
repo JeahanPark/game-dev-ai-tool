@@ -71,6 +71,14 @@ _REA_SWITCH = re.compile(r"gaf\.rea[\s\S]{0,80}(?:state|setup|enable|install)"
                          r"|\bgaf\b[\s\S]{0,20}\brea\b[\"']?\s+[\"']?(?:on|off)\b"
                          r"|\b_rea\s*\(", re.IGNORECASE)
 REA_REASON = "REA 를 이 PC 에 깔고 켜고 끄는 것은 사람이 한다(화면의 승인 카드 · 사람의 터미널) — 세션은 rea_tools · rea_call 로 쓰기만 한다"
+# 한도 모드(끝까지 쓰기 · 아껴 쓰기 — 1.18.0)도 사람이 바꾼다 — 끝까지 쓰기는 계정에 사용 크레딧이 켜져 있으면 돈이 들 수 있다. REA 와 같은 꼴로
+# 이름만 본다(명령줄 · 함수를 바로 부르는 꼴 · 따옴표로 싼 꼴). 하는 쪽(gaf/limits.py 의 set_mode)도 세션이 띄운 프로세스면 거절한다 —
+# 이 문은 세션의 표를 지운 프로세스(`env -i` 등)로 사람의 명령인 척하는 꼴 가운데 알아볼 수 있는 것을 더 막는다. 보기(`gaf limits`)는 지난다
+# (명령줄이 세션이면 「사람만」으로 거절한다).
+_LIMITS_SWITCH = re.compile(r"\bgaf\b[\s\S]{0,40}\blimits\b[\s\S]{0,60}\bset_mode\b"
+                            r"|\bgaf\b[\s\S]{0,20}\blimits\b[\"']?\s+[\"']?mode\b"
+                            r"|\b_limits\s*\(", re.IGNORECASE)
+LIMITS_REASON = "한도 모드(끝까지 쓰기 · 아껴 쓰기)는 사람이 바꾼다(PC 화면의 설정 · 사람의 터미널) — 세션은 바꾸지 않는다"
 # PC 를 사설망 · 인터넷에 여는 일(Tailscale 의 serve · funnel · 설정)은 사람이 한다(11-16 공개 길) — 세션이 스스로 넘김을 걸면
 # 등록한 기기만 들이는 문은 그대로여도, 공개 문의 따로 둔 한도를 비켜 지휘자의 본 포트가 인터넷에 놓인다.
 # 읽기만 하는 것(`tailscale status` · `ip` · `version`)은 그대로 둔다. 알아볼 수 있는 꼴만 막는다(스크립트 속의 호출은 못 막는다).
@@ -1008,6 +1016,8 @@ def check_tool(tool_name, tool_input, *, write, root, bash_deny, rea: str | None
             return False, RESEARCH_REASON
         if _REA_SWITCH.search(command):
             return False, REA_REASON
+        if _LIMITS_SWITCH.search(command):
+            return False, LIMITS_REASON
         if _TAILNET_COMMAND.search(command):
             return False, TAILNET_REASON
         pattern = bash_denied(command, bash_deny)

@@ -101,7 +101,11 @@ SHOW_CAPTION_MAX = 2000
 UPLOADS_MAX = 2 * 1024**3
 UPLOADS_KEEP = 3 * 1024**3 // 2
 STATUS_WORDS = {"done": "끝", "problem": "문제 있음", "blocked": "막힘", "stopped": "멈춤", "interrupted": "중단"}
-WINDOW_WORDS = {"seven_day": "주간", "five_hour": "5시간"}
+WINDOW_WORDS = {"seven_day": "주간", "five_hour": "5시간", "overage": "사용 크레딧", "seven_day_opus": "Opus 주간",
+                "seven_day_sonnet": "Sonnet 주간", "seven_day_overage_included": "Fable 주간"}
+# 모델마다의 창(gaf/limits.py 의 MODEL_WINDOWS)이 누구의 새 일을 막는지 — 보류 · 알림 글에 밝힌다(2026-11-30: Fable 주간 96% 가
+# Sonnet 역할까지 보류했던 결함을 고치며 — 엔진 전체의 보기에 그 창이 보여도 다른 모델의 역할은 일한다).
+WINDOW_WHO = {"seven_day_opus": "Opus 를", "seven_day_sonnet": "Sonnet 을", "seven_day_overage_included": "Fable 을"}
 NUDGE = "team/{role}/인계.md 를 고쳐라({handoff_items}). 고친 뒤 '인계 고침'이라고만 답해라.".replace("{handoff_items}", " · ".join(roles_mod.HANDOFF_ITEMS))
 ROLL_NOTE = ("[지휘자 알림 — 사람의 말이 아니다] 문맥이 커져서 곧 이 대화를 압축한다. team/{role}/인계.md 에 "
              "{handoff_items}(맡겨 둔 일 번호 포함)과, 압축 뒤에도 꼭 알아야 할 것(이름 · 숫자 · 경로)을 "
@@ -466,6 +470,7 @@ class Conductor(rea_host.ReaHost):
         self._decision_n = 0
         self._limits: dict[str, dict[str, limits_mod.Limit]] = {}      # 엔진 → 창 → 관찰
         self._limit_shown: dict[str, tuple] = {}
+        self._limit_gates: dict[str, tuple] = {}       # 엔진 → 창마다의 판정(모델마다의 창이 풀리면 보기가 그대로여도 깨운다)
         self._accounts: dict[str, dict[str, str | None]] = {}
         self._account_read: set[str] = set()         # 세션에서 구독은 엔진마다 한 번만 읽는다.
         self._account_locks: dict[str, asyncio.Lock] = {}
@@ -752,16 +757,17 @@ class Conductor(rea_host.ReaHost):
     def _effective(self, role: Role) -> tuple[Role, str]:
         """처음 엔진이 보류 · 멈춤일 때만 쓸 수 있는 대체 엔진을 고른다. 모름이면 처음 값을 쓴다."""
         fallback = role.fallback
-        status, _ = self._limit_gate(role.engine)
+        status, _ = self._limit_gate(role.engine, role.model)   # 모델마다의 창은 그 역할의 모델로 본다(2026-11-30)
         if not fallback or status not in ("hold", "stop"):
             return role, ""
         name = fallback["engine"]
         engine = self.engines.get(name)
-        if engine is None or not engine.available()[0] or self._limit_gate(name)[0] in ("hold", "stop"):
-            return role, ""
-        effective = replace(role, engine=name, model=fallback.get("model", roles_mod.default_model(self.config, name)),
+        model = fallback.get("model", roles_mod.default_model(self.config, name))
+        if engine is None or not engine.available()[0] or self._limit_gate(name, model)[0] in ("hold", "stop"):
+            return role, ""                           # 대체 쪽은 대체 쪽의 모델로 본다
+        effective = replace(role, engine=name, model=model,
                             effort=fallback.get("effort", role.effort if role.effort in engine.efforts else None))
-        view = self._limit_view(role.engine)
+        view = self._limit_view(role.engine, role.model)
         original = ENGINE_NAMES.get(role.engine, role.engine)
         window = WINDOW_WORDS.get(view["window"], view["window"])
         pct = "?" if view["pct"] is None else f"{view['pct']:g}"
@@ -1278,6 +1284,73 @@ class Conductor(rea_host.ReaHost):
         self.store.emit("role.changed", role=name, engine=w.role.engine, model=model, effort=effort, off=w.role.off)
         self._touch()
         return {"ok": True, "role": name, "model": model, "effort": effort}
+
+    def known_models(self, engine: str) -> list[dict[str, Any]]:
+        """그 엔진이 고를 수 있다고 알려 준 모델(이미 읽은 것만 — 새로 묻지 않는다): 화면의 모델 고르기가 읽어 둔 것 · 없으면 엔진이 계정을
+        읽을 때 같이 받아 둔 것(Claude 는 켤 때 · Codex 는 한도 조회 때). 둘 다 없으면 빈 목록."""
+        return list(self._models.get(engine) or getattr(self.engines.get(engine), "models", None) or [])
+
+    def set_role(self, name, *, engine=None, model=None, effort=None, by: str | None = None) -> dict:
+        """역할의 엔진 · 모델 · 세기를 바꾼다(1.18.0 — 총괄의 도구 `set_role` · 명령줄 `gaf role set`).
+
+        2026-11-30 사용자 「총괄이 … 그 역할들의 뭐 세팅 값들을 못 받고 … 사용 모델 뭐 성능 이런 것들」 → 「그렇게 해줘.」: 총괄은 역할 글을
+        못 고쳐(늘 막는 곳) 「역할들을 GPT 아스트라로 바꿔」에 되물었다 — 지휘자가 머리말의 engine · model · effort 줄만 고친다. 쓰기 범위 ·
+        프로젝트 밖 폴더 · REA · 한도 모드는 이 길로 못 바꾼다(여전히 사람만).
+        주지 않은 값(None)은 그대로 · 빈 글은 엔진 기본. 엔진을 바꾸고 모델을 주지 않으면 그 엔진의 기본 모델(gaf.json — roles.default_model),
+        세기를 주지 않으면 지금 세기를 새 엔진 · 모델이 받을 때만 남긴다(아니면 엔진 기본 · note 로 밝힌다). 검사는 사람의 화면 길
+        (set_role_model)과 같다 — 모델 이름의 꼴 · 엔진의 세기 · 목록에 있는 모델이면 그 모델이 받는 세기. 도는 턴은 그대로 두고 다음 글의
+        경계부터 쓴다(역할 글을 고쳐 다시 읽는 길 — _reload_roles · _ensure_session). by 는 바꾼 쪽: 총괄의 도구는 총괄 이름을 준다 —
+        총괄 자신은 못 바꾼다(못 쓰는 엔진으로 바꿔 스스로 멈추지 않게 · 사람이 화면에서). 값이 틀린 거절은 choices 를 단다(고를 것을 보인다).
+        """
+        name = str(name or "").strip()
+        w = self._workers.get(name)
+        if w is None or name not in self.roles:
+            return {"ok": False, "error": f"없는 역할이다: {name}"}
+        primary = w.role_file or w.role
+        if by is not None and (primary.lead or name == by):
+            return {"ok": False, "error": "총괄 자신의 엔진 · 모델 · 세기는 이 도구로 바꾸지 않는다 — 사람이 화면의 설정에서 바꾼다"
+                                          "(못 쓰는 엔진으로 바꿔 총괄이 멈추지 않게)"}
+        given = {"engine": engine, "model": model, "effort": effort}
+        if all(value is None for value in given.values()):
+            return {"ok": False, "error": "engine · model · effort 가운데 바꿀 것을 하나 이상 준다"}
+        if any(value is not None and not isinstance(value, str) for value in given.values()):
+            return {"ok": False, "error": "engine · model · effort 는 글이어야 한다", "choices": True}
+        target = primary.engine if engine is None else engine.strip()
+        found = self.engines.get(target)
+        if found is None:
+            return {"ok": False, "error": f"없는 엔진이다: {target}(이 지휘자에 붙은 엔진: {' · '.join(sorted(self.engines))})",
+                    "choices": True}
+        switched = target != primary.engine
+        if switched:
+            ok, why = found.available()
+            if not ok:
+                return {"ok": False, "error": f"엔진 「{target}」를 이 PC 에서 쓸 수 없다: {why or '엔진이 준비되지 않았다'}", "choices": True}
+        model = (roles_mod.default_model(self.config, target) if switched else primary.model) if model is None else model.strip()
+        if model and not _MODEL_NAME.fullmatch(model):
+            return {"ok": False, "error": f"모델 이름이 이상하다: {model}", "choices": True}
+        efforts = getattr(found, "efforts", EFFORTS)
+        known = next((item for item in self.known_models(target) if item["id"] == model), None)
+        note = ""
+        if effort is None:                            # 남긴 세기는 새 엔진 · 모델이 받을 때만(엔진을 바꾸면 Claude 의 max · GPT 의 ultra 가 안 맞는다)
+            effort = primary.effort
+            if effort and (effort not in efforts or (known is not None and effort not in known["efforts"])):
+                note = f"세기 {effort} 는 {model if effort in efforts else target} 가 받지 않아 엔진 기본으로 했다"
+                effort = ""
+        effort = effort.strip()
+        if effort and effort not in efforts:
+            return {"ok": False, "error": f"모르는 세기다: {effort} ({' · '.join(efforts)})", "choices": True}
+        if known is not None and effort and effort not in known["efforts"]:
+            return {"ok": False, "error": f"{known['name']} 은(는) 세기 {effort} 를 쓰지 못한다"
+                                          f"({' · '.join(known['efforts']) or '세기를 받지 않는 모델이다'})", "choices": True}
+        try:
+            roles_mod.write_header(primary, {"engine": target, "model": model, "effort": effort})
+        except (OSError, roles_mod.RoleError) as exc:
+            return {"ok": False, "error": str(exc)}
+        self._reload_roles(announce=False)            # 도는 세션의 엔진은 그대로 두고 다음 글의 경계에서 바꾼다(_reload_roles 가 가린다)
+        self._check_engines()
+        self.store.emit("role.changed", role=name, engine=target, model=model, effort=effort, off=primary.off, by=by)
+        self._touch()
+        return {"ok": True, "role": name, "engine": target, "model": model, "effort": effort, "busy": bool(w.busy), "note": note}
 
     async def role_models(self, name) -> dict:
         """그 역할의 엔진이 고를 수 있는 모델과 모델마다 되는 세기 — 엔진에 한 번 물어 기억한다(글을 보내지 않는다).
@@ -3448,7 +3521,7 @@ class Conductor(rea_host.ReaHost):
             if waiting:
                 return waiting
         role, _ = self._effective(w.role_file or w.role)
-        status, text = self._limit_gate(role.engine)
+        status, text = self._limit_gate(role.engine, role.model)   # 그 역할의 모델에 걸리는 창만(2026-11-30)
         if status == "stop" or (status == "hold" and letter.kind in ("task", "review")):
             return text
         if not w.role.lead and len(self._running) >= max(1, int(self.config.limits["max_parallel"])):
@@ -6193,42 +6266,76 @@ class Conductor(rea_host.ReaHost):
             return None
         return value / 1000.0 if value > 1e11 else float(value)
 
+    def _marks(self, engine: str) -> tuple[float, float]:
+        """그 엔진의 보류 · 멈춤 기준 — 엔진마다 따로 둔다(limits.<엔진>_hold_pct · _stop_pct). 없는 엔진은 Claude 것을 쓴다."""
+        marks = self.config.limits
+        return (float(marks.get(f"{engine}_hold_pct", marks["claude_hold_pct"])),
+                float(marks.get(f"{engine}_stop_pct", marks["claude_stop_pct"])))
+
     def _judge(self, limit: limits_mod.Limit, now: float) -> str:
         resets = self._reset_time(limit.resets_at)
         if resets is not None and now >= resets:
             return "unknown"                              # 창이 새로 시작됐다 — 옛 값은 버린다
-        # 기준은 엔진마다 따로 둔다(limits.<엔진>_hold_pct · _stop_pct). 없는 엔진은 Claude 것을 쓴다.
-        marks = self.config.limits
-        base = limits_mod.judge(limit, float(marks.get(f"{limit.engine}_hold_pct", marks["claude_hold_pct"])),
-                                float(marks.get(f"{limit.engine}_stop_pct", marks["claude_stop_pct"])))
+        hold, stop = self._marks(limit.engine)
+        if limits_mod.mode(limit.engine) == "full":
+            hold = stop                                   # 끝까지 쓰기(1.18.0 — 이 PC 에 사람이 정한다): 보류가 없다 · 멈춤 기준 · 거절에서 멈춘다
+        base = limits_mod.judge(limit, hold, stop)
         if base in ("hold", "stop") and resets is not None:
             return base                                   # 사용률은 리셋 전에는 내려가지 않는다 — 낡아도 유지한다
         if limit.observed_at is None or now - limit.observed_at > STALE_SECONDS:
             return "unknown"
         return base
 
-    def _limit_view(self, engine: str) -> dict[str, Any]:
-        """그 엔진에서 가장 급한 창 하나(다 괜찮으면 주간)."""
+    def _limit_view(self, engine: str, model: str | None = None) -> dict[str, Any]:
+        """그 엔진에서 가장 급한 창 하나(다 괜찮으면 주간).
+
+        model 을 주면 그 모델에 걸리는 창만 본다(역할의 문 — 2026-11-30: Fable 주간이 Sonnet 역할을 막던 결함). 주지 않으면 엔진
+        전체의 보기다(화면 · 알림 · limit 이벤트): 모델마다의 창도 보이되 누구에게 걸리는지(who)를 싣는다. 모르는 창은 어느 쪽에서도
+        사용률로는 보이지 않는다 — 거절(rejected)일 때만 멈춤으로 든다(gaf/limits.py 의 gates).
+        """
         now = self.clock()
         best: tuple | None = None
-        for limit in self._limits.get(engine, {}).values():
+        observed = self._limits.get(engine, {})
+        hold, stop = self._marks(engine)
+        # 모드(1.18.0)는 화면이 스위치를 그리게 싣는다 · 기준은 아껴 쓰기의 것 그대로(끝까지 쓰기에서 보류 기준을 넘었는지 보인다)
+        marks = {"mode": limits_mod.mode(engine), "hold_pct": hold, "stop_pct": stop}
+        for limit in observed.values():
+            if not limits_mod.gates(limit, model):
+                continue
             status = self._judge(limit, now)
-            key = (_RANK[status], limit.window == "seven_day", limit.pct if limit.pct is not None else -1.0)
+            # 끝까지 쓰기에서는 보류 기준을 넘은 창도 「여유」다 — 그 창을 주간보다 앞에 보인다(아껴 쓰기에서는 늘 False 라 차례가 그대로다)
+            over = status == "ok" and limit.pct is not None and limit.pct >= hold
+            key = (_RANK[status], over, limit.window == "seven_day", limit.pct if limit.pct is not None else -1.0)
             if best is None or key > best[0]:
                 best = (key, limit, status)
+        windows = {name: item.pct for name, item in sorted(observed.items())}
         if best is None:
             return {"window": "seven_day", "pct": None, "status": "unknown", "resets_at": None,
-                    "observed_at": None, "source": "unknown", "windows": {}}
+                    "observed_at": None, "source": "unknown", "windows": windows, "label": WINDOW_WORDS["seven_day"], "who": None,
+                    **marks}
         _, limit, status = best
+        who = WINDOW_WHO.get(limit.window) if limits_mod.per_model(limit.window, engine) else None
         return {"window": limit.window, "pct": limit.pct, "status": status, "resets_at": limit.resets_at,
                 "observed_at": self._iso(limit.observed_at) if limit.observed_at is not None else None,
-                "source": limit.source,
-                "windows": {name: item.pct for name, item in sorted(self._limits.get(engine, {}).items())}}
+                "source": limit.source, "windows": windows,
+                "label": WINDOW_WORDS.get(limit.window, limit.window), "who": f"{who} 쓰는 역할" if who else None, **marks}
+
+    @staticmethod
+    def _past_hold(view: dict[str, Any]) -> bool:
+        """끝까지 쓰기로 보류 기준을 넘어 일하는 중인가(막지 않는다 — 알림은 정보로)."""
+        return (view.get("mode") == "full" and view["status"] == "ok" and view["pct"] is not None
+                and view["pct"] >= view["hold_pct"])
 
     def _limit_text(self, engine: str, view: dict[str, Any]) -> str:
         window = WINDOW_WORDS.get(view["window"], view["window"])
         pct = "?" if view["pct"] is None else f"{view['pct']:g}"
-        tail = "새 일을 보류한다" if view["status"] == "hold" else "리셋까지 멈춘다"
+        who = view.get("who")                         # 모델마다의 창이면 누구의 일이 막히는지 밝힌다(2026-11-30)
+        if view["status"] == "hold":
+            tail = f"{who}의 새 일을 보류한다" if who else "새 일을 보류한다"
+        elif view["status"] == "ok":                  # 끝까지 쓰기로 보류 기준을 넘었다(_past_hold) — 막지 않는다는 것을 밝힌다
+            tail = f"끝까지 쓰기로 계속한다({view['stop_pct']:g}% 에서 멈춘다)"
+        else:
+            tail = f"{who}은 리셋까지 멈춘다" if who else "리셋까지 멈춘다"
         reset = ""
         moment = self._reset_time(view["resets_at"])
         if moment is not None:
@@ -6236,8 +6343,9 @@ class Conductor(rea_host.ReaHost):
                 reset = " · 리셋 " + datetime.fromtimestamp(moment).strftime("%m-%d %H:%M")
         return f"{engine} {window} 한도 {pct}% — {tail}{reset}"
 
-    def _limit_gate(self, engine: str) -> tuple[str, str]:
-        view = self._limit_view(engine)
+    def _limit_gate(self, engine: str, model: str | None = None) -> tuple[str, str]:
+        """그 엔진 · 모델의 새 일 문(보류 · 멈춤)과 기다리는 줄의 글. 역할은 제 모델을 넘긴다."""
+        view = self._limit_view(engine, model)
         if view["status"] in ("hold", "stop"):
             return view["status"], self._limit_text(engine, view)
         return view["status"], ""
@@ -6246,18 +6354,39 @@ class Conductor(rea_host.ReaHost):
         """보이는 한도가 바뀌었으면 이벤트 · 알림 · 기다리는 줄 깨우기."""
         view = self._limit_view(engine)
         shown = (view["window"], None if view["pct"] is None else round(view["pct"]), view["status"])
+        # 역할의 문은 그 모델에 걸리는 창만 본다 — 엔진 전체의 보기가 그대로여도(더 급한 남의 모델 창이 보이는 중) 내 창이 풀리면
+        # 기다리는 줄을 깨워야 한다(2026-11-30). 그래서 창마다의 판정도 따로 쥐고 견준다.
+        # 한도 모드(1.18.0)도 같이 쥔다 — 판정이 그대로인 자리(보류 기준 아래)에서 바뀌어도 상태를 새로 써 화면의 스위치가 따른다.
+        # 다른 프로젝트의 지휘자가 바꾼 것은 주기 점검(check_once)이 이 함수를 불러 알아챈다 — 다시 켜지 않아도 된다.
+        now = self.clock()
+        gates = (limits_mod.mode(engine),
+                 tuple(sorted((name, self._judge(item, now)) for name, item in self._limits.get(engine, {}).items())))
         if self._limit_shown.get(engine) == shown:
-            return False
+            if self._limit_gates.get(engine) == gates:
+                return False
+            self._limit_gates[engine] = gates
+            self._poke()
+            self._touch()
+            return True
         self._limit_shown[engine] = shown
+        self._limit_gates[engine] = gates
         self.store.emit("limit", engine=engine, window=view["window"], pct=view["pct"], status=view["status"],
-                        resets_at=view["resets_at"], source=view["source"])
+                        resets_at=view["resets_at"], source=view["source"], label=view["label"], who=view["who"])
         if view["status"] in ("hold", "stop"):
             self._notice(f"limit:{engine}", "warn", self._limit_text(engine, view))
+        elif self._past_hold(view):
+            self._notice(f"limit:{engine}", "info", self._limit_text(engine, view))
         else:
             self._clear_notice(f"limit:{engine}")
         self._poke()
         self._touch()
         return True
+
+    def limit_mode_changed(self) -> None:
+        """사람이 화면에서 한도 모드를 바꿨다(gaf/server.py) — 이 지휘자는 점검(1분)을 기다리지 않고 바로 따른다."""
+        for engine in list(self._limits):
+            self._limit_changed(engine)
+        self._touch()
 
     # ================================================================== 결과물 · 알림 · 상태
     def _artifact(self, w: _Worker, path: str) -> None:

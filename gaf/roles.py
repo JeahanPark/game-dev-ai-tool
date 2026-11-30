@@ -295,6 +295,16 @@ def set_role_model(role: Role, model: str, effort: str) -> None:
     빈 글이면 값만 비운다 — 엔진이 제 기본을 쓴다(키를 지우면 gaf.json 의 기본값이 들어간다). 값의 검사는 부르는 쪽이 한다.
     """
     values = {"model": model, "effort": effort}
+    write_header(role, values)
+    role.model, role.effort = model, effort
+    role.meta.update(values)
+
+
+def write_header(role: Role, values: dict[str, str]) -> None:
+    """역할 글 머리말의 그 키들(engine · model · effort)만 고쳐 쓴다 — role 은 고치지 않는다(부르는 쪽이 다시 읽는다).
+
+    총괄의 set_role(1.18.0)은 엔진까지 바꾼다: 도는 세션의 엔진은 다음 글의 경계에서 바뀌어야 해서(지휘자의 _reload_roles 가 가린다)
+    여기서 role 을 바로 고치지 않는다. write · rea · fallback 같은 다른 줄은 건드리지 않는다."""
     text = role.role_path.read_bytes().decode("utf-8")
     lines = text.splitlines(keepends=True)
     end = _header_end(lines)
@@ -315,8 +325,6 @@ def set_role_model(role: Role, model: str, effort: str) -> None:
                 end += 1
         text = "".join(lines)
     _atomic_text(role.role_path, text)
-    role.model, role.effort = model, effort
-    role.meta.update(values)
 
 
 def set_role_off(role: Role, off: bool) -> None:
