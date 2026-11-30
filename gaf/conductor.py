@@ -65,6 +65,10 @@ GATE_UNKNOWN = "문: 모르는 세션이다 — 지휘자가 연 세션만 도�
 TEXT_MAX = 100_000                      # 사람 · 총괄이 보내는 글(말 · 맡기는 내용 · 덧붙이는 글)의 길이 — 넘으면 받지 않는다(11-12 QA 결함-22)
 RESULT_HEAD = 1500                      # 총괄에게 돌려주는 결과 글의 길이
 STALE_SECONDS = 900.0                   # 한도 관찰이 이보다 낡으면 「모름」으로 친다
+# 끝까지 쓰기(한도 모드 full)가 켜져 있는 동안 서는 알림(Conductor._mode_notice — 1.18.0 다른 눈의 검수 H1 · H2)
+MODE_NOTICE = "limit-mode:"             # 알림의 열쇠 앞머리 + 엔진 이름
+FULL_MONEY = "계정에 사용 크레딧이 켜져 있으면 100% 뒤 돈이 들 수 있다"
+FULL_OFF = "끄기: 설정 「사용량」"
 CODEX_ACCOUNT_INTERVAL = 30 * 60        # 열린 Codex 세션이 없을 때 계정을 다시 읽는 간격(초)
 ENGINE_NAMES = {"claude": "Claude", "codex": "GPT"}
 DEFAULT_USAGE_CACHE = "~/.claude/context-guard/state/_oauth_usage.json"
@@ -1156,6 +1160,7 @@ class Conductor(rea_host.ReaHost):
             key = str(notice.get("key", ""))
             if key.startswith("engine:") and key[7:] not in users:
                 self._clear_notice(key)
+        self._mode_notices()                          # 켜진 역할이 쓰는 엔진이 바뀌었을 수 있다 · 다른 프로세스가 바꾼 모드도 여기서 따른다
 
     def new_role(self, name, *, duty="", engine=None, model=None, effort=None, write=None, template=None) -> dict:
         name, duty = str(name or "").strip(), str(duty or "").strip()
@@ -1169,13 +1174,17 @@ class Conductor(rea_host.ReaHost):
                 return {"ok": False, "error": f"{exc} · python -m gaf library list --kind roles 로 찾는다"}
         if not duty and template is None:
             return {"ok": False, "error": "하는 일(duty)을 한 줄 이상 적는다"}
-        if engine is not None and engine not in self.engines:
-            return {"ok": False, "error": f"없는 엔진이다: {engine} (있는 엔진: {', '.join(sorted(self.engines))})"}
+        if engine is not None and not engine_base.selectable(self.engines.get(engine)):     # 시험 전용 엔진은 고르지 못한다(검수 M2)
+            return {"ok": False, "error": f"없는 엔진이다: {engine} (있는 엔진: {', '.join(self.choosable_engines())})"}
         efforts = getattr(self.engines.get(engine or self.config.defaults["engine"]), "efforts", EFFORTS)
         if effort is not None and effort not in efforts:
             return {"ok": False, "error": f"모르는 세기다: {effort} ({' · '.join(efforts)})"}
         if model is not None and not _MODEL_NAME.fullmatch(str(model)):
             return {"ok": False, "error": f"모델 이름이 이상하다: {model}"}
+        for key, value in (("model", model), ("effort", effort)):   # 역할 글에 따옴표 없이 적힌다 — 글로 다시 읽히지 않을 값은 폴더를 만들기 전에(검수 M1)
+            why = roles_mod.header_value_error(key, value) if value is not None else ""
+            if why:
+                return {"ok": False, "error": why}
         if write is not None and (not isinstance(write, list) or not all(
                 (isinstance(item, str) and item.strip() and "\n" not in item) or isinstance(item, dict) for item in write)):
             return {"ok": False, "error": "write 는 글롭 글의 목록이어야 한다(예: [\"docs/기획/**\"])"}
@@ -1277,18 +1286,52 @@ class Conductor(rea_host.ReaHost):
         if known is not None and effort and effort not in known["efforts"]:
             return {"ok": False, "error": f"{known['name']} 은(는) 세기 {effort} 를 쓰지 못한다"
                                           f"({' · '.join(known['efforts']) or '세기를 받지 않는 모델이다'})"}
-        try:
-            roles_mod.set_role_model(w.role, model, effort)
-        except (OSError, roles_mod.RoleError) as exc:
-            return {"ok": False, "error": str(exc)}
+        problem = self._save_header(w.role, {"model": model, "effort": effort})      # 총괄의 set_role 과 같은 확인(검수 M1)
+        if problem:
+            return {"ok": False, "error": problem}
+        w.role.model, w.role.effort = model, effort
+        w.role.meta.update(model=model, effort=effort)
         self.store.emit("role.changed", role=name, engine=w.role.engine, model=model, effort=effort, off=w.role.off)
         self._touch()
         return {"ok": True, "role": name, "model": model, "effort": effort}
+
+    def _save_header(self, role: Role, values: dict[str, str]) -> str:
+        """역할 글 머리말의 engine · model · effort 를 고쳐 쓰고 그 역할을 다시 읽어 본다 → 됐으면 빈 글 · 아니면 까닭 한 줄.
+
+        같은 글로 다시 읽히지 않을 값은 roles.write_header 가 쓰기 전에 거절한다(파일 그대로). 써 놓고 다시 읽은 역할이 청한 값과
+        다르면(다른 줄이 이미 깨져 있던 글 등) 앞 글로 되돌리고 성공이라고 답하지 않는다(1.18.0 다른 눈의 검수 M1 — 그 앞에는
+        `model: true` 를 적고도 ok 였다)."""
+        path = role.role_path
+        try:
+            before = path.read_bytes().decode("utf-8")
+            roles_mod.write_header(role, values)
+        except (OSError, UnicodeError, RoleError) as exc:
+            return str(exc)
+        try:
+            saved = roles_mod.load_role(self.paths, self.config, role.name)
+            wrong = [key for key, value in values.items() if getattr(saved, key) != value]
+            problem = f"다시 읽은 {' · '.join(wrong)} 이(가) 청한 값과 다르다" if wrong else ""
+        except RoleError as exc:
+            problem = str(exc)
+        if not problem:
+            return ""
+        try:
+            _atomic_text(path, before)
+        except OSError as exc:
+            return f"역할 글을 고쳐 쓴 뒤 다시 읽지 못했고 앞 글로 되돌리지도 못했다: {problem} · {exc}"
+        return f"역할 글을 고쳐 쓴 뒤 다시 읽지 못해 앞 글로 되돌렸다: {problem}"
 
     def known_models(self, engine: str) -> list[dict[str, Any]]:
         """그 엔진이 고를 수 있다고 알려 준 모델(이미 읽은 것만 — 새로 묻지 않는다): 화면의 모델 고르기가 읽어 둔 것 · 없으면 엔진이 계정을
         읽을 때 같이 받아 둔 것(Claude 는 켤 때 · Codex 는 한도 조회 때). 둘 다 없으면 빈 목록."""
         return list(self._models.get(engine) or getattr(self.engines.get(engine), "models", None) or [])
+
+    def choosable_engines(self) -> list[str]:
+        """고르는 자리(새 역할 · set_role · 화면의 엔진 칸 · 총괄의 고를 것 줄)에 내놓는 엔진 이름.
+
+        시험 전용 엔진(fake)은 지휘자 프로세스의 환경에 GAF_TEST_ENGINES=1 이 있을 때만 — 붙어는 있어 역할 글에 이미 적힌 fake 역할은
+        돈다(1.18.0 다른 눈의 검수 M2: 총괄이 진짜 역할을 가짜 엔진으로 바꾸면 일이 아무것도 안 하고 done 이 됐다)."""
+        return sorted(name for name, engine in self.engines.items() if engine_base.selectable(engine))
 
     def set_role(self, name, *, engine=None, model=None, effort=None, by: str | None = None) -> dict:
         """역할의 엔진 · 모델 · 세기를 바꾼다(1.18.0 — 총괄의 도구 `set_role` · 명령줄 `gaf role set`).
@@ -1317,10 +1360,11 @@ class Conductor(rea_host.ReaHost):
             return {"ok": False, "error": "engine · model · effort 는 글이어야 한다", "choices": True}
         target = primary.engine if engine is None else engine.strip()
         found = self.engines.get(target)
-        if found is None:
-            return {"ok": False, "error": f"없는 엔진이다: {target}(이 지휘자에 붙은 엔진: {' · '.join(sorted(self.engines))})",
-                    "choices": True}
         switched = target != primary.engine
+        # 시험 전용 엔진(fake)으로는 바꾸지 않는다(검수 M2) — 역할 글에 이미 적힌 엔진 그대로(바꾸지 않는 것)는 고르는 것이 아니다
+        if found is None or (switched and not engine_base.selectable(found)):
+            return {"ok": False, "error": f"없는 엔진이다: {target}(이 지휘자에 붙은 엔진: {' · '.join(self.choosable_engines())})",
+                    "choices": True}
         if switched:
             ok, why = found.available()
             if not ok:
@@ -1342,10 +1386,14 @@ class Conductor(rea_host.ReaHost):
         if known is not None and effort and effort not in known["efforts"]:
             return {"ok": False, "error": f"{known['name']} 은(는) 세기 {effort} 를 쓰지 못한다"
                                           f"({' · '.join(known['efforts']) or '세기를 받지 않는 모델이다'})", "choices": True}
-        try:
-            roles_mod.write_header(primary, {"engine": target, "model": model, "effort": effort})
-        except (OSError, roles_mod.RoleError) as exc:
-            return {"ok": False, "error": str(exc)}
+        values = {"engine": target, "model": model, "effort": effort}
+        for key, value in values.items():             # 역할 글에 따옴표 없이 적는다 — 글로 다시 읽히지 않을 값은 쓰기 전에(검수 M1)
+            why = roles_mod.header_value_error(key, value)
+            if why:
+                return {"ok": False, "error": why, "choices": True}
+        problem = self._save_header(primary, values)  # 써 놓고 다시 읽은 역할이 청한 값과 다르면 되돌리고 성공이라고 하지 않는다
+        if problem:
+            return {"ok": False, "error": problem}
         self._reload_roles(announce=False)            # 도는 세션의 엔진은 그대로 두고 다음 글의 경계에서 바꾼다(_reload_roles 가 가린다)
         self._check_engines()
         self.store.emit("role.changed", role=name, engine=target, model=model, effort=effort, off=primary.off, by=by)
@@ -3082,14 +3130,16 @@ class Conductor(rea_host.ReaHost):
 
     def snapshot(self) -> dict:
         active_engines = {role.engine for role in self.roles.values() if not role.off}
-        engines = sorted(active_engines | set(self._limits))
+        # 한도 줄(설정 「사용량」의 스위치가 서는 곳)은 대체(fallback)로만 쓰는 엔진도 싣는다 — 「끝까지 쓰기 켜짐 … 끄기: 설정 「사용량」」
+        # 알림은 대체 엔진까지 보는데 줄이 없어 끌 단추가 없었다(1.19.0 다른 눈의 검수 M8). 계정 · 모델 칸은 전처럼 제 엔진만.
+        engines = sorted(active_engines | set(self._limits) | (self._mode_engines() & set(self.engines)))
         return {
             "v": 1,
             "observed_at": self._iso(),
             "project": self.config.project,
             "defaults": {"engine": self.config.defaults["engine"]},
-            "engines": {name: {"efforts": list(getattr(engine, "efforts", EFFORTS))}
-                        for name, engine in self.engines.items()},
+            "engines": {name: {"efforts": list(getattr(engine, "efforts", EFFORTS))}      # 화면의 새 역할 칸 — 시험 전용 엔진은 뺀다
+                        for name, engine in self.engines.items() if engine_base.selectable(engine)},
             "hooks": {"count": sum(map(len, self._hooks.values())), "trusted": self._hooks_trusted},
             "lead": self.config.lead_role,
             "inbox": {"last": self.store.inbox_count},
@@ -6232,6 +6282,9 @@ class Conductor(rea_host.ReaHost):
         raw = self.config.claude.get("usage_cache", DEFAULT_USAGE_CACHE)
         if not raw or not isinstance(raw, str):
             return
+        used = self._mode_engines()
+        if used and "claude" not in used and used <= set(ENGINE_NAMES):
+            return              # 켜진 역할이 다 Claude 아닌 엔진(GPT)만 쓴다 — Claude 의 캐시는 읽지 않는다(1.19.0 검수 M7)
         limit = limits_mod.read_oauth_cache(Path(os.path.expanduser(raw)))
         if limit is not None and self._observe(limit):
             self._limit_changed(limit.engine)
@@ -6361,6 +6414,7 @@ class Conductor(rea_host.ReaHost):
         now = self.clock()
         gates = (limits_mod.mode(engine),
                  tuple(sorted((name, self._judge(item, now)) for name, item in self._limits.get(engine, {}).items())))
+        self._mode_notice(engine, view)               # 끝까지 쓰기의 한 줄은 판정이 그대로여도 모드 · 사용률을 따라 고친다
         if self._limit_shown.get(engine) == shown:
             if self._limit_gates.get(engine) == gates:
                 return False
@@ -6374,9 +6428,7 @@ class Conductor(rea_host.ReaHost):
                         resets_at=view["resets_at"], source=view["source"], label=view["label"], who=view["who"])
         if view["status"] in ("hold", "stop"):
             self._notice(f"limit:{engine}", "warn", self._limit_text(engine, view))
-        elif self._past_hold(view):
-            self._notice(f"limit:{engine}", "info", self._limit_text(engine, view))
-        else:
+        else:                                         # 끝까지 쓰기로 보류 기준을 넘은 것(_past_hold)은 끝까지 쓰기의 한 줄이 싣는다(_mode_notice)
             self._clear_notice(f"limit:{engine}")
         self._poke()
         self._touch()
@@ -6386,7 +6438,47 @@ class Conductor(rea_host.ReaHost):
         """사람이 화면에서 한도 모드를 바꿨다(gaf/server.py) — 이 지휘자는 점검(1분)을 기다리지 않고 바로 따른다."""
         for engine in list(self._limits):
             self._limit_changed(engine)
+        self._mode_notices()
         self._touch()
+
+    def _mode_engines(self) -> set[str]:
+        """켜진 역할이 쓰는 엔진 — 역할 글의 엔진 · 대체 엔진(fallback) · 지금 대체로 쓰는 엔진."""
+        used: set[str] = set()
+        for name, role in self.roles.items():
+            worker = self._workers.get(name)
+            for each in (role, worker.role_file if worker is not None else None):
+                if each is None or each.off:
+                    continue
+                used.add(each.engine)
+                if isinstance(each.fallback, dict) and isinstance(each.fallback.get("engine"), str):
+                    used.add(each.fallback["engine"])
+        return used
+
+    def _mode_notice(self, engine: str, view: dict[str, Any] | None = None) -> None:
+        """끝까지 쓰기(full)가 켜져 있고 그 엔진을 쓰는 켜진 역할이 있으면 켜져 있는 동안 내내 한 줄을 세운다(알림 지우기로 지워지지 않는다).
+
+        1.18.0 다른 눈의 검수 H1 · H2: 세션이 셈한 경로로 limits.json 을 쓰거나 접근 값을 아는 세션이 로컬 HTTP 로 바꾸는 것은 이름으로
+        보는 문(gaf/scope.py 머리말의 한계)이 막지 못한다 — 막는 대신 몰래 켜져도 사람이 바로 본다. 다른 프로세스가 바꾼 것은 점검(1분 안)에서
+        따른다. 보류 기준을 넘어 계속하는 중이면(_past_hold) 그 글(「…끝까지 쓰기로 계속한다(100% 에서 멈춘다)」)에 돈 · 끄는 곳을 붙여
+        같은 엔진의 알림이 두 줄이 되지 않게 한다 — 그때는 쓰는 역할이 없어도 선다(그 앞에도 섰다). 멈춤 · 보류 경고와는 따로 선다."""
+        key = f"{MODE_NOTICE}{engine}"
+        if limits_mod.mode(engine) != "full":
+            self._clear_notice(key)
+            return
+        view = self._limit_view(engine) if view is None else view
+        if self._past_hold(view):
+            text = f"{self._limit_text(engine, view)} · {FULL_MONEY} · {FULL_OFF}"
+        elif engine in self._mode_engines():
+            text = f"{engine} 끝까지 쓰기 켜짐 — 한도가 찰 때까지 계속한다({FULL_MONEY}) · {FULL_OFF}"
+        else:
+            self._clear_notice(key)
+            return
+        self._notice(key, "info", text)
+
+    def _mode_notices(self) -> None:
+        """한도 모드가 있는 엔진마다 끝까지 쓰기의 한 줄을 맞춘다 — 역할을 켜고 끄거나 · 엔진을 바꾸거나 · 다른 프로세스가 모드를 바꾼 뒤."""
+        for engine in limits_mod.MODE_ENGINES:
+            self._mode_notice(engine)
 
     # ================================================================== 결과물 · 알림 · 상태
     def _artifact(self, w: _Worker, path: str) -> None:
@@ -6424,6 +6516,8 @@ class Conductor(rea_host.ReaHost):
         """보는 이가 알림을 못 지우는 까닭. 지울 수 있으면 빈 글이다."""
         if key.startswith("limit:"):
             return "한도가 풀리면 스스로 사라진다"
+        if key.startswith(MODE_NOTICE):              # 켜져 있는 동안 내내 선다(_mode_notice)
+            return "끝까지 쓰기를 끄면 사라진다"
         if remote and key.startswith("remote:"):
             return "PC 화면에서만 지운다"
         return ""

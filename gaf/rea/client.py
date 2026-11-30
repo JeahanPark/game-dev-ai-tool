@@ -57,6 +57,7 @@ class ReaClient:
         self._cwd = Path(cwd)
         self._spawn = spawn or asyncio.create_subprocess_exec
         self._proc = None
+        self._handle = None                  # asyncio 가 제 손잡이를 놓아도 PID 를 붙잡는 복사본(Windows)
         self._stderr_task: asyncio.Task | None = None
         self._tasks: set[asyncio.Task] = set()
         self._pending: dict[int, asyncio.Future] = {}
@@ -133,7 +134,7 @@ class ReaClient:
             self.server = result
             return result
         except BaseException:
-            if self._proc is not None and self._proc.returncode is None:
+            if self._proc is not None and (self._proc.returncode is None or self._handle is not None):
                 await self._shutdown(graceful=False)
             raise
 
@@ -192,6 +193,7 @@ class ReaClient:
 
     # ------------------------------------------------------------------ 띄우기 · 끄기
     def _reset(self) -> None:
+        self._release_handle()
         self._proc = None
         self._stderr_task = None
         self._dead = None
@@ -210,6 +212,7 @@ class ReaClient:
         except (OSError, ValueError) as error:
             raise ReaError(f"REA 를 띄우지 못했다: {type(error).__name__}: {_cut(str(error), 300)}") from None
         self._proc = proc
+        self._handle = _hold_process(proc)
         reader = self._task(self._read_stdout(proc.stdout))
         self._stderr_task = self._task(self._read_stderr(proc.stderr))
         self._task(self._watch(proc, reader))
@@ -231,16 +234,19 @@ class ReaClient:
 
     async def _shutdown(self, *, graceful: bool) -> None:
         proc, tasks = self._proc, list(self._tasks)
-        if proc is not None:
-            if graceful and proc.returncode is None:
-                with contextlib.suppress(Exception):
-                    proc.stdin.close()
-                await _ended(proc, CLOSE_WAIT)
-            if proc.returncode is None:
-                await _kill_tree(proc)
-                await _ended(proc, KILL_WAIT)
-            else:
-                _sweep(proc)                                  # 자식은 끝났어도 손자(JVM · 도우미)가 남았을 수 있다
+        try:
+            if proc is not None:
+                if graceful and proc.returncode is None:
+                    with contextlib.suppress(Exception):
+                        proc.stdin.close()
+                    await _ended(proc, CLOSE_WAIT)
+                if proc.returncode is None:
+                    await _kill_tree(proc, self._handle)
+                    await _ended(proc, KILL_WAIT)
+                else:
+                    _sweep(proc, self._handle)                 # 끝난 자식의 손잡이로 남은 자손도 확인한다.
+        finally:
+            self._release_handle()                            # 쓸기가 끝난 뒤에만 PID 를 놓는다.
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -250,6 +256,12 @@ class ReaClient:
                 with contextlib.suppress(Exception):
                     transport.close()
         self._died("REA 를 닫았다" if self._closed else "REA 를 내렸다")
+
+    def _release_handle(self) -> None:
+        handle, self._handle = self._handle, None
+        if handle is not None:
+            import _winapi
+            _winapi.CloseHandle(handle)
 
     def _died(self, reason: str) -> None:
         """자식을 더 쓸 수 없다 — 기다리는 부름을 모두 실패로 끝낸다."""
@@ -481,6 +493,23 @@ def _tail_note(tail: str, limit: int = 1500) -> str:
 
 
 # ---------------------------------------------------------------------- 프로세스 나무
+def _hold_process(proc):
+    """asyncio 가 실제로 띄운 자식의 손잡이만 복사한다. PID 로 여는 길은 없다."""
+    if os.name != "nt":
+        return None
+    import _winapi
+
+    try:
+        child = proc._transport.get_extra_info("subprocess")
+        handle = child._handle
+        if handle is None:
+            return None
+        current = _winapi.GetCurrentProcess()
+        return _winapi.DuplicateHandle(current, int(handle), current, 0, False, _winapi.DUPLICATE_SAME_ACCESS)
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+
+
 async def _ended(proc, wait: float) -> bool:
     """끝났나를 끝난 값으로 본다 — `proc.wait()` 는 파이프가 다 닫혀야 돌아온다(손자가 쥐면 멈춘다 · Python 3.12+)."""
     loop = asyncio.get_running_loop()
@@ -495,9 +524,13 @@ def _taskkill() -> str:
     return path if os.path.isfile(path) else "taskkill"
 
 
-async def _kill_tree(proc) -> None:
+async def _kill_tree(proc, handle=None) -> None:
     """나무째 끈다 — Windows: taskkill /T /F(거부되면 자손을 찾아 끈다) · 그 밖: 띄울 때 만든 프로세스 무리."""
     if os.name == "nt":
+        if handle is None:
+            with contextlib.suppress(ProcessLookupError, OSError):
+                proc.kill()
+            return
         done = False
         killer = None
         try:
@@ -510,7 +543,7 @@ async def _kill_tree(proc) -> None:
                 with contextlib.suppress(Exception):
                     killer.kill()
         if not done:
-            _sweep(proc)
+            _sweep(proc, handle)
     else:
         with contextlib.suppress(OSError):
             os.killpg(proc.pid, signal.SIGKILL)
@@ -518,12 +551,16 @@ async def _kill_tree(proc) -> None:
         proc.kill()
 
 
-def _sweep(proc) -> None:
-    """자식의 남은 자손을 끈다(자식이 스스로 끝난 뒤에도) — Windows: 부모 번호로 찾아 아래부터 · 그 밖: 프로세스 무리."""
+def _sweep(proc, handle=None) -> None:
+    """남은 자손을 끈다 — Windows 는 붙잡은 손잡이로 확인하고, 그 밖은 프로세스 무리를 쓴다."""
     if os.name == "nt":
+        if handle is None:
+            with contextlib.suppress(ProcessLookupError, OSError):
+                proc.kill()
+            return
         from ..jobs import _kill_windows_tree
 
-        class Root:                                   # 끝난 자식의 asyncio 손잡이는 kill() 에서 ProcessLookupError 를 낸다 — 번호만 넘긴다
+        class Root:                                   # 끝난 asyncio 자식의 kill() 은 ProcessLookupError 를 낸다.
             pid = proc.pid
 
             @staticmethod
@@ -531,7 +568,7 @@ def _sweep(proc) -> None:
                 with contextlib.suppress(Exception):
                     proc.kill()
         with contextlib.suppress(Exception):
-            _kill_windows_tree(Root)
+            _kill_windows_tree(Root, handle)
     else:
         with contextlib.suppress(OSError):
             os.killpg(proc.pid, signal.SIGKILL)

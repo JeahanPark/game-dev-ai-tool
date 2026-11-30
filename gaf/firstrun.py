@@ -1,17 +1,21 @@
 """처음 한 번 하는 준비. 바깥 손을 인자로 받아 실제 로그인 없이 시험한다."""
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
+import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-from . import desktop, doctor, launch, newproject, projects, paths as user_paths
-from .paths import Paths, _atomic_json, _read_json
+from . import doctor, launch, newproject, preferences, projects
+from .paths import Paths
 
 
 def choose_project(*, input=input):
+    """게임 폴더를 고른다. 경로를 묻는 입력이 끊기면(EOF · OSError) · Ctrl+C 면 그대로 올린다 — 부른 쪽이 정한다."""
     try:
         import tkinter
         from tkinter import filedialog
@@ -26,11 +30,59 @@ def choose_project(*, input=input):
             finally:
                 window.destroy()
         except (tkinter.TclError, RuntimeError):
-            pass                 # 설치됐어도 화면을 쓸 수 없는 PC에서는 글로 받는다
+            pass
+    return input("게임 프로젝트 폴더의 경로를 넣는다: ").strip().strip('"')
+
+
+def _console_handle(number: int) -> bool:
+    """Windows: 그 파일 번호의 핸들이 콘솔인가(GetConsoleMode 가 성공한다)."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetConsoleMode.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    kernel32.GetConsoleMode.restype = wintypes.BOOL
+    mode = wintypes.DWORD()
+    return bool(kernel32.GetConsoleMode(msvcrt.get_osfhandle(number), ctypes.byref(mode)))
+
+
+def console_input() -> bool:
+    """사람이 치는 콘솔 입력인가. Windows 는 NUL 로 돌린 입력도 isatty 가 참이라 그 핸들이 콘솔인지까지 본다(1.19.0 검수 M1).
+
+    판정이 실패하거나 예외가 나면 사람 없음이다. OS 파일이 아닌 입력(fileno 가 없다 — 감싼 입력)은 isatty 를 믿는다.
+    """
+    stdin = sys.stdin
     try:
-        return input("게임 프로젝트 폴더의 경로를 넣는다: ").strip().strip('"')
-    except (EOFError, KeyboardInterrupt):
-        return ""
+        if stdin is None or not stdin.isatty():
+            return False
+        if sys.platform != "win32":
+            return True
+        try:
+            number = stdin.fileno()
+        except (AttributeError, io.UnsupportedOperation):
+            return True
+        return _console_handle(number)
+    except Exception:  # noqa: BLE001 — 모르면 사람 없음
+        return False
+
+
+def wait_for_key() -> None:
+    """키 하나를 기다린다(setup --hold)."""
+    if sys.platform == "win32":
+        import msvcrt
+
+        msvcrt.getwch()
+    else:
+        input()
+
+
+def real_run(*args, **kwargs):
+    """설치가 바깥 명령(pip · winget · 로그인 확인 · 로그인)을 부르는 손(run 을 안 주면 이것).
+
+    시험 묶음은 이 손을 막아 둔다(tests/conftest.py): 가짜 run 을 안 넘긴 옛 시험 하나가 새 설치 차례의 진짜 pip 로 시험을 돌리던
+    파이썬에 두 AI 의 부품을 깔았다(2026-11-30 12:12 · 1.19.0 을 만들다 — docs/이력/실측-기록.md 17.65)."""
+    return subprocess.run(*args, **kwargs)
 
 
 def _skip(name, reason, fix):
@@ -38,46 +90,31 @@ def _skip(name, reason, fix):
     return f"건너뜀({reason})"
 
 
-def _install(run, command) -> bool:
+def _install(run, command, *, interactive=False) -> bool:
     # 실패한 명령의 원문에는 계정·경로가 섞일 수 있어 고정된 안내만 보여 준다.
     try:
-        done = run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+        done = run(command, capture_output=not interactive, text=True, encoding="utf-8", errors="replace", timeout=3600)
         return done.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 
 
-def _codex(*, run, which, find_spec):
-    retry = "인터넷 연결을 확인하고 설치.cmd를 다시 연다"
-    if find_spec("openai_codex") is None:
-        print("GPT에 필요한 부품을 넣는다. 잠시 기다린다")
-        requirements = Path(__file__).resolve().parent.parent / "requirements-codex.txt"
-        if not _install(run, [sys.executable, "-m", "pip", "install", "-r", str(requirements)]):
-            return _skip("GPT", "부품 설치 실패", retry)
-        importlib.invalidate_caches()
+def _codex(*, run, which):
+    """SDK를 넣은 뒤 CLI만 준비한다. 로그인은 다음 단계에서 한다."""
     cli = doctor._codex_cli(None, which)
-    if cli is None:
-        winget = which("winget")
-        if not winget:
-            return _skip("GPT", "winget이 없다", "https://github.com/openai/codex 에서 Codex를 받고 설치.cmd를 다시 연다")
-        print("GPT를 연결하는 Codex를 설치한다. 잠시 기다린다")
-        if not _install(run, [winget, "install", "-e", "--id", "OpenAI.Codex",
-                              "--accept-package-agreements", "--accept-source-agreements"]):
-            return _skip("GPT", "Codex 설치 실패", "https://github.com/openai/codex 에서 설치하고 설치.cmd를 다시 연다")
+    if cli is not None:
+        return cli
+    winget = which("winget")
+    if not winget:
+        print("Codex를 찾지 못했다 — https://github.com/openai/codex 에서 설치하고 설치.cmd를 다시 연다")
+        return None
+    print("GPT를 연결하는 Codex를 설치한다. 잠시 기다린다")
+    if _install(run, [winget, "install", "-e", "--id", "OpenAI.Codex",
+                      "--accept-package-agreements", "--accept-source-agreements"]):
         cli = doctor._codex_cli(None, which)
-        if cli is None:
-            return _skip("GPT", "Codex를 찾지 못했다", "설치.cmd를 닫았다가 다시 연다 · https://github.com/openai/codex")
-    check = doctor._codex_login(run, cli)
-    if check.status != "ok":
-        print("브라우저가 열리면 ChatGPT 구독 계정으로 로그인한다. 끝나면 이 창으로 돌아온다")
-        try:
-            run([cli, "login"])       # 이 콘솔의 입력·출력을 그대로 쓴다.
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-        check = doctor._codex_login(run, cli)
-    if check.status != "ok":
-        return _skip("GPT", "로그인 확인 실패", "codex login 으로 로그인한 뒤 설치.cmd를 다시 연다")
-    return "✓"
+    if cli is None:
+        print("Codex 설치를 마치지 못했다 — 설치.cmd를 닫았다가 다시 연다")
+    return cli
 
 
 def _obsidian(*, run, which):
@@ -93,136 +130,325 @@ def _obsidian(*, run, which):
     return "✓"
 
 
-def _answer(saved, key, prompt, input):
-    if type(saved.get(key)) is bool:
-        return saved[key]
-    if sys.stdin is None or not sys.stdin.isatty():
-        return False
-    try:
-        return input(prompt).strip().casefold() in {"y", "yes", "예", "네"}
-    except (EOFError, OSError, KeyboardInterrupt):
-        return False
+YES = {"y", "yes", "예", "네"}
+STRONG_PLANS = {"max", "ultra", "enterprise"}
 
 
-STRONG_PLANS = {"max", "ultra", "enterprise"}     # `claude auth status` 의 subscriptionType(11-18 이 PC: "max")
+def lead_defaults(plan, engine="claude") -> dict:
+    """Claude Max 이상은 틀의 기본, Codex와 나머지 구독은 계정의 기본을 쓴다."""
+    if engine == "claude" and isinstance(plan, str) and plan.strip().lower() in STRONG_PLANS:
+        return {}
+    return {"lead_model": "", "lead_effort": ""}
 
 
-def lead_defaults(plan) -> dict:
-    """새 프로젝트 총괄의 모델 · 세기. 구독이 Max 이상이면 틀의 기본(Opus 5.5 · max — 사용자 11-17 「나는 오푸스 5.5로할꼐」),
-    그 아래(Pro · 모름 · API 키)면 계정의 기본값(빈 값) — 지인 배포(1.3.0)에서 Pro 구독이 Opus · max 로 사용량을 빨리 다 쓰지 않게."""
-    return {} if isinstance(plan, str) and plan.strip().lower() in STRONG_PLANS else {"lead_model": "", "lead_effort": ""}
-
-
-def setup(root=None, *, no_shortcut=False, no_open=False, codex=False, ask=False,
-          run=subprocess.run, input=input, choose_folder=None, shortcut=None, opener=None, init=None,
-          find_spec=importlib.util.find_spec, which=shutil.which) -> int:
-    print("[1/7] AI를 쓰는 부품을 확인한다")
-    spec = find_spec("claude_agent_sdk")
-    if spec is None:
-        print("설치가 덜 됐다 — 설치 파일(설치.cmd)을 다시 더블클릭한다")
-        return 1
-
-    print("[2/7] Claude 로그인을 확인한다")
-    cli = None
-    def status_run(command, **options):
-        nonlocal cli
-        cli = command[0]           # doctor가 실제로 고른 CLI로 로그인한다(번들 우선, PATH 다음)
-        return run(command, **options)
-
-    check = doctor._claude_login(status_run, which, spec)
-    if check.status != "ok":
-        if cli is not None:
-            print("브라우저가 열리면 Claude 구독 계정으로 로그인한다. 끝나면 이 창으로 돌아온다")
+def _select(saved, *, engine, codex, ask, interactive, input, run, which):
+    if engine:
+        return (["claude", "codex"] if engine == "both" else [engine]), interactive
+    selected = [] if ask else saved["engines"]
+    if codex:
+        return [e for e in preferences.ENGINES if e in (selected or ["claude"]) or e == "codex"], interactive
+    if selected:
+        return selected, interactive
+    if interactive:
+        for _ in range(3):
             try:
-                run([cli, "auth", "login"])     # 이 콘솔에 붙인다. 출력·입력을 가로채지 않는다.
-            except OSError:
-                pass
-            check = doctor._claude_login(status_run, which, spec)
-        if check.status != "ok":
-            print(check.detail)
-            print("로그인이 안 됐다 — 설치 파일을 다시 더블클릭하면 여기부터 이어서 한다")
-            return 1
-
-    saved = {} if ask else (_read_json(user_paths.user_dir() / "setup.json") or {})
-    print("[3/7] GPT를 준비한다(선택)")
-    choices = {"codex": codex or _answer(saved, "codex", "GPT(ChatGPT 구독)도 쓸까요? [y/N] ", input)}
-    gpt_result = _codex(run=run, which=which, find_spec=find_spec) if choices["codex"] else "건너뜀(선택하지 않음)"
-    print("[4/7] 옵시디언을 준비한다(선택)")
-    choices["obsidian"] = _answer(saved, "obsidian", "옵시디언(위키를 보는 무료 앱)도 깔까요? [y/N] ", input)
-    try:
-        _atomic_json(user_paths.user_dir() / "setup.json", choices, patient=False)
-    except OSError:
-        print("고른 답을 저장하지 못했다 — 다음에 다시 고른다")
-    print("다시 고르려면 `설치.cmd ask`를 연다")
-    obsidian_result = _obsidian(run=run, which=which) if choices["obsidian"] else "건너뜀(선택하지 않음)"
-
-    print("[5/7] 게임 프로젝트 폴더를 고른다")
-    folder = root
-    if folder is None:
-        # 다시 돌린 설치(새 판으로 올리기)는 쓰던 프로젝트를 그대로 연다 — 올릴 때마다 폴더 선택 창이 떴다(1.8.0 에서 고침).
-        folder = projects.last()
-        if folder is not None:
-            print(f"쓰던 프로젝트를 그대로 연다: {folder} — 다른 게임 폴더는 프로그램 안의 「프로젝트 → 새 프로젝트」에서 더한다")
+                answer = input("어느 AI 를 쓰나요? 1) GPT(ChatGPT 구독) 2) Claude(Claude 구독) 3) 둘 다: ").strip()
+            except (EOFError, OSError):
+                # 입력이 끊겼다(콘솔을 닫음 등). 이후 단계도 사람 없이 진행한다. Ctrl+C 는 setup 이 멈춤으로 받는다.
+                interactive = False
+                break
+            if answer in {"1", "2", "3"}:
+                return {"1": ["codex"], "2": ["claude"], "3": ["claude", "codex"]}[answer], interactive
+            print("1 · 2 · 3 가운데 하나를 넣는다")
         else:
-            folder = choose_folder() if choose_folder is not None else choose_project(input=input)
-    if folder is None or not str(folder).strip():
-        print("폴더를 고르지 않았다")
-        return 1
-    project = Path(folder).expanduser().resolve()
-    problem = newproject.place_error(project)          # 화면의 「새 프로젝트」와 같은 검사(겹침 · 프로그램을 깐 폴더까지)
-    if problem:
-        print(problem)
-        return 1
+            return [], interactive
+    # 고른 적이 없을 때만 이미 로그인된 CLI를 살핀다. SDK를 찾거나 로그인시키지 않는다.
+    if not saved["engines"]:
+        cli = doctor._codex_cli(None, which)
+        if cli and doctor._codex_login(run, cli).status == "ok":
+            selected.append("codex")
+        cli = which("claude")
+        if cli and doctor._claude_login(run, lambda name: cli, None).status == "ok":
+            selected.insert(0, "claude")
+    return selected, interactive
 
-    print("[6/7] 프로젝트의 첫 파일을 준비한다")
-    paths = Paths(project)
-    if paths.config.exists():
-        print("이미 준비된 프로젝트다")
-    else:
-        if init is None:
-            from .cli import _init
 
-            init = _init
-        lead = lead_defaults(getattr(check, "plan", ""))
-        if lead:
-            print("총괄은 Claude 계정의 기본 모델로 둔다(구독이 Max 아래면 Opus · 최대 세기가 사용량을 빨리 쓴다 — 역할 글에서 바꿀 수 있다)")
-        else:
-            print("총괄은 Claude Opus 5.5 · 최대 세기로 둔다")
-        if (init(paths, **lead) if lead else init(paths)) != 0:
-            print("프로젝트의 첫 파일을 만들지 못했다")
-            return 1
-
-    # 공용 아이콘은 「마지막에 쓰던 프로젝트」를 연다 — 켜지 못했거나 켜기를 건너뛰어도 이 프로젝트가 그것이게 여기서 적는다.
+def _quiet_call(function, *args, **kwargs):
+    """터미널용 함수의 경로·오류 원문은 설치 요약으로 옮기지 않는다."""
     try:
-        from .config import load_config
-
-        title = load_config(paths).project
-    except (OSError, ValueError):
-        title = project.name
-    projects.remember(project, title)
-
-    if choices["obsidian"]:
-        print(f"옵시디언에서 『폴더를 보관함으로 열기』로 {project / 'wiki'} 를 연다")
-
-    print("[7/7] 바로 가기를 만들고 프로그램을 켠다")
-    if no_shortcut:
-        print("바로 가기 만들기는 건너뛴다")
-    else:
-        if shortcut is None:
-            from .cli import _shortcut
-
-            # 아이콘은 하나다(1.8.0) — 프로젝트는 프로그램 안에서 고르고 더한다
-            shortcut = lambda root: _shortcut(Paths(root), last=True)
-        if shortcut(project) != 0:
-            return 1
-    if no_open:
-        print("프로그램 켜기는 건너뛴다")
-    elif (opener or launch.open_project)(project, app=True) != 0:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return function(*args, **kwargs)
+    except (OSError, ValueError, RuntimeError):
         return 1
-    name = desktop.APP_NAME
-    print(f"\n준비 요약\nClaude ✓ · GPT {gpt_result} · 옵시디언 {obsidian_result}\n"
-          f"프로젝트 폴더: {project}\n바탕화면 아이콘: " + ("건너뜀" if no_shortcut else name))
-    next_time = (f"다음부터는 바탕화면의 「{name}」 을 더블클릭한다." if not no_shortcut else
-                 f'다음부터는 python -m gaf open --app --root "{project}" 로 켠다.')
-    print(f"끝났다. {next_time} 창을 닫아도 AI 는 뒤에서 계속 일한다 — 다 끄려면 화면의 설정 → 프로그램 끄기.")
-    return 0
+
+
+def _same_folder(left, right) -> bool:
+    return left is not None and os.path.normcase(str(left)) == os.path.normcase(str(right))
+
+
+_REMAINING = {
+    "engine": ("ENGINE_SELECTION_REQUIRED", "쓸 AI 를 고른다 — `설치.cmd gpt` 나 `설치.cmd claude` 로 다시 연다"),
+    "project": ("PROJECT_FOLDER_REQUIRED", "게임 폴더를 고른다 — `python -m gaf setup --root <게임 폴더>` 로 다시 돌린다"),
+    "login:claude": ("LOGIN_REQUIRED:claude", "Claude 로그인이 남았다 — 바탕화면의 아이콘을 누르거나 `설치.cmd` 를 직접 연다"),
+    "login:codex": ("LOGIN_REQUIRED:codex", "GPT 로그인이 남았다 — 바탕화면의 아이콘을 누르거나 `설치.cmd` 를 직접 연다"),
+}
+SAVE_FAILED = "고른 답과 남은 단계를 저장하지 못했다 — 사용자 폴더에 쓸 수 있는지 확인하고 설치.cmd를 다시 연다"
+REGISTRY_FAILED = "프로젝트 목록을 적지 못했다 — 이 PC 의 사용자 폴더에 쓸 수 있는지 확인하고 설치.cmd 를 다시 연다"
+CONFIG_FAILED = "게임 폴더의 gaf.json 을 읽지 못했다 — 파일이 깨지지 않았는지 확인하고 설치.cmd 를 다시 연다"
+HOLD = "이 창은 닫아도 된다 — 아무 키나 누르면 닫힌다"
+
+
+def setup(root=None, *, engine=None, non_interactive=False, no_login=False,
+          no_shortcut=False, no_open=False, codex=False, ask=False, hold=False,
+          run=None, input=input, choose_folder=None, shortcut=None, opener=None, init=None,
+          find_spec=importlib.util.find_spec, which=shutil.which, console=None, wait_key=None) -> int:
+    """console · wait_key 는 시험이 갈아 끼우는 손이다(콘솔 입력의 판정 · --hold 의 키 기다리기)."""
+    if run is None:
+        run = real_run                 # 부를 때 찾는다 — 시험 묶음이 이 손을 막아 둔다(tests/conftest.py)
+    interactive = not non_interactive and (console or console_input)()
+    summary = {"앱": "됨", "바로 가기": "건너뜀", "고른 AI": "남음(AI 선택)",
+               "로그인": "건너뜀", "프로젝트": "남음(게임 폴더)", "화면": "건너뜀"}
+    saved = preferences.load()
+    # 남은 단계는 새 설치 · 못 끝낸 설치일 때만 파일에 적는다. 쓰던 설치(마지막 프로젝트가 있고 남은 단계가 없다)에서 새 판의 setup 이
+    # 도중에 실패해도 적지 않는다 — 적으면 공용 아이콘이 프로젝트 대신 설치 창을 띄워 쓰던 프로그램을 못 연다(1.19.0 검수 H1).
+    carry = projects.last() is None or bool(saved["pending"])
+    pending = list(saved["pending"]) or ([] if saved["engines"] else ["engine"])     # [2] 에 닿기 전에 멈추면 이것이 남는다
+    project = None
+
+    def stored():
+        return list(pending) if carry else []
+
+    def save_failed():
+        if summary["앱"] != "실패(선택 저장)":
+            print(SAVE_FAILED)
+        summary["앱"] = "실패(선택 저장)"
+
+    def finish(code, stopped=False):
+        if carry and not preferences.set_pending(pending):
+            save_failed()
+            code = 1
+        if stopped:
+            print("멈췄다 — 바탕화면의 아이콘을 누르거나 설치.cmd 를 다시 열면 이어서 한다" if carry else
+                  "멈췄다 — 설치.cmd 를 다시 열면 이어서 한다(바탕화면의 아이콘은 쓰던 프로젝트를 연다)")
+        elif code == 20:
+            print("바탕화면의 아이콘을 누르면 여기부터 이어서 한다" if carry else
+                  "설치.cmd 를 다시 열면 여기부터 이어서 한다(바탕화면의 아이콘은 쓰던 프로젝트를 연다)")
+        if code == 20:
+            for name in preferences.PENDING:
+                if name in pending:
+                    marker, guidance = _REMAINING[name]
+                    print(marker)
+                    # 쓰던 설치의 아이콘은 프로젝트를 연다 — 로그인 안내가 아이콘을 누르라고 하지 않게 한다(앞줄과 같은 말로).
+                    print(guidance if carry else guidance.replace("바탕화면의 아이콘을 누르거나 `설치.cmd` 를 직접 연다", "`설치.cmd` 를 직접 연다"))
+        print("\n준비 요약")
+        for label, value in summary.items():
+            print(f"{label}: {value}")
+        if code == 0:
+            if no_shortcut:
+                next_time = f'python -m gaf open --app --root "{project}" 로 켠다.'
+            else:
+                next_time = "바탕화면의 「Game Dev AI Tool」 을 더블클릭한다."
+            print(f"끝났다. 다음부터는 {next_time} 창을 닫아도 AI 는 뒤에서 계속 일한다 — 다 끄려면 화면의 설정 → 프로그램 끄기.")
+        return code
+
+    def steps():
+        nonlocal interactive, pending, project, shortcut
+        print("[1/7] 바로 가기를 만든다")
+        if not no_shortcut:
+            if shortcut is None:
+                from .cli import _shortcut
+                shortcut = lambda folder: _shortcut(Paths(folder), last=True)
+            # 공용 아이콘은 프로젝트 폴더를 몰라도 만든다.
+            code = _quiet_call(shortcut, Path(root) if root is not None else Path(__file__).resolve().parent.parent)
+            summary["바로 가기"] = "됨" if code == 0 else "실패(바탕화면에 쓰지 못함)"
+
+        print("[2/7] 쓸 AI 를 고른다")
+        selected, interactive = _select(saved, engine=engine, codex=codex, ask=ask, interactive=interactive,
+                                        input=input, run=run, which=which)
+        if not selected:
+            pending = ["engine"]
+            return 20
+        default = selected[0]
+        summary["고른 AI"] = "됨(" + " · ".join(selected) + ")"
+        # 도중에 끊겨도 아이콘이 준비를 이어 하도록, 아직 확인하지 않은 단계를 먼저 적는다(쓰던 설치는 적지 않는다).
+        pending = [f"login:{default}", "project"]
+        if not preferences.save(selected, default, pending=stored()):
+            save_failed()
+            return 1
+
+        print("[3/7] 고른 AI 의 부품을 넣는다")
+        ready, clients = [], {}
+        for chosen in selected:
+            requirements = Path(__file__).resolve().parent.parent / f"requirements-{chosen}.txt"
+            name, size = ("GPT", 190) if chosen == "codex" else ("Claude", 150)
+            print(f"{name} 부품을 받는다(약 {size}MB) — 몇 분 걸릴 수 있다", flush=True)
+            ok = _install(run, [sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
+                                "-r", str(requirements)], interactive=interactive)
+            if ok:
+                importlib.invalidate_caches()
+                if chosen == "codex":
+                    clients[chosen] = _codex(run=run, which=which)
+                    ok = clients[chosen] is not None
+            if not ok:
+                print(f"{chosen} 부품 설치에 실패했다 — 인터넷 연결을 확인하고 설치.cmd를 다시 연다")
+                if chosen == default:
+                    summary["앱"] = f"실패({chosen} 부품 설치)"
+                    return 1
+                summary["앱"] = f"됨 · 건너뜀({chosen} 부품 설치 실패)"
+                continue
+            ready.append(chosen)
+
+        print("[4/7] 로그인을 확인한다")
+        checks = {}
+        for chosen in ready:
+            cli = clients.get(chosen)
+            def status_run(command, **options):
+                nonlocal cli
+                cli = command[0]
+                return run(command, **options)
+            spec = find_spec("claude_agent_sdk") if chosen == "claude" else None
+            def check_login():
+                return (doctor._claude_login(status_run, which, spec) if chosen == "claude"
+                        else doctor._codex_login(run, cli))
+            check = check_login()
+            if check.status != "ok" and interactive and not no_login and cli:
+                name = "Claude" if chosen == "claude" else "ChatGPT"
+                print(f"브라우저가 열리면 {name} 구독 계정으로 로그인한다. 끝나면 이 창으로 돌아온다")
+                try:
+                    run([cli, "auth", "login"] if chosen == "claude" else [cli, "login"])
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
+                check = check_login()
+            checks[chosen] = check
+            if check.status == "ok" and chosen == default:
+                pending.remove(f"login:{chosen}")
+        waiting = [e for e in ready if checks[e].status != "ok"]
+        summary["로그인"] = "됨" if default not in waiting else ""
+        if waiting:
+            summary["로그인"] += (" · " if summary["로그인"] else "") + "남음(" + " · ".join(waiting) + ")"
+        for chosen in waiting:
+            if chosen != default:
+                name = "GPT" if chosen == "codex" else "Claude"
+                print(f"{name} 로그인은 남았다 — 쓰려면 설치.cmd 를 다시 연다")
+        if interactive and default in waiting:
+            # 프로젝트 단계는 아직 보지 않았다. 로그인 안내만 하고 다음 실행에서 폴더를 고른다.
+            pending.remove("project")
+            return 20
+
+        print("[5/7] 옵시디언(선택)")
+        # 물어 받은 답만 적는다. 사람 없이 지나간 실행은 이번에만 「아니오」다 — 뒤에 사람이 이어 하면 묻는다(1.19.0 F7).
+        obsidian = None if ask else saved["obsidian"]
+        answer = None
+        if obsidian is None and interactive:
+            try:
+                answer = input("옵시디언(위키를 보는 무료 앱)도 깔까요? [y/N] ").strip().casefold() in YES
+            except (EOFError, OSError):
+                interactive = False          # 입력이 끊겼다 — 끝까지 사람 없이 한다(폴더 창 · 뒤의 물음 없음)
+            obsidian = answer
+        if not preferences.save(selected, default, obsidian=answer, pending=stored()):
+            save_failed()
+            return 1
+        if obsidian:
+            _obsidian(run=run, which=which)
+        print("다시 고르려면 `설치.cmd ask`를 연다")
+
+        print("[6/7] 게임 프로젝트 폴더와 첫 파일")
+        folder = root if root is not None else projects.last()
+        if folder is None and interactive:
+            try:
+                folder = choose_folder() if choose_folder is not None else choose_project(input=input)
+            except (EOFError, OSError):
+                interactive = False
+                folder = None
+        if folder is not None and str(folder).strip():
+            try:
+                project = Path(folder).expanduser().resolve()
+                problem = newproject.place_error(project)
+            except (OSError, ValueError, RuntimeError):
+                problem = "게임 폴더를 확인하지 못했다 — 폴더에 접근할 수 있는지 확인하고 다시 고른다"
+            if problem:
+                summary["프로젝트"] = "실패(게임 폴더 확인)"
+                print(problem)
+                return 1
+            from .config import load_config
+
+            paths = Paths(project)
+            config = None
+            if paths.config.exists():
+                try:
+                    config = load_config(paths)
+                except (OSError, ValueError):
+                    summary["프로젝트"] = "실패(gaf.json 읽기)"
+                    print(CONFIG_FAILED)
+                    return 1
+            if config is not None:
+                # 준비된 프로젝트(gaf.json 이 있다)는 고치지 않는다 — 총괄 없이 역할 하나만 붙여 쓰는 프로젝트(쓰는 법)에 총괄을 만들어 넣지 않는다.
+                print("이미 준비된 프로젝트다")
+            else:
+                if init is not None:
+                    make = init
+                else:
+                    from .cli import _init as make
+                from .config import DEFAULTS
+
+                lead_dir = paths.role_dir(DEFAULTS["lead"]["role"])
+                had = {folder: folder.exists() for folder in (paths.team, project / "wiki", lead_dir)}
+                lead = lead_defaults(getattr(checks.get(default), "plan", ""), engine=default)
+                if _quiet_call(make, paths, engine=default, **lead) != 0:
+                    # 만들다 멈춘 것을 남기지 않는다 — gaf.json 만 남으면 다음에 「이미 준비된 프로젝트」로 보고 총괄 없는 프로젝트가 「됨」이
+                    # 됐다(1.19.0 검수 M5). 이번에 만든 것만 치운다(원래 있던 폴더와 그 안의 글은 그대로 — newproject.add 와 같은 치우기).
+                    with contextlib.suppress(OSError):
+                        paths.config.unlink()
+                    for folder, there in had.items():
+                        if not there:
+                            shutil.rmtree(folder, ignore_errors=True)
+                    summary["프로젝트"] = "실패(첫 파일 만들기)"
+                    return 1
+            try:
+                title = load_config(paths).project
+            except (OSError, ValueError):
+                title = project.name
+            try:
+                projects.remember(project, title)
+                recorded = projects.last()
+            except Exception:  # noqa: BLE001 — 못 적은 까닭(경로 · 계정이 섞인다)은 보이지 않는다
+                recorded = None
+            if not _same_folder(recorded, project):
+                # 목록에 없으면 아이콘이 열 프로젝트가 없다 — 「됨」이 아니다(1.19.0 검수 M4).
+                summary["프로젝트"] = "실패(프로젝트 목록 저장)"
+                print(REGISTRY_FAILED)
+                return 1
+            pending.remove("project")
+            summary["프로젝트"] = "됨"
+            if obsidian:
+                print("옵시디언에서 『폴더를 보관함으로 열기』로 게임 폴더의 wiki 를 연다")
+
+        print("[7/7] 프로그램을 켠다")
+        if pending:
+            summary["화면"] = "남음(설치 준비)"
+            return 20
+        if not no_open:
+            if _quiet_call(opener or launch.open_project, project, app=True) != 0:
+                if not interactive:
+                    summary["화면"] = "남음(바탕화면의 아이콘으로 연다)"
+                    return 0
+                summary["화면"] = "실패(프로그램 켜기)"
+                return 1
+            summary["화면"] = "됨"
+        return 0
+
+    # Ctrl+C(설치 · 로그인 명령 · 물음 도중)는 사람이 그만둔 것이다 — 트레이스백 대신 멈춤 한 줄과 요약을 찍고 20 으로 끝낸다(1.19.0 검수 M2).
+    try:
+        code = steps()
+        stopped = False
+    except KeyboardInterrupt:
+        code, stopped = 20, True
+    try:
+        code = finish(code, stopped)
+    except KeyboardInterrupt:
+        return 20
+    if hold and interactive:
+        print(HOLD, flush=True)
+        with contextlib.suppress(EOFError, OSError, KeyboardInterrupt):
+            (wait_key or wait_for_key)()
+    return code

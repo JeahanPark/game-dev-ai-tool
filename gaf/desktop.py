@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import ntpath
 import re
 import shutil
 import struct
@@ -16,6 +17,135 @@ BREAKAWAY = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
 
 
 APP_NAME = "Game Dev AI Tool"          # 공용 아이콘의 이름(1.8.0 — 마지막에 쓰던 프로젝트를 연다 · 프로젝트는 프로그램 안에서 고른다)
+
+
+def _uses_profile(command: str, profile) -> bool:
+    # 따옴표가 감싼 전체 인자와 값만 감싼 인자를 모두 읽는다. 경로에는 큰따옴표를 쓸 수 없다.
+    args = [part.replace('"', '') for part in re.findall(r'(?:[^\s"]|"[^"]*")+', command)]
+    values = [arg.split("=", 1)[1] for arg in args if arg.startswith("--user-data-dir=")]
+    values += [args[i + 1] for i, arg in enumerate(args[:-1]) if arg == "--user-data-dir"]
+    normalize = lambda path: ntpath.normcase(ntpath.normpath(str(path)))
+    return len(values) == 1 and normalize(values[0]) == normalize(profile)
+
+
+class _WindowAPI:
+    """Windows 호출만 담는다. 프로세스 명령 줄은 읽기만 하고 어디에도 남기지 않는다."""
+    def __init__(self):
+        import ctypes as c
+        from ctypes import wintypes as w
+
+        self.c, self.w = c, w
+        self.user = c.WinDLL("user32", use_last_error=True)
+        self.kernel = c.WinDLL("kernel32", use_last_error=True)
+        self.nt = c.WinDLL("ntdll")
+        self.callback = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+        signatures = [
+            (self.user.EnumWindows, [self.callback, w.LPARAM], w.BOOL),
+            (self.user.IsWindowVisible, [w.HWND], w.BOOL),
+            (self.user.GetWindow, [w.HWND, w.UINT], w.HWND),
+            (self.user.GetWindowThreadProcessId, [w.HWND, c.POINTER(w.DWORD)], w.DWORD),
+            (self.user.IsIconic, [w.HWND], w.BOOL),
+            (self.user.ShowWindow, [w.HWND, c.c_int], w.BOOL),
+            (self.user.SetForegroundWindow, [w.HWND], w.BOOL),
+            (self.user.PostMessageW, [w.HWND, w.UINT, w.WPARAM, w.LPARAM], w.BOOL),
+            (self.kernel.OpenProcess, [w.DWORD, w.BOOL, w.DWORD], w.HANDLE),
+            (self.kernel.CloseHandle, [w.HANDLE], w.BOOL),
+            (self.nt.NtQueryInformationProcess, [w.HANDLE, w.ULONG, c.c_void_p, w.ULONG, c.POINTER(w.ULONG)], w.LONG),
+        ]
+        for function, args, result in signatures:
+            function.argtypes, function.restype = args, result
+
+    def windows(self):
+        found = []
+        callback = self.callback(lambda hwnd, _: found.append(hwnd) or True)
+        if not self.user.EnumWindows(callback, 0):
+            raise OSError("창 목록을 읽지 못했다")
+        return found
+
+    def visible(self, hwnd):
+        return self.user.IsWindowVisible(hwnd)
+
+    def owner(self, hwnd):
+        return self.user.GetWindow(hwnd, 4)  # GW_OWNER — 프로그램 창 위에 뜬 안내 · 말풍선은 주인(프로그램 창)이 있다.
+
+    def pid(self, hwnd):
+        pid = self.w.DWORD()
+        self.user.GetWindowThreadProcessId(hwnd, self.c.byref(pid))
+        return pid.value
+
+    def command_line(self, pid):
+        c, w = self.c, self.w
+        class UnicodeString(c.Structure):
+            _fields_ = [("length", w.USHORT), ("maximum", w.USHORT), ("buffer", c.c_void_p)]
+        handle = self.kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return ""
+        try:
+            size = w.ULONG()
+            query = self.nt.NtQueryInformationProcess
+            query(handle, 60, None, 0, c.byref(size))  # ProcessCommandLineInformation
+            if not c.sizeof(UnicodeString) <= size.value <= 1024 * 1024:
+                return ""
+            buffer = c.create_string_buffer(size.value)
+            if query(handle, 60, buffer, len(buffer), c.byref(size)) < 0:
+                return ""
+            text = UnicodeString.from_buffer(buffer)
+            address = text.buffer or 0
+            if (text.length % 2 or text.length > text.maximum or address < c.addressof(buffer)
+                    or address + text.length > c.addressof(buffer) + len(buffer)):
+                return ""
+            return c.wstring_at(address, text.length // 2)
+        finally:
+            self.kernel.CloseHandle(handle)
+
+    def iconic(self, hwnd):
+        return self.user.IsIconic(hwnd)
+
+    def restore(self, hwnd):
+        self.user.ShowWindow(hwnd, 9)  # SW_RESTORE
+
+    def foreground(self, hwnd):
+        return self.user.SetForegroundWindow(hwnd)
+
+    def close(self, hwnd):
+        return self.user.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE, 프로세스는 끄지 않는다.
+
+
+def _owns_window(api, hwnd, profile):
+    pid = api.pid(hwnd)
+    return bool(pid) and _uses_profile(api.command_line(pid), profile)
+
+
+def find_app_windows(profile, *, api=None) -> list[int]:
+    if sys.platform != "win32":
+        return []
+    api = api or _WindowAPI()
+    found = []
+    for hwnd in api.windows():
+        # 다른 계정의 프로세스 · 닫히는 중인 창 하나를 못 읽어도 나머지는 찾는다.
+        # 주인 있는 창은 세지 않는다 — 새 프로필의 Edge 는 프로그램 창 위에 안내 창을 하나 더 띄운다(11-30 진짜 창 탐침).
+        try:
+            if api.visible(hwnd) and not api.owner(hwnd) and _owns_window(api, hwnd, profile):
+                found.append(hwnd)
+        except OSError:
+            continue
+    return found
+
+
+def focus_app_window(hwnd, *, profile, api=None) -> None:
+    if sys.platform == "win32":
+        api = api or _WindowAPI()
+        if _owns_window(api, hwnd, profile):
+            if api.iconic(hwnd):
+                api.restore(hwnd)
+            api.foreground(hwnd)  # Windows가 전경 전환을 거절해도 오류로 끝내지 않는다.
+
+
+def close_app_window(hwnd, *, profile, api=None) -> None:
+    if sys.platform == "win32":
+        api = api or _WindowAPI()
+        if _owns_window(api, hwnd, profile):
+            api.close(hwnd)
 
 
 def shortcut_name(root) -> str:

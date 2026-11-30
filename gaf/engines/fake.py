@@ -13,6 +13,9 @@ from .base import Engine, EngineEvent, EngineSession, NotRunning, SessionSpec
 
 class FakeEngine(Engine):
     name = "fake"
+    # 모델도 셸도 돌리지 않고 일을 done 으로 끝낸다 — 진짜 운영에서는 고르는 자리에 내놓지 않는다(base.selectable · 1.18.0 검수 M2).
+    # 역할 글에 `engine: fake` 라고 적은 역할(시험 · 탐침)은 그대로 돈다.
+    test_only = True
 
     @property
     def compacts(self):

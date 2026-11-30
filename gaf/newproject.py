@@ -14,7 +14,7 @@ import re
 import shutil
 from pathlib import Path
 
-from . import projects
+from . import preferences, projects
 from .paths import Paths
 
 NAME_LIMIT = 60
@@ -152,11 +152,11 @@ def base_folder(root) -> str:
     return str(parent)
 
 
-def add(folder: str = "", parent: str = "", name: str = "", *, plan=None, init=None, listed=None) -> tuple[Path, bool]:
+def add(folder: str = "", parent: str = "", name: str = "", *, engine=None, plan=None, init=None, listed=None) -> tuple[Path, bool]:
     """프로젝트를 더한다 → (프로젝트 뿌리, 이번에 첫 파일을 만들었나). 안 되는 값은 ProjectError.
 
     folder = 이미 있는 게임 폴더. parent + name = 그 위치에 새 폴더를 만들어 시작한다. 이미 준비된 폴더(gaf.json 이 있다 —
-    팀이 git 으로 같이 쓰는 프로젝트)는 그대로 두고 목록에만 적는다. plan 은 Claude 구독 이름(총괄의 기본 모델을 고른다).
+    팀이 git 으로 같이 쓰는 프로젝트)는 그대로 두고 목록에만 적는다. plan 은 고른 엔진의 구독 이름(총괄의 기본 모델을 고른다).
     listed 는 겹침을 볼 프로젝트 폴더들(안 주면 이 PC 의 목록).
     """
     fresh = bool(parent.strip() or name.strip())
@@ -183,13 +183,14 @@ def add(folder: str = "", parent: str = "", name: str = "", *, plan=None, init=N
     made = not paths.config.exists()
     if made:
         from .firstrun import lead_defaults          # 구독이 Max 아래면 총괄을 계정의 기본 모델로(설치 때와 같은 규칙)
+        engine = engine or preferences.default_engine() or "claude"
 
         if init is None:
             from .cli import _init as init
         had_team, had_wiki = paths.team.exists(), (project / "wiki").exists()
         try:
             with contextlib.redirect_stdout(io.StringIO()):          # 첫 파일을 만들며 찍는 글은 터미널용이다
-                code = init(paths, **lead_defaults(plan))
+                code = init(paths, engine=engine, **lead_defaults(plan, engine=engine))
         except (OSError, ValueError):
             code = 1
         if code != 0:

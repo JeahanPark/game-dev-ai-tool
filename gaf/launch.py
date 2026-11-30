@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import subprocess
 import sys
@@ -16,13 +17,58 @@ import webbrowser
 from pathlib import Path
 
 from .app import read_server
-from . import desktop
+from . import desktop, preferences, projects
 from .envclean import SESSION_ENV
-from .paths import Paths, run_dir
+from .paths import Paths, file_lock, run_dir
 
 READY_SECONDS = 30                 # 뜨기를 기다리는 시간(초)
 LOG = "serve.log"
 BREAKAWAY = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
+APP_LOCK_SECONDS = 60
+APP_READY_SECONDS = 15
+
+
+def app_show(record, root=None) -> dict:
+    """PC 전용 요청. 접근 값은 머리에만, 실패한 주소 · 응답은 출력하지 않는다."""
+    request = urllib.request.Request(f"http://127.0.0.1:{record['port']}/api/app/show",
+                                     data=json.dumps({} if root is None else {"root": str(root)}).encode("utf-8"),
+                                     headers={"X-GAF-Key": str(record.get("key") or ""), "Content-Type": "application/json"})
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        # 지휘자가 바쁜 순간에 늦은 답을 「창이 죽었다」로 읽으면 멀쩡한 창을 닫고 새로 연다 — 1초까지는 기다린다.
+        with opener.open(request, timeout=1) as response:
+            result = json.loads(response.read(4096))
+        return result if isinstance(result, dict) and type(result.get("windows")) is int else {"windows": 0}
+    except Exception:
+        return {"windows": 0}
+
+
+def _live_apps():
+    live = []
+    for entry in projects.entries():
+        with contextlib.suppress(Exception):
+            record = read_server(Paths(Path(entry["root"])))
+            if record and app_show(record).get("windows", 0) > 0:
+                live.append((Path(entry["root"]), record))
+    return live
+
+
+def _wait_app(profile, record):
+    """갓 연 창/넘겨 가는 화면이 이어질 때까지 잠금을 쥔다. 실패해도 화면은 남긴다."""
+    deadline = time.monotonic() + APP_READY_SECONDS
+    while time.monotonic() < deadline:
+        try:
+            if desktop.find_app_windows(profile) and app_show(record).get("windows", 0) > 0:
+                return
+        except Exception:
+            return
+        time.sleep(.1)
+
+
+def _report(root, record, started, app):
+    if sys.stdout is not None:
+        print(("켰다: " if started else "이미 떠 있다: ") + (str(Path(root).resolve()) if app else str(record["url"])), flush=True)
+        print(f"지휘자: 떠 있다(pid {record['pid']} · 포트 {record['port']}) — 상태 python -m gaf status · 끄기 python -m gaf shutdown", flush=True)
 
 
 def _python() -> str:
@@ -37,6 +83,27 @@ def _python() -> str:
         if console.is_file():
             return str(console)
     return sys.executable
+
+
+def continue_setup(*, popen=subprocess.Popen) -> int:
+    """공용 아이콘에서 남은 준비를 보이는 새 콘솔로 이어 한다."""
+    if sys.platform != "win32":
+        print("열 프로젝트가 없다 — python -m gaf setup 으로 게임 폴더를 고른다", file=sys.stderr)
+        return 1
+    python = Path(_python())
+    if python.name.lower().startswith("pythonw"):
+        python = python.with_name("python" + python.name[len("pythonw"):])
+    try:
+        # cmd 를 거치지 않고 목록으로 넘긴다 — cmd 한 줄은 경로의 %이름% 을 바꿔 버렸다(1.19.0 검수 M6).
+        # 끝난 뒤 창을 닫지 않고 기다리는 것(옛 `& pause`)은 setup --hold 가 한다.
+        popen([str(python), "-X", "utf8", "-m", "gaf", "setup", "--hold"],
+              cwd=str(Path(__file__).resolve().parent.parent),
+              creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0x10), close_fds=True,
+              env={key: value for key, value in os.environ.items() if key not in SESSION_ENV})
+    except OSError:
+        desktop.message_box(desktop.APP_NAME, "설치를 이어 할 창을 열지 못했다 — 설치.cmd 를 다시 더블클릭한다")
+        return 1
+    return 0
 
 
 def spawn(root, *, popen=subprocess.Popen):
@@ -113,8 +180,38 @@ def start(root, *, popen=subprocess.Popen, probe=probe, sleep=time.sleep, clock=
         sleep(0.1)
 
 
-def open_project(root, *, browser=webbrowser.open, app=False, app_opener=None, popen=subprocess.Popen) -> int:
+def open_project(root, *, browser=webbrowser.open, app=False, app_opener=None, popen=subprocess.Popen, last=False) -> int:
     """프로젝트를 켠다. app은 프로그램 창을 먼저 열고, browser=None이면 화면을 열지 않는다."""
+    with contextlib.ExitStack() as stack:
+        serialized = False
+        if app and browser is not None and sys.platform == "win32":
+            try:
+                stack.enter_context(file_lock(run_dir() / "app-window", wait=APP_LOCK_SECONDS))
+                serialized = True
+            except (OSError, ValueError):
+                pass  # 잠금을 못 얻으면 예전처럼 연다. 작업 본문의 예외를 잡아 두 번 열지는 않는다.
+        return _open_project(root, browser=browser, app=app, app_opener=app_opener, popen=popen,
+                             last=last, serialized=serialized)
+
+
+def _open_project(root, *, browser, app, app_opener, popen, last, serialized):
+    profile = run_dir() / "app-profile"
+    windows, live = [], []
+    if serialized:
+        try:
+            windows = desktop.find_app_windows(profile)
+            if windows:
+                live = _live_apps()
+        except Exception:
+            windows = []
+            serialized = False
+    if last and live:
+        _report(*live[0], False, True)
+        with contextlib.suppress(Exception):
+            desktop.focus_app_window(windows[0], profile=profile)
+        return 0
+    if last and app and preferences.needs_setup(root):
+        return continue_setup()
     record, error, started = start(root, popen=popen)
     if record is None:
         if sys.stderr is None:
@@ -122,14 +219,37 @@ def open_project(root, *, browser=webbrowser.open, app=False, app_opener=None, p
         else:
             print(error, file=sys.stderr)
         return 1
-    if sys.stdout is not None:
-        # 기존 명령의 출력은 그대로 둔다. 프로그램 창으로 켤 때에는 접근 값 주소를 찍지 않는다.
-        print(("켰다: " if started else "이미 떠 있다: ") + (str(Path(root).resolve()) if app else str(record["url"])), flush=True)
-        print(f"지휘자: 떠 있다(pid {record['pid']} · 포트 {record['port']}) — 상태 python -m gaf status · 끄기 python -m gaf shutdown", flush=True)
+    _report(root, record, started, app)
     if browser is not None:
         if app:
+            if live:
+                with contextlib.suppress(Exception):
+                    desktop.focus_app_window(windows[0], profile=profile)
+                if not any(projects._same(folder) == projects._same(root) for folder, _ in live):
+                    with contextlib.suppress(Exception):
+                        app_show(live[0][1], str(Path(root).resolve()))
+                        _wait_app(profile, record)
+                return 0
+            if windows:
+                for hwnd in windows:
+                    with contextlib.suppress(Exception):
+                        desktop.close_app_window(hwnd, profile=profile)
+                # WM_CLOSE는 비동기다. 닫히기 전에 새 창을 띄워 잠깐 둘이 되는 것을 줄인다.
+                deadline = time.monotonic() + 3
+                while time.monotonic() < deadline:
+                    try:
+                        if not set(windows).intersection(desktop.find_app_windows(profile)):
+                            break
+                    except Exception:
+                        break
+                    time.sleep(.05)
             with contextlib.suppress(Exception):
-                if (app_opener or desktop.open_app)(record["url"], profile=run_dir() / "app-profile"):
+                url = record["url"]
+                if sys.platform == "win32":
+                    url += ("&" if "?" in url else "?") + "app=1"
+                if (app_opener or desktop.open_app)(url, profile=profile):
+                    if serialized:
+                        _wait_app(profile, record)
                     return 0
         with contextlib.suppress(Exception):
             browser(record["url"])

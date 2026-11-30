@@ -21,6 +21,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import __version__, changes, cloudvoice, desktop, doors, launch, library, newproject, pickfolder, projects, remote_ops, tailnet
 from . import limits as limits_mod
+from . import preferences
 from .app import pid_alive, read_server
 from .dictation import Dictation, WAV_MAX_BYTES, STREAM_ID
 from .paths import Paths, _read_json
@@ -86,6 +87,7 @@ ROUTES = {
     "/api/remote": "POST", "/api/remote/qr": "GET",
     # 이 PC에서 연 프로젝트 목록(gaf/projects.py) — 켜기 · 더하기 · 폴더 고르기 · 목록에서 빼기(POST)는 PC에서만 한다.
     "/api/projects": "GET POST",
+    "/api/app/show": "POST",
     # 역할별 대화(받은 글 · 한 말 · 도구 · 턴의 끝)를 이어 받는다 · 사람이 역할에게 글을 보낸다(화면의 입력칸 · 원격 기기도 쓴다).
     "/api/talk": "GET", "/api/send": "POST",
     # 사람이 보내 놓고 세션이 아직 읽지 않은 글을 거둔다(화면의 「기다리는 내 글」 ✕ · 1.10.0).
@@ -96,7 +98,7 @@ ROUTES = {
 OUTSIDE_MAX = 64                         # 한 번에 승인 · 거두는 프로젝트 밖 폴더의 수
 # 사설망 앞단을 거쳐 온 요청(원격)이 쓰지 못하는 길 — 세션 길 · 끄기 · 기기 관리는 PC에서만 한다.
 LOCAL_ONLY = frozenset({"/api/tool", "/api/gate", "/api/shutdown", "/api/pair/start", "/api/devices",
-                        "/api/remote", "/api/remote/qr", "/api/voice", "/api/outside", "/api/limits"})
+                        "/api/remote", "/api/remote/qr", "/api/voice", "/api/outside", "/api/limits", "/api/app/show"})
 # 등록하지 않은 기기에도 여는 길 — 화면 한 장과 앱 파일, 등록.
 REMOTE_OPEN = frozenset({("GET", "/"), ("GET", "/favicon.ico"), ("POST", "/api/pair")}
                         | {("GET", path) for path in OPEN_ASSETS})
@@ -186,6 +188,7 @@ class Server:
         self._refusals: set[asyncio.Task] = set()
         self._writers: set[asyncio.StreamWriter] = set()
         self._upload_n = 0
+        self._app_streams: dict[asyncio.Queue, tuple] = {}  # PC 프로그램 창만. 기록 · 원격 흐름과 섞지 않는다.
 
     async def start(self) -> None:
         if self._server is not None:
@@ -769,7 +772,7 @@ class Server:
             if path == "/api/stream":
                 after = _number(headers.get("last-event-id", query.get("after", ["0"])[0]), "after")
                 sent = True
-                await self._stream(reader, writer, after)
+                await self._stream(reader, writer, after, app_window=not peer["remote"] and query.get("app") == ["1"])
             elif path == "/api/file":
                 file = self._file(query.get("path", [""])[0])
                 # 열기에 실패했을 때도 HTTP 오류를 보낼 수 있게 머리보다 먼저 연다.
@@ -1002,8 +1005,9 @@ class Server:
         folder, parent, name = (_text(spec, key) for key in ("folder", "parent", "name"))
         async with self._project_lock:
             try:
+                engine = preferences.default_engine() or "claude"
                 root, made = await asyncio.to_thread(newproject.add, folder, parent, name, listed=listed,
-                                                     plan=self.app.conductor.account_plan("claude"))
+                                                     engine=engine, plan=self.app.conductor.account_plan(engine))
             except newproject.ProjectError as error:
                 raise RequestError(400, str(error)) from None
             record, error, _ = await asyncio.to_thread(launch.start, root)
@@ -1293,6 +1297,8 @@ class Server:
             return {"ok": True}
         if path == "/api/projects":
             return await self._projects(method, data, peer)
+        if path == "/api/app/show":
+            return self._app_show(data, peer)
         if path == "/api/talk":
             name = query.get("role", [""])[0]
             if name not in c.roles:
@@ -1484,7 +1490,25 @@ class Server:
             raise RequestError(413, "파일은 50MB까지 볼 수 있다")
         return candidate
 
-    async def _stream(self, reader, writer, after):
+    def _app_show(self, data, peer):
+        if peer["remote"]:
+            raise RequestError(403, "이 일은 PC에서 한다")
+        wanted = None
+        if "root" in data:
+            wanted = _text(data, "root")
+            entry = self._listed(wanted, projects.entries()) if wanted else None
+            if entry is None:
+                raise RequestError(404, "목록에 없는 프로젝트다")
+            wanted = entry["root"]
+        queues = [queue for queue, (reader, writer) in self._app_streams.items()
+                  if not reader.at_eof() and not writer.is_closing()]
+        if wanted and projects._same(wanted) != projects._same(self.app.paths.root):
+            for queue in queues:
+                # 접근 값/주소 없음. 폴더는 PC 프로그램 창에만 보내고 저장/재생하지 않는다.
+                queue.put_nowait({"kind": "app.show", "data": {"root": wanted}})
+        return {"windows": len(queues)}
+
+    async def _stream(self, reader, writer, after, *, app_window=False):
         store = self.app.store
         queue = store.subscribe()
         disconnected = asyncio.create_task(reader.read(1))
@@ -1493,6 +1517,8 @@ class Server:
             writer.write(self._headers(200, "text/event-stream; charset=utf-8", stream=True))
             writer.write(b"retry: 3000\n\n")
             await writer.drain()
+            if app_window:
+                self._app_streams[queue] = (reader, writer)
             last = after
             # 먼저 구독했으므로 지난 기록을 읽는 동안 온 것도 놓치지 않는다.
             while True:
@@ -1511,16 +1537,20 @@ class Server:
                     break
                 if pending in done:
                     event = pending.result()
-                    if event["seq"] <= last:
-                        continue
-                    last = event["seq"]
-                    writer.write(f"id: {last}\ndata: ".encode("ascii") + _json(event) + b"\n\n")
+                    if event.get("kind") == "app.show":
+                        writer.write(b"data: " + _json(event) + b"\n\n")
+                    else:
+                        if event["seq"] <= last:
+                            continue
+                        last = event["seq"]
+                        writer.write(f"id: {last}\ndata: ".encode("ascii") + _json(event) + b"\n\n")
                 else:
                     pending.cancel()
                     await asyncio.gather(pending, return_exceptions=True)
                     writer.write(b": \n\n")
                 await asyncio.wait_for(writer.drain(), 60)
         finally:
+            self._app_streams.pop(queue, None)
             store.unsubscribe(queue)
             disconnected.cancel()
             if pending is not None:

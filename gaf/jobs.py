@@ -125,8 +125,8 @@ class _Handle:
             os.killpg(self.pid, signal.SIGKILL)
 
 
-def _kill_windows_tree(process):
-    """taskkill 을 못 부르는 곳에서, 이 프로세스의 자손만 찾아 아래부터 끈다."""
+def _snapshot():
+    """프로세스 목록의 부모 번호마다 자식 번호를 모은다."""
     from ctypes import wintypes as w
 
     class Entry(ctypes.Structure):
@@ -139,14 +139,8 @@ def _kill_windows_tree(process):
     kernel.CreateToolhelp32Snapshot.restype = w.HANDLE
     kernel.Process32FirstW.argtypes = kernel.Process32NextW.argtypes = [w.HANDLE, ctypes.POINTER(Entry)]
     kernel.Process32FirstW.restype = kernel.Process32NextW.restype = w.BOOL
-    kernel.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
-    kernel.OpenProcess.restype = w.HANDLE
-    kernel.TerminateProcess.argtypes = [w.HANDLE, w.UINT]
-    kernel.TerminateProcess.restype = w.BOOL
     kernel.CloseHandle.argtypes = [w.HANDLE]
     kernel.CloseHandle.restype = w.BOOL
-    # 부모를 먼저 멈추면 더는 자식을 만들지 않는다.
-    process.kill()
     snapshot = kernel.CreateToolhelp32Snapshot(2, 0)
     if snapshot == ctypes.c_void_p(-1).value:
         raise JobError("프로세스 나무를 살피지 못했다")
@@ -160,18 +154,94 @@ def _kill_windows_tree(process):
             found = kernel.Process32NextW(snapshot, ctypes.byref(entry))
     finally:
         kernel.CloseHandle(snapshot)
+    return children
 
-    def stop(parent):
-        for pid in children.get(parent, []):
-            handle = kernel.OpenProcess(1, False, pid)       # PROCESS_TERMINATE 다.
-            if handle:
-                try:
-                    kernel.TerminateProcess(handle, 1)
-                finally:
-                    kernel.CloseHandle(handle)
-            stop(pid)
 
-    stop(process.pid)
+def _parent_of(handle):
+    """목록의 PID 가 아니라 열린 프로세스 자체의 부모 번호를 읽는다."""
+    from ctypes import wintypes as w
+
+    class Basic(ctypes.Structure):
+        _fields_ = [("Reserved1", ctypes.c_void_p), ("PebBaseAddress", ctypes.c_void_p),
+                    ("Reserved2", ctypes.c_void_p * 2), ("UniqueProcessId", ctypes.c_size_t),
+                    ("InheritedFromUniqueProcessId", ctypes.c_size_t)]
+
+    query = ctypes.WinDLL("ntdll").NtQueryInformationProcess
+    query.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.ULONG, ctypes.POINTER(w.ULONG)]
+    query.restype = w.LONG
+    info = Basic()
+    if query(handle, 0, ctypes.byref(info), ctypes.sizeof(info), None) != 0:
+        return None
+    return info.InheritedFromUniqueProcessId
+
+
+def _born(handle):
+    """열린 프로세스의 생성 시각(FILETIME)을 정수로 읽는다. 못 읽으면 None 이다."""
+    from ctypes import wintypes as w
+
+    times = ctypes.WinDLL("kernel32", use_last_error=True).GetProcessTimes
+    times.argtypes = [w.HANDLE] + [ctypes.POINTER(w.FILETIME)] * 4
+    times.restype = w.BOOL
+    created, exited, kernel, user = (w.FILETIME() for _ in range(4))
+    if not times(handle, ctypes.byref(created), ctypes.byref(exited), ctypes.byref(kernel), ctypes.byref(user)):
+        return None
+    return (created.dwHighDateTime << 32) | created.dwLowDateTime
+
+
+def _kill_windows_tree(process, handle=None):
+    """뿌리를 먼저 끄고, 손잡이로 부모와 생성 시각을 확인한 자손만 끈다."""
+    from ctypes import wintypes as w
+
+    # 호출자가 쥔 뿌리 손잡이는 걷는 동안 살아 있어야 한다. 번호로 다시 열지 않는다.
+    root_handle = handle if handle is not None else getattr(process, "_handle", None)
+    process.kill()
+    if root_handle is None:
+        return
+    born = _born(int(root_handle))
+    if born is None:
+        return
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+    kernel.OpenProcess.restype = w.HANDLE
+    kernel.TerminateProcess.argtypes = [w.HANDLE, w.UINT]
+    kernel.TerminateProcess.restype = w.BOOL
+    kernel.CloseHandle.argtypes = [w.HANDLE]
+    kernel.CloseHandle.restype = w.BOOL
+    tree = {process.pid: born}
+    seen = {process.pid}
+    held = []
+    try:
+        for _ in range(32):
+            children = _snapshot()
+            pending = list(tree)
+            added = False
+            while pending:
+                for pid in children.get(pending.pop(), []):
+                    if pid in seen:
+                        continue
+                    seen.add(pid)
+                    child = kernel.OpenProcess(0x1001, False, pid)  # TERMINATE | QUERY_LIMITED_INFORMATION
+                    if not child:
+                        continue
+                    try:
+                        parent, created = _parent_of(child), _born(child)
+                        if parent not in tree or created is None or created < tree[parent]:
+                            continue
+                        # 종료 뒤에도 손잡이가 있어야 이 번호가 걷는 사이에 다시 쓰이지 않는다.
+                        held.append(child)
+                        tree[pid] = created
+                        pending.append(pid)
+                        added = True
+                        child = None
+                        kernel.TerminateProcess(held[-1], 1)
+                    finally:
+                        if child is not None:
+                            kernel.CloseHandle(child)
+            if not added:
+                break
+    finally:
+        for child in held:
+            kernel.CloseHandle(child)
 
 
 class JobRunner:

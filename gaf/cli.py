@@ -16,6 +16,7 @@ import urllib.request
 from pathlib import Path
 
 from . import __version__, cloudvoice, desktop, doctor, firstrun, hooks, launch, library, outside, projects, remote, remote_ops, tailnet
+from . import preferences
 from .remote_ops import fixed_port as _fixed_port
 from .app import build, install_commands, pid_alive, read_server
 from .config import ConfigError, change_folders, load_config
@@ -70,7 +71,8 @@ def _parser():
     serve = command("serve", "지휘자와 뷰어를 띄운다")
     serve.add_argument("--port", type=int, default=None, metavar="번호")
     command("status", "저장된 상태를 본다")
-    command("init", "프로젝트의 첫 파일을 만든다")
+    initializer = command("init", "프로젝트의 첫 파일을 만든다")
+    initializer.add_argument("--engine", choices=("claude", "codex"), help="새 프로젝트에서 쓸 AI")
     wiki = commands.add_parser("wiki", help="위키 · 옵시디언 볼트를 준비한다")
     actions = wiki.add_subparsers(dest="action", required=True)
     command("init", "위키 · 옵시디언 틀을 더한다(있는 파일은 그대로)", actions)
@@ -145,11 +147,15 @@ def _parser():
     shortcut.add_argument("--name", metavar="이름", help="바로 가기 이름")
     shortcut.add_argument("--last", action="store_true",
                           help="프로젝트를 정하지 않는 공용 아이콘 — 마지막에 쓰던 프로젝트를 연다")
-    setup = command("setup", "처음 한 번 하는 준비(사람만 쓴다)")
+    setup = command("setup", "처음 한 번 하는 준비(사람이나 설치를 돕는 AI 도구가 쓴다)")
+    setup.add_argument("--engine", choices=("claude", "codex", "both"), help="이 PC에서 쓸 AI")
+    setup.add_argument("--non-interactive", action="store_true", help="묻거나 로그인 창을 열지 않는다")
+    setup.add_argument("--no-login", action="store_true", help="로그인 여부만 확인한다")
     setup.add_argument("--no-shortcut", action="store_true", help="바로 가기를 만들지 않는다")
     setup.add_argument("--no-open", action="store_true", help="준비 뒤 프로그램을 켜지 않는다")
-    setup.add_argument("--codex", action="store_true", help="GPT 설치에 묻지 않고 예로 답한다")
-    setup.add_argument("--ask", action="store_true", help="GPT · 옵시디언 설치를 다시 고른다")
+    setup.add_argument("--codex", action="store_true", help="GPT도 쓴다(옛 인자)")
+    setup.add_argument("--ask", action="store_true", help="쓸 AI · 옵시디언 설치를 다시 고른다")
+    setup.add_argument("--hold", action="store_true", help="끝난 뒤 창을 닫지 않고 기다린다(아이콘으로 이어 할 때)")
     command("doctor", "이 PC가 준비됐는지 본다(엔진 · 로그인 · 프로젝트 파일)")
     voice = command("voice", "이 PC의 음성 인식을 확인하거나 준비한다(사람만 쓴다)")
     voice.add_argument("action", nargs="?", default="status", choices=["status", "setup"])
@@ -564,11 +570,17 @@ def _shortcut(paths, link_dir=None, name=None, *, last=False):
     return 0 if ok else 1
 
 
-def _init(paths, *, lead_model=None, lead_effort=None):
+def _init(paths, *, engine=None, lead_model=None, lead_effort=None):
     """프로젝트의 첫 파일. lead_model · lead_effort 가 빈 글이면 총괄을 계정의 기본값으로 만든다(첫 설치가 구독을 보고 고른다 — 1.3.0)."""
     paths.root.mkdir(parents=True, exist_ok=True)
     if not paths.config.exists():
-        _atomic_json(paths.config, {"project": paths.root.name})
+        engine = engine or preferences.default_engine() or "claude"
+        data = {"project": paths.root.name}
+        if engine == "codex":
+            data["defaults"] = {"engine": "codex", "model": "", "effort": "", "permission": "default"}
+            lead_model = "" if lead_model is None else lead_model
+            lead_effort = "" if lead_effort is None else lead_effort
+        _atomic_json(paths.config, data)
         print("gaf.json 만듦")
     config = load_config(paths)
     if not paths.role_dir(config.lead_role).exists():
@@ -1499,6 +1511,10 @@ def main(argv: list[str] | None = None) -> int:
             print("오류: --last 는 --root 와 같이 쓰지 않는다", file=sys.stderr)
             return 1
         recent = projects.last()
+        if args.app and not args.no_browser:
+            return launch.open_project(recent, app=True, last=True)
+        if args.app and preferences.needs_setup(recent):
+            return launch.continue_setup()
         if recent is None:
             if sys.stderr is None:          # 창 없는 실행(pythonw)에는 글을 찍을 곳이 없다
                 desktop.message_box(desktop.APP_NAME, "열 프로젝트가 없다 — 설치.cmd 를 다시 더블클릭해 게임 폴더를 고른다")
@@ -1539,7 +1555,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "limits":
             return _limits(paths, args)
         if args.command == "setup":
-            return firstrun.setup(args.root, no_shortcut=args.no_shortcut, no_open=args.no_open, codex=args.codex, ask=args.ask)
+            return firstrun.setup(args.root, no_shortcut=args.no_shortcut, no_open=args.no_open, codex=args.codex,
+                                 ask=args.ask, engine=args.engine, non_interactive=args.non_interactive, no_login=args.no_login,
+                                 hold=args.hold)
         if args.command == "open":
             return launch.open_project(paths.root, browser=None if args.no_browser else launch.webbrowser.open, app=args.app)
         if args.command == "shortcut":
@@ -1567,7 +1585,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "status":
             return _status(paths)
         if args.command == "init":
-            return _init(paths)
+            return _init(paths, engine=args.engine)
         if args.command == "wiki":
             return _wiki_init(paths)
         return _remote(args, paths)

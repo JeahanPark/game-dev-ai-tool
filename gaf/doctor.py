@@ -16,7 +16,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import hooks
+from . import hooks, preferences
 from .config import ConfigError, load_config
 from .engines.codex import find_codex
 from .paths import Paths, run_dir
@@ -90,6 +90,8 @@ def _claude_login(run, which, spec) -> Check:
 
 
 def _codex_used(paths: Paths | None) -> bool:
+    if "codex" in preferences.engines():
+        return True
     if paths is None:
         return False
     try:
@@ -97,6 +99,15 @@ def _codex_used(paths: Paths | None) -> bool:
         if config.defaults.get("engine") == "codex":
             return True
         return any(role.engine == "codex" for role in load_roles(paths, config).values())
+    except (ConfigError, RoleError, OSError, ValueError):
+        return False
+
+
+def _claude_used(paths: Paths | None) -> bool:
+    if paths is None:
+        return False
+    try:
+        return any(role.engine == "claude" for role in load_roles(paths, load_config(paths)).values())
     except (ConfigError, RoleError, OSError, ValueError):
         return False
 
@@ -259,15 +270,22 @@ def _rea(run, which) -> list[Check]:
 def checks(paths: Paths | None = None, *, run=subprocess.run, which=shutil.which,
            find_spec=importlib.util.find_spec, version=importlib.metadata.version, python=None) -> list[Check]:
     results = [_python(python)]
-    spec = find_spec("claude_agent_sdk")
-    if spec is None:
-        results.append(Check("Claude 엔진", "fail", "claude-agent-sdk 가 없다", "`.venv`에 claude-agent-sdk 를 넣는다(0.2.180에서 확인)"))
-        results.append(Check("Claude 로그인", "skip", "엔진이 없어 보지 않았다"))
+    selected = preferences.engines()
+    if not selected or "claude" in selected or _claude_used(paths):
+        spec = find_spec("claude_agent_sdk")
+        if spec is None:
+            results.append(Check("Claude 엔진", "fail", "claude-agent-sdk 가 없다", "`.venv`에 claude-agent-sdk 를 넣는다(0.2.180에서 확인)"))
+            results.append(Check("Claude 로그인", "skip", "엔진이 없어 보지 않았다"))
+        else:
+            results.append(Check("Claude 엔진", "ok", _version(version, "claude-agent-sdk", "있음")))
+            results.append(_claude_login(run, which, spec))
     else:
-        results.append(Check("Claude 엔진", "ok", _version(version, "claude-agent-sdk", "있음")))
-        results.append(_claude_login(run, which, spec))
-    engine, cli = _codex_engine(paths, which, find_spec, version)
-    results += [engine, _codex_login(run, cli)]
+        results.append(Check("Claude", "ok", "고르지 않음"))
+    if not selected or _codex_used(paths):
+        engine, cli = _codex_engine(paths, which, find_spec, version)
+        results += [engine, _codex_login(run, cli)]
+    else:
+        results.append(Check("Codex", "ok", "고르지 않음"))
     if paths is not None:
         results.append(_project(paths))
     results.append(_run_dir())
@@ -282,7 +300,8 @@ def render(results: list[Check]) -> str:
     lines = []
     for item in results:
         if item.status == "ok":
-            lines.append(f"[됨] {item.name} — {item.detail}")
+            separator = ": " if item.detail == "고르지 않음" else " — "
+            lines.append(f"[됨] {item.name}{separator}{item.detail}")
         elif item.status == "fail":
             lines.append(f"[안 됨] {item.name} — {item.detail}" + (f" → {item.fix}" if item.fix else ""))
         else:

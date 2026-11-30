@@ -42,6 +42,8 @@ def build(root: Path, *, engines: dict | None = None, clock=time.time,
                 system_prompt=config.claude["system_prompt"])),
             # Codex SDK 는 세션을 열 때 불러온다 — 안 깔려 있으면 그 엔진을 쓰는 역할에만 「쓸 수 없다」가 뜬다.
             "codex": CodexEngine(CodexEngineOptions(codex_bin=config.codex.get("bin") or None)),
+            # 역할 글에 `engine: fake` 라고 적은 역할(시험 · 탐침)이 돌게 붙여 둔다 — 시험 전용 엔진이라 고르는 자리(set_role · 새 역할 ·
+            # 화면의 엔진 칸)에는 내놓지 않는다(engines/base.py 의 selectable · GAF_TEST_ENGINES=1 이면 내놓는다 · 1.18.0 검수 M2).
             "fake": FakeEngine(),
         }
     conductor = Conductor(paths, config, store, engines, clock=clock,

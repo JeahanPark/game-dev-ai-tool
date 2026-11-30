@@ -10,7 +10,7 @@ import json
 from typing import Any, Awaitable, Callable
 
 from . import library, scope
-from .engines.base import EFFORTS, TOOL_SERVER, ToolDef
+from .engines.base import EFFORTS, TOOL_SERVER, ToolDef, selectable
 from .engines.codex import CodexEngine
 from .research import sources as research_sources
 
@@ -496,7 +496,7 @@ def models_text(conductor) -> list[str]:
     rows = []
     for name in sorted(conductor.engines):
         engine = conductor.engines[name]
-        if not engine.available()[0]:
+        if not selectable(engine) or not engine.available()[0]:   # 시험 전용 엔진(fake)은 싣지 않는다(1.18.0 검수 M2)
             continue
         models = " · ".join(f"{item['id'] or '엔진 기본'}({'/'.join(item['efforts']) or '세기 없음'})" for item in known(name))
         rows.append(f"- {name} — 모델 {models or '아직 못 읽음(이름을 그대로 적는다)'} · 세기 {' · '.join(getattr(engine, 'efforts', EFFORTS))}")

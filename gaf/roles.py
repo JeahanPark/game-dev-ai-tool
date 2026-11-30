@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .config import Config
+from . import preferences
 from .engines.base import Engine
 from .engines.codex import CodexEngine
 from .paths import Paths, _atomic_json, _atomic_text, _read_json, _replace
@@ -28,7 +29,7 @@ def render_template(text: str, **values) -> str:
     return re.sub(r"\{(name|duty|engine|model|effort|write)\}", lambda match: str(values.get(match[1], match[0])), text)
 
 
-def _lead_text(base: str, values: dict, duty: str) -> str:
+def _lead_text(base: str, values: dict, duty: str, *, fallback=True) -> str:
     """총괄 틀의 머리말 값(엔진 · 모델 · 세기 · 쓰기 범위)과 이름을 만들 때의 값으로 갈아 끼운다.
 
     그 앞에는 틀을 바이트 그대로 써서 `gaf.json` 의 `defaults` 와 만들 때 준 값이 무시됐고, `lead.role` 을 바꾼 프로젝트에서도
@@ -41,7 +42,7 @@ def _lead_text(base: str, values: dict, duty: str) -> str:
         if key in ("engine", "model", "effort", "write"):
             newline = "\r\n" if lines[index].endswith("\r\n") else "\n"
             lines[index] = f"{key}: {values[key]}{newline}"
-            if key == "effort" and values["engine"] in LEAD_MODELS:
+            if key == "effort" and fallback and values["engine"] in LEAD_MODELS:
                 other = "codex" if values["engine"] == "claude" else "claude"
                 model, effort = LEAD_MODELS[other]
                 # 계정 기본값으로 만든 총괄(구독이 Max 아래 — 1.3.0 첫 설치)은 대체 엔진도 그 계정의 기본값으로 둔다
@@ -236,7 +237,7 @@ REA_TEMPLATE = "reverse-engineer"      # 서랍의 역할 글 「역분석가」
 
 
 def create_role(paths: Paths, config: Config, name: str, *, duty="", engine=None, model=None,
-                effort=None, write=None, lead=False, template=None) -> Role:
+                effort=None, write=None, lead=False, template=None, fallback=None) -> Role:
     _check_name(name)
     directory = paths.role_dir(name)
     if directory.exists():
@@ -257,7 +258,10 @@ def create_role(paths: Paths, config: Config, name: str, *, duty="", engine=None
     if values["effort"] and values["effort"] not in efforts:
         raise RoleError(f"모르는 세기다: {values['effort']} ({' · '.join(efforts)})")
     base = (_TEMPLATES / ("총괄.md" if lead_template else "역할.md")).read_bytes().decode("utf-8")
-    text = _lead_text(base, values, duty) if lead_template else render_template(base, **values)
+    if fallback is None:
+        selected = preferences.engines()
+        fallback = not selected or set(selected) == {"claude", "codex"}
+    text = _lead_text(base, values, duty, fallback=fallback) if lead_template else render_template(base, **values)
     if template is not None:
         from . import library
 
@@ -300,30 +304,89 @@ def set_role_model(role: Role, model: str, effort: str) -> None:
     role.meta.update(values)
 
 
+_HEADER_LABELS = {"engine": "엔진", "model": "모델 이름", "effort": "세기"}
+
+
+def _shown(value: str) -> str:
+    """까닭 글에 넣는 값 — 줄바꿈 같은 글자는 보이게 바꿔 한 줄로 둔다."""
+    return value if value.isprintable() else repr(value)[1:-1]
+
+
+def header_value_error(key: str, value) -> str:
+    """머리말에 따옴표 없이 적을 값이 같은 글로 다시 읽히는지 본다 — 읽히면 빈 글 · 아니면 까닭 한 줄.
+
+    파서(parse_role_text)는 true · false · 수 · [ · { · " 로 시작하는 값을 JSON 으로 읽는다: 모델 이름의 꼴 검사는 지나는 `true` · `123` ·
+    `[opus]` 를 적으면 `model: true` 가 되어 그 역할 글을 다시 못 읽었는데 응답은 성공이었다(1.18.0 다른 눈의 검수 M1). 역할 글의 꼴
+    (따옴표 없이 적는 것)은 그대로 두고 그런 값은 쓰기 전에 거절한다 — 앞뒤 빈칸 · 줄바꿈처럼 다른 글로 읽히는 값도 같다."""
+    label = _HEADER_LABELS.get(key, key)
+    if not isinstance(value, str):
+        return f"{label}: 글이어야 한다"
+    try:
+        read = parse_role_text(f"---\n{key}: {value}".rstrip() + "\n---\n")[0].get(key, "")
+    except RoleError:
+        how = "머리말이 깨져 그 역할 글을 다시 못 읽는다"
+    else:
+        if type(read) is str and read == value:
+            return ""
+        how = (f"「{_shown(read)}」 로 다시 읽힌다" if type(read) is str
+               else "글이 아닌 값(참 · 거짓 · 수 · 목록)으로 읽혀 그 역할 글을 다시 못 읽는다")
+    return f"{label} 「{_shown(value)}」 는 역할 글에 따옴표 없이 적으면 {how} — 적지 않았다"
+
+
+def _line_end(line: str) -> str:
+    """splitlines(keepends=True) 로 나눈 줄의 줄 끝(없으면 빈 글) — LF · CRLF · CR 셋 다(1.18.0 검수 L1: CR 하나를 몰라 다음 키를 삼켰다)."""
+    parts = line.splitlines()
+    return line[len(parts[0]):] if parts else ""
+
+
+def _newline(lines: list[str]) -> str:
+    """그 글의 줄 끝(첫 줄의 것 · 없으면 LF) — 새 키를 끼워 넣을 때 쓴다."""
+    for line in lines:
+        ending = _line_end(line)
+        if ending:
+            return ending if ending in ("\r\n", "\n", "\r") else "\n"
+    return "\n"
+
+
 def write_header(role: Role, values: dict[str, str]) -> None:
     """역할 글 머리말의 그 키들(engine · model · effort)만 고쳐 쓴다 — role 은 고치지 않는다(부르는 쪽이 다시 읽는다).
 
     총괄의 set_role(1.18.0)은 엔진까지 바꾼다: 도는 세션의 엔진은 다음 글의 경계에서 바뀌어야 해서(지휘자의 _reload_roles 가 가린다)
-    여기서 role 을 바로 고치지 않는다. write · rea · fallback 같은 다른 줄은 건드리지 않는다."""
+    여기서 role 을 바로 고치지 않는다. write · rea · fallback 같은 다른 줄 · 본문 · 줄 끝(LF · CRLF · CR) · BOM 은 바이트 그대로 둔다.
+    같은 글로 다시 읽히지 않을 값(header_value_error)은 쓰기 전에 RoleError — 고친 글이 청한 값으로 다시 읽히지 않아도 적지 않는다."""
+    for key, value in values.items():
+        why = header_value_error(key, value)
+        if why:
+            raise RoleError(why)
     text = role.role_path.read_bytes().decode("utf-8")
     lines = text.splitlines(keepends=True)
     end = _header_end(lines)
-    newline = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
+    newline = _newline(lines)
     if end is None:
-        text = f"---{newline}" + "".join(f"{key}: {value}".rstrip() + newline for key, value in values.items()) + f"---{newline}" + text
+        bom = "\ufeff" if text.startswith("\ufeff") else ""      # 머리말을 새로 만들면 BOM 은 맨 앞에 둔다(편집기가 붙인 것)
+        body = text[len(bom):]
+        text = (bom + f"---{newline}" + "".join(f"{key}: {value}".rstrip() + newline for key, value in values.items())
+                + f"---{newline}" + body)
     else:
+        body = "".join(lines[end + 1:])
         for key, value in values.items():
             found = False
             for index in range(1, end):
-                match = re.match(rf"^([ \t]*{key}[ \t]*:)", lines[index])
+                match = re.match(rf"^([ \t]*{re.escape(key)}[ \t]*:)", lines[index])
                 if match:
-                    ending = "\r\n" if lines[index].endswith("\r\n") else "\n" if lines[index].endswith("\n") else ""
-                    lines[index] = match[1] + (" " + value if value else "") + ending
+                    lines[index] = match[1] + (" " + value if value else "") + (_line_end(lines[index]) or newline)
                     found = True
             if not found:
                 lines.insert(end, f"{key}: {value}".rstrip() + newline)
                 end += 1
         text = "".join(lines)
+    try:
+        meta, rest = parse_role_text(text)
+    except RoleError as exc:
+        raise RoleError(f"고친 역할 글을 다시 읽지 못해 적지 않았다: {exc}") from None
+    wrong = [key for key, value in values.items() if type(meta.get(key)) is not str or meta[key] != value]
+    if wrong or rest != body:
+        raise RoleError(f"고친 역할 글에서 {' · '.join(wrong) or '본문'} 이(가) 청한 대로 다시 읽히지 않아 적지 않았다")
     _atomic_text(role.role_path, text)
 
 
@@ -332,16 +395,16 @@ def set_role_off(role: Role, off: bool) -> None:
     lines = text.splitlines(keepends=True)
     end = _header_end(lines)
     value = "true" if off else "false"
-    newline = "\r\n" if lines and lines[0].endswith("\r\n") else "\n"
+    newline = _newline(lines)                      # 그 글의 줄 끝(LF · CRLF · CR) — CR 하나를 몰라 다음 키를 삼키던 것(1.18.0 검수 L1 · write_header 와 같은 고침)
     if end is None:
-        text = f"---{newline}off: {value}{newline}---{newline}" + text
+        bom = "﻿" if text.startswith("﻿") else ""
+        text = bom + f"---{newline}off: {value}{newline}---{newline}" + text[len(bom):]
     else:
         found = False
         for index in range(1, end):
             match = re.match(r"^([ \t]*off[ \t]*:[ \t]*)", lines[index])
             if match:
-                ending = "\r\n" if lines[index].endswith("\r\n") else "\n" if lines[index].endswith("\n") else ""
-                lines[index] = match[1] + value + ending
+                lines[index] = match[1] + value + (_line_end(lines[index]) or newline)
                 found = True
         if not found:
             lines.insert(end, f"off: {value}{newline}")

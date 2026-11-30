@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import abc
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Sequence
@@ -41,6 +42,18 @@ class NotRunning(Exception):
 
 EVENT_KINDS = ("session", "text", "tool", "tool_result", "limit", "compact", "peer_hold", "note", "result", "error")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# 시험 전용 엔진(Engine.test_only — 가짜 엔진)을 고르는 자리에 내놓는 환경변수. 시험 묶음(tests/conftest.py)과 fake 를 고르는 탐침만 켠다.
+TEST_ENGINES_ENV = "GAF_TEST_ENGINES"
+
+
+def selectable(engine) -> bool:
+    """고르는 자리(새 역할 · set_role · 화면의 엔진 칸 · 총괄의 고를 것 줄)에 내놓고 받아도 되는 엔진인가.
+
+    시험 전용 엔진은 지휘자 프로세스의 환경에 GAF_TEST_ENGINES=1 이 있을 때만(1.18.0 다른 눈의 검수 M2 — 총괄이 진짜 역할을 가짜
+    엔진으로 바꾸면 일이 아무것도 안 하고 done 이 됐다). 역할 글에 이미 적힌 엔진으로 도는 것은 이것과 상관없다."""
+    if engine is None:
+        return False
+    return not getattr(engine, "test_only", False) or os.environ.get(TEST_ENGINES_ENV) == "1"
 
 # 우리 명령을 세션에 도구로 붙일 때(11-13 사용자 「메시지는 MCP로」 — 따로 도는 서버가 없는 프로세스 안 도구):
 TOOL_SERVER = "gaf"                             # 도구 묶음의 이름 — 세션이 보는 전체 이름은 mcp__gaf__<이름>
@@ -167,6 +180,7 @@ class Engine(abc.ABC):
     compacts: bool = False                      # 압축을 요청할 수 있는 엔진인가(결과가 없을 때의 까닭을 가른다).
     narrows: bool = False                       # write_dirs 로 OS 샌드박스를 좁히는 엔진인가.
     commands: str = "shell"                     # 세션이 지휘자에 말을 거는 길: "shell" = 셸 명령(`gaf …` · `SendMessage …`) · "tools" = 붙여 준 도구
+    test_only: bool = False                     # 시험 전용(가짜 엔진) — 고르는 자리에 내놓지 않는다(selectable · GAF_TEST_ENGINES=1 이면 내놓는다)
     tool_prefix: str = f"mcp__{TOOL_SERVER}__"   # 세션이 보는 우리 도구 이름의 앞머리(Claude 는 mcp__gaf__ · Codex 는 없다)
 
     def tool_name(self, name: str) -> str:
