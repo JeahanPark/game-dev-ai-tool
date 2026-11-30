@@ -81,6 +81,7 @@ ROUTES = {
     # 한도 모드를 바꾼다(gaf/limits.py · 1.18.0) — 엔진마다 아껴 쓰기 · 끝까지 쓰기 · 이 PC 의 모든 프로젝트. PC에서만 · 모드는 상태(`limits`)에 싣는다.
     "/api/limits": "POST",
     "/api/login": "POST",
+    "/api/tools": "POST",
     # 총괄 명령(`gaf team` · `gaf assign` …). 세션은 접근 값 대신 자기 표(X-GAF-Session)로 부른다.
     "/api/tool": "POST",
     # 문: 엔진의 PreToolUse 훅(gaf/hook.py)이 「이 도구를 써도 되나」를 묻는다. 세션의 표로만 부른다.
@@ -101,7 +102,7 @@ ROUTES = {
 OUTSIDE_MAX = 64                         # 한 번에 승인 · 거두는 프로젝트 밖 폴더의 수
 # 사설망 앞단을 거쳐 온 요청(원격)이 쓰지 못하는 길 — 세션 길 · 끄기 · 기기 관리는 PC에서만 한다.
 LOCAL_ONLY = frozenset({"/api/tool", "/api/gate", "/api/shutdown", "/api/pair/start", "/api/devices",
-                        "/api/remote", "/api/remote/qr", "/api/voice", "/api/outside", "/api/limits", "/api/app/show", "/api/login"})
+                        "/api/remote", "/api/remote/qr", "/api/voice", "/api/outside", "/api/limits", "/api/app/show", "/api/login", "/api/tools"})
 # 등록하지 않은 기기에도 여는 길 — 화면 한 장과 앱 파일, 등록.
 REMOTE_OPEN = frozenset({("GET", "/"), ("GET", "/favicon.ico"), ("POST", "/api/pair")}
                         | {("GET", path) for path in OPEN_ASSETS})
@@ -1215,6 +1216,8 @@ class Server:
                     "voice_gpt": self._voice_source()}
         if path == "/api/dictate":
             return await self._dictate(data)
+        if path == "/api/tools":
+            return c.change_tools(data)
         if path == "/api/login":
             return await self._login(data)
         if path == "/api/voice":
@@ -1288,7 +1291,7 @@ class Server:
         if path == "/api/role":
             action, name = _text(data, "action"), _text(data, "name")
             if action == "new":
-                options = {k: _text(data, k) for k in ("engine", "model", "effort", "template") if k in data}
+                options = {k: _text(data, k) for k in ("engine", "model", "effort", "template", "under") if k in data}
                 write = data.get("write")
                 if write is not None and (not isinstance(write, list) or not all(isinstance(p, str) for p in write)):
                     raise RequestError(400, "write는 글 목록이어야 한다")

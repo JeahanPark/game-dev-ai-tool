@@ -30,7 +30,7 @@ from .server import IMAGE_LIMIT, IMAGE_TYPES, Server
 STATUS_WORDS = {"idle": "쉼", "working": "일하는 중", "waiting": "기다림", "blocked": "막힘", "off": "꺼짐"}
 TOOL_TIMEOUT = 90           # 총괄 명령을 기다리는 시간(초) — stop 은 도는 턴이 끝나기를 30초까지 기다린다
 SHUTDOWN_WAIT_STEP = 2.0     # 비었는지 다시 청하는 간격(초)
-SESSION_ONLY = "team · send(= SendMessage) · assign · tell · result · ask · show · commit · push · custom · stop <역할> · role new|off|on|reset|set · library list|show|take · check list|add|remove · job run|list|out|stop · research run"
+SESSION_ONLY = "team · send(= SendMessage) · assign · tell · result · ask · show · commit · push · custom · tool-request · stop <역할> · role new|off|on|reset|set · library list|show|take · check list|add|remove · job run|list|out|stop · research run"
 PORT_IN_USE = (48, 98, 10048)   # 「주소를 이미 쓰고 있다」의 오류 번호(macOS · Linux · Windows)
 START_LOCK_SECONDS = 30          # 같은 프로젝트의 다른 serve 가 뜨는 것을 기다리는 시간
 WIKI_IGNORE = "wiki/.obsidian/workspace*.json"
@@ -95,6 +95,31 @@ def _parser():
     custom.add_argument("--file", type=Path, metavar="파일")
     custom.add_argument("--role", default="", metavar="역할")
     custom.add_argument("--why", required=True, metavar="까닭")
+    from .external_tools import ACTIONS, COSTS
+
+    def tool_fields(child, required=False):
+        for field in ("makes", "how", "guide", "terms_checked", "ledger"):
+            child.add_argument("--" + field.replace("_", "-"), required=required and field in ("makes", "how"))
+        child.add_argument("--cost", choices=list(COSTS))
+        switch = child.add_mutually_exclusive_group()
+        switch.add_argument("--on", dest="on", action="store_true", default=None)
+        switch.add_argument("--off", dest="on", action="store_false")
+
+    request = command("tool-request", "이 PC 외부 도구 변경을 사람에게 청한다(총괄 세션)")
+    request.add_argument("action", choices=list(ACTIONS))
+    request.add_argument("--name", required=True)
+    request.add_argument("--why", required=True)
+    tool_fields(request)
+    tool_commands = commands.add_parser("tools", help="이 PC 외부 도구 목록을 고친다(사람만)")
+    tool_actions = tool_commands.add_subparsers(dest="action", required=True)
+    for action in ("list", *ACTIONS, "project-off", "project-on"):
+        child = command(action, "외부 도구 " + action, tool_actions)
+        if action == "add":
+            child.add_argument("--name", required=True)
+        elif action != "list":
+            child.add_argument("name")
+        if action in ("add", "edit"):
+            tool_fields(child, required=action == "add")
     assign = command("assign", "역할에게 일을 맡긴다")
     assign.add_argument("role", metavar="역할")
     assign.add_argument("title", metavar="제목")
@@ -223,14 +248,14 @@ def _parser():
     new.add_argument("name", metavar="이름")
     new.add_argument("--duty", default=None, metavar="하는일")
     new.add_argument("--from", dest="template", metavar="서랍id")
-    for option in ("engine", "model", "effort", "write"):
+    for option in ("engine", "model", "effort", "write", "under"):
         new.add_argument("--" + option, metavar="값")
     for action in ("off", "on", "reset"):
         child = command(action, {"off": "역할을 끈다", "on": "역할을 켠다", "reset": "역할을 새로 시작한다"}[action], actions)
         child.add_argument("name", metavar="이름")
     setting = command("set", "역할의 엔진 · 모델 · 세기를 바꾼다(주지 않은 것은 그대로 · 빈 글은 엔진 기본 · 다음 일부터 — 총괄 세션은 총괄 자신을 못 바꾼다)", actions)
     setting.add_argument("name", metavar="이름")
-    for option in ("engine", "model", "effort"):
+    for option in ("engine", "model", "effort", "under"):
         setting.add_argument("--" + option, metavar="값")
     shelf = commands.add_parser("library", help="서랍을 보고 필요한 글만 꺼낸다")
     actions = shelf.add_subparsers(dest="action", required=True)
@@ -970,6 +995,9 @@ def _tool_request(args):
         return "push", {}
     if command == "custom":
         return "custom", {"scope": args.scope, "role": args.role, "text": _body(args.text, args.file), "why": args.why}
+    if command == "tool-request":
+        from .external_tools import FIELDS
+        return "tool_request", {key: getattr(args, key) for key in ("action", "why", *FIELDS) if getattr(args, key, None) is not None}
     if command == "research":
         if args.action != "run":
             return None                          # 출처를 켜고 끄는 것 · 보는 것은 사람만 한다
@@ -1024,7 +1052,7 @@ def _tool_request(args):
             data = {"name": args.name, "duty": args.duty or ""}
             if args.template is not None:
                 data["template"] = args.template
-            data.update({key: getattr(args, key) for key in ("engine", "model", "effort")
+            data.update({key: getattr(args, key) for key in ("engine", "model", "effort", "under")
                          if getattr(args, key) is not None})
             if args.write is not None:
                 data["write"] = [value.strip() for value in args.write.split(",") if value.strip()]
@@ -1032,7 +1060,7 @@ def _tool_request(args):
         if args.action in ("off", "on"):
             return "role_off", {"name": args.name, "off": args.action == "off"}
         if args.action == "set":
-            return "set_role", {"name": args.name, **{key: getattr(args, key) for key in ("engine", "model", "effort")
+            return "set_role", {"name": args.name, **{key: getattr(args, key) for key in ("engine", "model", "effort", "under")
                                                        if getattr(args, key) is not None}}
         return "reset_role", {"name": args.name}
     return None
@@ -1107,6 +1135,33 @@ def _inbox(record, paths, args):
             print(f"새 글이 없다({seconds:g}초 기다림)", file=sys.stderr)
             return 2
         time.sleep(min(1.0, left))
+
+
+def _tools(paths, args):
+    from . import external_tools as ext
+    from .config import change_tool_override
+
+    if args.action in ("project-off", "project-on"):
+        rows, error = ext.read_tools()
+        if error:
+            raise ValueError(error)
+        if not any(ext.name_key(r["name"]) == ext.name_key(args.name) for r in rows):
+            raise ValueError("이 PC 에 없는 도구 이름이다")
+        change_tool_override(paths, args.name, args.action == "project-off")
+    elif args.action != "list":
+        fields = {key: getattr(args, key) for key in ext.FIELDS if key != "name" and getattr(args, key, None) is not None}
+        ext.change_tool(args.action, args.name, fields)
+    rows, error = ext.merged_tools(load_config(paths).tools, paths.root)
+    if error:
+        print(error, file=sys.stderr)
+    for r in rows:
+        print(f"{r['name']}: {r['makes']} · {r['how']} · 돈: {ext.COSTS[r['cost']]} · "
+              + ("이 PC" if r["source"] == "pc" else "프로젝트") + " · "
+              + ("이 프로젝트에서 끔" if r["project_off"] else "켬" if r["on"] else "끔")
+              + (f" · 쓰는 법 글 {r['guide']}" + ("(글 없음)" if r["guide_missing"] else "") if r["guide"] else ""))
+    if not rows:
+        print(ext.EMPTY_TEXT)
+    return int(bool(error))
 
 
 def _show_tool(result):
@@ -1189,7 +1244,7 @@ def _remote(args, paths):
     if args.command == "job" and args.action == "run":
         print("오류: 이 명령은 총괄 세션이 쓴다", file=sys.stderr)
         return 1
-    if args.command in ("ask", "show"):
+    if args.command in ("ask", "show", "tool-request"):
         print("오류: 이 명령은 총괄 세션만 쓴다 — 사람은 `python -m gaf say` 로 총괄에게 말한다", file=sys.stderr)
         return 1
     record = read_server(paths)
@@ -1479,8 +1534,8 @@ def main(argv: list[str] | None = None) -> int:
         # 둘 다 안 적은 것만 쓰는 법 오류(종료 2)다. `--duty "  "` 처럼 빈 글을 적은 것은 전처럼 지휘자가 거절한다(종료 1).
         if args.command == "role" and args.action == "new" and args.duty is None and not args.template:
             parser.usage_error("--duty 또는 --from 가운데 하나는 꼭 적는다")
-        if args.command == "role" and args.action == "set" and all(getattr(args, key) is None for key in ("engine", "model", "effort")):
-            parser.usage_error("--engine · --model · --effort 가운데 바꿀 것을 하나 이상 적는다")
+        if args.command == "role" and args.action == "set" and all(getattr(args, key) is None for key in ("engine", "model", "effort", "under")):
+            parser.usage_error("--engine · --model · --effort · --under 가운데 바꿀 것을 하나 이상 적는다")
         if args.command == "serve" and args.port is not None and not 0 <= args.port <= 65535:
             parser.usage_error("포트는 0~65535여야 한다")
         if args.command == "remote" and args.serve_port is not None and not 1 <= args.serve_port <= 65535:
@@ -1557,6 +1612,8 @@ def main(argv: list[str] | None = None) -> int:
             return _rea(args)
         if args.command == "limits":
             return _limits(paths, args)
+        if args.command == "tools":
+            return _tools(paths, args)
         if args.command == "setup":
             return firstrun.setup(args.root, no_shortcut=args.no_shortcut, no_open=args.no_open, codex=args.codex,
                                  ask=args.ask, engine=args.engine, non_interactive=args.non_interactive, no_login=args.no_login,

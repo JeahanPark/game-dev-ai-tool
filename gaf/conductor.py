@@ -57,6 +57,8 @@ LEAD_LINGER = 600.0                     # 총괄 세션을 열어 두는 시간(
 FRESH_UNKNOWN_TOKENS = 150_000          # 창 크기를 모르는 엔진 · 옛 세션 기록의 문맥 기준
 COMPACT_TIMEOUT = 900.0                # 대화 압축을 기다리는 시간(초)
 COMPACT_REGROW = 0.2                    # 압축한 뒤에도 기준 위면, 기준의 이만큼 더 자란 뒤에 다시 압축한다(턴마다 되풀이하지 않게)
+COMPACTION_WINDOW = 4 * 3600            # 잦은 압축을 세는 창(초 · 경계 포함)
+CROWDED_COUNT = 3                       # 마지막 알림 뒤 이만큼 모이면 다시 알린다
 OPEN_RETRY_WAITS = (30.0, 120.0)        # 세션 열기 실패 뒤 다시 하기까지 기다리는 시간(초) — 세 번째 실패에서 그만둔다
 HOOK_RETRY_SECONDS = 30                 # 일 전 명령이 막으면 이만큼 쉰 뒤 다시 해 본다.
 HOOKS_TRUST_REASON = ("gaf.json 의 일 앞뒤 명령 · 기본 검사를 아직 믿지 않았다(새로 생겼거나 바뀌었다) — "
@@ -92,7 +94,7 @@ CUSTOM_LABELS = {"all": "전체 프로젝트", "project": "이 프로젝트", "r
 # 다시 뜨며 버린 승인 대기 청을 사람 · 총괄에게 알릴 때 붙이는 이름(11-23 사용자: 청이 말없이 사라졌다)
 ACTION_WORDS = {"commit": "커밋", "push": "푸시", "custom": "Custom", "check_add": "기본 검사 추가",
                 "check_remove": "기본 검사 제거", "review_add": "기본 검토 추가", "review_remove": "기본 검토 제거",
-                "research": "레퍼런스 조사", "rea": "REA 켜기", "rea_tool": "REA 도구 쓰기"}
+                "research": "레퍼런스 조사", "rea": "REA 켜기", "rea_tool": "REA 도구 쓰기", "tool_request": "외부 도구 변경"}
 LOST_NOTICE = "lost-actions"
 KEPT_TEXTS = 20                         # state.json 에 남겨 다시 뜬 뒤에도 잇는 알림 글의 수(새것부터)
 ARTIFACT_KINDS = {".png": "image", ".jpg": "image", ".jpeg": "image", ".gif": "image", ".webp": "image",
@@ -121,6 +123,12 @@ STATE_RETRY = (0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 15.0, 30.0)     # state.json 을 �
 ASK_PENDING_MAX = 10                    # 답을 기다리는 물음 · 커밋 · 푸시 · 기본 검사 · Custom 승인 카드의 합계 한도
 # 총괄이 아닌 역할의 세션도 치는 명령(글 보내기 · 누가 있는지 보기 · 맡은 일 안에서 레퍼런스 조사 청하기 — 1.16.0) — 나머지는 총괄만 쓴다
 ROLE_COMMANDS = ("send", "team", "research")
+TEAM_COMMANDS = ("assign", "result")
+LEAD_ONLY = ("오류: 이 명령은 총괄만 쓴다 — 필요한 것은 보고(마지막 답)에 적는다. 다른 역할 · 총괄에게 할 말은 "
+             '`SendMessage <받는 이> "<글>"` 로 보낸다')
+TEAM_CHECK_KEYS = ("check", "check_shell", "check_timeout_min", "review", "review_files", "review_brief", "review_keep_going")
+TEAM_CHECK_ERROR = "팀장은 검사 명령 · 검토 역할을 붙이지 못한다 — 프로젝트의 기본 검사 · 기본 검토는 그대로 돈다"
+_UNSET = object()
 NOTICE = "지휘자"                       # 지휘자가 스스로 보내는 알림 글의 보낸 이
 JOBS_MAX = 8
 JOB_LOG_LIMIT = 64 * 1024 * 1024
@@ -307,7 +315,7 @@ def git_status(root: Path) -> dict[str, str] | None:
 
 
 def _action_word(kind: str) -> str:
-    return ("Custom 변경" if kind == "custom" else "기본 검사" if kind.startswith("check_") else
+    return ("외부 도구 변경" if kind == "tool_request" else "Custom 변경" if kind == "custom" else "기본 검사" if kind.startswith("check_") else
             "기본 검토" if kind.startswith("review_") else "커밋" if kind == "commit" else
             "레퍼런스 조사" if kind == "research" else "REA 켜기" if kind == "rea" else "REA 도구 쓰기" if kind == "rea_tool" else "푸시")
 
@@ -419,6 +427,9 @@ class _Worker:
     feeding: str | None = None                          # 지금 도는 턴에 넣는 중인 글 번호(_feed) — 그 사이에는 거두지 않는다(unsend)
     memo_sent: int = 0
     task_id: str | None = None
+    task_record: dict | None = None             # 같은 일을 이어 부르는 동안 assign 이 부모의 children 을 함께 고친다.
+    children_seen: set[str] = field(default_factory=set)
+    children_rounds: int = 0
     task_title: str = ""
     task_since: str = ""
     now: str = ""
@@ -490,8 +501,10 @@ class Conductor(rea_host.ReaHost):
         self._artifacts: list[dict[str, Any]] = []
         self._models: dict[str, list[dict[str, Any]]] = {}      # 엔진 → 고를 수 있는 모델(엔진에 한 번 물어 기억한다)
         self._lead_memo: list[str] = []              # 총괄의 다음 턴 머리에 붙일 알림(턴을 따로 쓰지 않는다 · state.json 에도 남긴다)
+        self._compactions: dict[str, dict] = {}      # 역할마다 성공한 압축 시각과 마지막 알림 시각이다
+        self._compaction_threshold = self.config.session["compact_above_pct"]
         self._lost_actions: list[str] = []           # 다시 뜨며 버린 승인 대기 청(「d-0009 커밋」) — 사람이 알림을 지울 때까지 남긴다
-        self._memo_loaded = False                    # 위 둘을 state.json 에서 이었나(이 지휘자를 처음 켤 때 한 번만 잇는다)
+        self._memo_loaded = False                    # 알림과 압축 기록을 state.json 에서 이었나(처음 켤 때 한 번만 잇는다)
         self._human_no = 0                           # 사람의 말(say · 사람의 send · assign · 정할 것의 답)을 센다 — 멈춤이 풀리는 때를 가린다
         self._held_gone: dict[str, tuple[int, str | None]] = {}      # 멈춘 채 폴더가 사라진 역할의 멈춤(이름 → 번호 · 멈춘 이)
         self._letter_chat: dict[str, int] = {}
@@ -568,9 +581,13 @@ class Conductor(rea_host.ReaHost):
             self.job_runner = JobRunner()
         # 총괄이 돌기 전에 · 사람이 보기 전에 한 번 더 꺼졌다 켜져도 알림을 잃지 않는다(11-23: 기억에만 있어 잃었다).
         # 같은 지휘자를 다시 켤 때는 기억이 더 새롭다 — 끌 때의 쓰기가 실패했으면 파일에는 이미 전한 · 지운 알림이 남아 있다.
+        if self._compaction_threshold != self.config.session["compact_above_pct"]:
+            self._compactions.clear()
+            self._compaction_threshold = self.config.session["compact_above_pct"]
         if not self._memo_loaded:
             self._lead_memo = _kept_texts(previous.get("lead_memo"), self._lead_memo)
             self._lost_actions = _kept_texts(previous.get("lost_actions"), self._lost_actions)
+            self._restore_compactions(previous.get("compactions"))
             self._memo_loaded = True
         self._restore_decisions(previous.get("decisions"))
         kept = previous.get("artifacts")
@@ -918,7 +935,14 @@ class Conductor(rea_host.ReaHost):
         else:
             self._clear_notice("outside-refused")
         self._name_table(found, pairs, live, others, shared)
+        for name, role in found.items():
+            why = self._under_error(name, role.meta["under"], found) if not role.lead and "under" in role.meta else ""
+            if why:
+                self._notice(f"under:{name}", "warn", f"역할 「{name}」의 under 관계를 쓰지 않는다: {why}")
+            else:
+                self._clear_notice(f"under:{name}")
         self.roles = found
+        self._compactions = {name: row for name, row in self._compactions.items() if name in found}
         for name, role in found.items():
             primary = role
             role, reason = self._effective(primary)
@@ -1222,8 +1246,91 @@ class Conductor(rea_host.ReaHost):
                 self._clear_notice(key)
         self._mode_notices()                          # 켜진 역할이 쓰는 엔진이 바뀌었을 수 있다 · 다른 프로세스가 바꾼 모드도 여기서 따른다
 
-    def new_role(self, name, *, duty="", engine=None, model=None, effort=None, write=None, template=None) -> dict:
+    def _team_roles(self) -> dict[str, Role]:
+        return {name: w.role_file or w.role for name, w in self._workers.items() if name in self.roles}
+
+    def _under_error(self, name, under, found=None) -> str:
+        found = self._team_roles() if found is None else found
+        if not isinstance(under, str) or not under:
+            return "팀장 이름을 글로 적는다"
+        target = found.get(under)
+        if name == self.lead_name:
+            return "맨 위 총괄은 팀원으로 붙이지 않는다"
+        if under == name:
+            return "자기 자신을 팀장으로 두지 않는다"
+        if target is None or not target.role_path.is_file():
+            return "가리키는 역할이 없다"
+        if target.lead:
+            return "맨 위 총괄을 팀장으로 두지 않는다"
+        if "under" in target.meta:
+            return "팀장 밑에 팀장을 두지 않는다(한 층만)"
+        return ""
+
+    def team_under(self, name, *, found=None) -> str | None:
+        found = self._team_roles() if found is None else found
+        role = found.get(name)
+        if role is None or role.off or role.lead or role.under is None:
+            return None
+        if self._under_error(name, role.under, found) or found[role.under].off:
+            return None
+        return role.under
+
+    def team_members(self, name) -> list[str]:
+        found = self._team_roles()
+        if name not in found or found[name].off or found[name].lead:
+            return []
+        return [member for member in sorted(found) if self.team_under(member, found=found) == name]
+
+    def command_error(self, name, sender) -> str:
+        if sender is None or sender == self.lead_name:
+            return ""
+        if name in ROLE_COMMANDS or name in rea_host.COMMANDS and self.rea_role(sender):
+            return ""
+        if name in TEAM_COMMANDS and self.team_members(sender):
+            return ""
+        return LEAD_ONLY
+
+    def _attach_error(self, name, under) -> str:
+        if not isinstance(under, str):
+            return "under: 글이어야 한다"
+        if name == self.lead_name:
+            return "맨 위 총괄은 팀원으로 붙이지 않는다"
+        if not under:
+            return ""
+        why = self._under_error(name, under)
+        if why:
+            return "under: " + why
+        if self._team_roles()[under].off:
+            return "under: 꺼 둔 역할은 팀장으로 두지 않는다"
+        found = self._team_roles()
+        if any(not role.off and not role.lead and role.under == name and not self._under_error(member, name, found)
+               for member, role in found.items()):
+            return "팀원을 둔 팀장은 팀원으로 붙이지 않는다(한 층만)"
+        return ""
+
+    def _team_overlap(self, name) -> str:
+        under = self.team_under(name)
+        if under is None:
+            return ""
+        def globs(member):
+            return [g for g in self.roles[member].write if g.replace('\\', '/') != f"team/{member}/**"]
+        def prefix(glob):
+            return scope._case(re.split(r"[*?\[]", glob.replace('\\', '/'), maxsplit=1)[0])
+        for member in self.team_members(under):
+            if member == name:
+                continue
+            overlap = [f"{a} · {b}" for a in globs(name) for b in globs(member)
+                       if prefix(a).startswith(prefix(b)) or prefix(b).startswith(prefix(a))]
+            if overlap:
+                return f"주의: 쓰기 범위가 「{member}」와 겹친다({', '.join(overlap)}) — 같이 쓰는 파일은 주인 하나를 정한다"
+        return ""
+
+    def new_role(self, name, *, duty="", engine=None, model=None, effort=None, write=None, template=None, under=None) -> dict:
         name, duty = str(name or "").strip(), str(duty or "").strip()
+        if under is not None:
+            why = self._attach_error(name, under) or ("under: 팀장 이름을 적는다" if under == "" else "")
+            if why:
+                return {"ok": False, "error": why}
         if template is not None:
             from . import library
 
@@ -1260,13 +1367,14 @@ class Conductor(rea_host.ReaHost):
             return {"ok": False, "error": "총괄 역할은 `python -m gaf init` 으로 만든다"}
         try:
             roles_mod.create_role(self.paths, self.config, name, duty=duty, engine=engine, model=model,
-                                  effort=effort, write=write, template=template)
+                                  effort=effort, write=write, template=template, under=under)
         except (RoleError, OSError) as exc:
             return {"ok": False, "error": str(exc)}
         self._reload_roles()
         self._check_engines()
         self._touch()
-        return {"ok": True, "role": name}
+        warning = self._team_overlap(name)
+        return {"ok": True, "role": name, **({"warning": warning} if warning else {})}
 
     def library_take(self, items, *, to=None, sender=None) -> dict:
         """총괄 범위 안에 꺼낸다. 지휘자의 서랍 복사만 원본 보호의 예외다."""
@@ -1393,7 +1501,7 @@ class Conductor(rea_host.ReaHost):
         돈다(1.18.0 다른 눈의 검수 M2: 총괄이 진짜 역할을 가짜 엔진으로 바꾸면 일이 아무것도 안 하고 done 이 됐다)."""
         return sorted(name for name, engine in self.engines.items() if engine_base.selectable(engine))
 
-    def set_role(self, name, *, engine=None, model=None, effort=None, by: str | None = None) -> dict:
+    def set_role(self, name, *, engine=None, model=None, effort=None, under=None, by: str | None = None) -> dict:
         """역할의 엔진 · 모델 · 세기를 바꾼다(1.18.0 — 총괄의 도구 `set_role` · 명령줄 `gaf role set`).
 
         2026-11-30 사용자 「총괄이 … 그 역할들의 뭐 세팅 값들을 못 받고 … 사용 모델 뭐 성능 이런 것들」 → 「그렇게 해줘.」: 총괄은 역할 글을
@@ -1410,55 +1518,69 @@ class Conductor(rea_host.ReaHost):
         if w is None or name not in self.roles:
             return {"ok": False, "error": f"없는 역할이다: {name}"}
         primary = w.role_file or w.role
+        if under is not None:
+            why = self._attach_error(name, under)
+            if why:
+                return {"ok": False, "error": why}
         if by is not None and (primary.lead or name == by):
             return {"ok": False, "error": "총괄 자신의 엔진 · 모델 · 세기는 이 도구로 바꾸지 않는다 — 사람이 화면의 설정에서 바꾼다"
                                           "(못 쓰는 엔진으로 바꿔 총괄이 멈추지 않게)"}
         given = {"engine": engine, "model": model, "effort": effort}
-        if all(value is None for value in given.values()):
+        if all(value is None for value in given.values()) and under is None:
             return {"ok": False, "error": "engine · model · effort 가운데 바꿀 것을 하나 이상 준다"}
         if any(value is not None and not isinstance(value, str) for value in given.values()):
             return {"ok": False, "error": "engine · model · effort 는 글이어야 한다", "choices": True}
-        target = primary.engine if engine is None else engine.strip()
-        found = self.engines.get(target)
-        switched = target != primary.engine
-        # 시험 전용 엔진(fake)으로는 바꾸지 않는다(검수 M2) — 역할 글에 이미 적힌 엔진 그대로(바꾸지 않는 것)는 고르는 것이 아니다
-        if found is None or (switched and not engine_base.selectable(found)):
-            return {"ok": False, "error": f"없는 엔진이다: {target}(이 지휘자에 붙은 엔진: {' · '.join(self.choosable_engines())})",
-                    "choices": True}
-        if switched:
-            ok, why = found.available()
-            if not ok:
-                return {"ok": False, "error": f"엔진 「{target}」를 이 PC 에서 쓸 수 없다: {why or '엔진이 준비되지 않았다'}", "choices": True}
-        model = (roles_mod.default_model(self.config, target) if switched else primary.model) if model is None else model.strip()
-        if model and not _MODEL_NAME.fullmatch(model):
-            return {"ok": False, "error": f"모델 이름이 이상하다: {model}", "choices": True}
-        efforts = getattr(found, "efforts", EFFORTS)
-        known = next((item for item in self.known_models(target) if item["id"] == model), None)
-        note = ""
-        if effort is None:                            # 남긴 세기는 새 엔진 · 모델이 받을 때만(엔진을 바꾸면 Claude 의 max · GPT 의 ultra 가 안 맞는다)
-            effort = primary.effort
-            if effort and (effort not in efforts or (known is not None and effort not in known["efforts"])):
-                note = f"세기 {effort} 는 {model if effort in efforts else target} 가 받지 않아 엔진 기본으로 했다"
-                effort = ""
-        effort = effort.strip()
-        if effort and effort not in efforts:
-            return {"ok": False, "error": f"모르는 세기다: {effort} ({' · '.join(efforts)})", "choices": True}
-        if known is not None and effort and effort not in known["efforts"]:
-            return {"ok": False, "error": f"{known['name']} 은(는) 세기 {effort} 를 쓰지 못한다"
-                                          f"({' · '.join(known['efforts']) or '세기를 받지 않는 모델이다'})", "choices": True}
-        values = {"engine": target, "model": model, "effort": effort}
-        for key, value in values.items():             # 역할 글에 따옴표 없이 적는다 — 글로 다시 읽히지 않을 값은 쓰기 전에(검수 M1)
-            why = roles_mod.header_value_error(key, value)
-            if why:
-                return {"ok": False, "error": why, "choices": True}
-        problem = self._save_header(primary, values)  # 써 놓고 다시 읽은 역할이 청한 값과 다르면 되돌리고 성공이라고 하지 않는다
-        if problem:
-            return {"ok": False, "error": problem}
+        if any(value is not None for value in given.values()):
+            target = primary.engine if engine is None else engine.strip()
+            found = self.engines.get(target)
+            switched = target != primary.engine
+            # 시험 전용 엔진(fake)으로는 바꾸지 않는다(검수 M2) — 역할 글에 이미 적힌 엔진 그대로(바꾸지 않는 것)는 고르는 것이 아니다
+            if found is None or (switched and not engine_base.selectable(found)):
+                return {"ok": False, "error": f"없는 엔진이다: {target}(이 지휘자에 붙은 엔진: {' · '.join(self.choosable_engines())})",
+                        "choices": True}
+            if switched:
+                ok, why = found.available()
+                if not ok:
+                    return {"ok": False, "error": f"엔진 「{target}」를 이 PC 에서 쓸 수 없다: {why or '엔진이 준비되지 않았다'}", "choices": True}
+            model = (roles_mod.default_model(self.config, target) if switched else primary.model) if model is None else model.strip()
+            if model and not _MODEL_NAME.fullmatch(model):
+                return {"ok": False, "error": f"모델 이름이 이상하다: {model}", "choices": True}
+            efforts = getattr(found, "efforts", EFFORTS)
+            known = next((item for item in self.known_models(target) if item["id"] == model), None)
+            note = ""
+            if effort is None:                            # 남긴 세기는 새 엔진 · 모델이 받을 때만(엔진을 바꾸면 Claude 의 max · GPT 의 ultra 가 안 맞는다)
+                effort = primary.effort
+                if effort and (effort not in efforts or (known is not None and effort not in known["efforts"])):
+                    note = f"세기 {effort} 는 {model if effort in efforts else target} 가 받지 않아 엔진 기본으로 했다"
+                    effort = ""
+            effort = effort.strip()
+            if effort and effort not in efforts:
+                return {"ok": False, "error": f"모르는 세기다: {effort} ({' · '.join(efforts)})", "choices": True}
+            if known is not None and effort and effort not in known["efforts"]:
+                return {"ok": False, "error": f"{known['name']} 은(는) 세기 {effort} 를 쓰지 못한다"
+                                              f"({' · '.join(known['efforts']) or '세기를 받지 않는 모델이다'})", "choices": True}
+            values = {"engine": target, "model": model, "effort": effort}
+            for key, value in values.items():             # 역할 글에 따옴표 없이 적는다 — 글로 다시 읽히지 않을 값은 쓰기 전에(검수 M1)
+                why = roles_mod.header_value_error(key, value)
+                if why:
+                    return {"ok": False, "error": why, "choices": True}
+            problem = self._save_header(primary, values)
+            if problem:
+                return {"ok": False, "error": problem}
+        else:
+            target, model, effort, note = primary.engine, primary.model, primary.effort, ""
+        if under is not None:
+            try:
+                roles_mod.set_role_under(primary, under)
+            except (OSError, UnicodeError, RoleError) as exc:
+                return {"ok": False, "error": str(exc)}
         self._reload_roles(announce=False)            # 도는 세션의 엔진은 그대로 두고 다음 글의 경계에서 바꾼다(_reload_roles 가 가린다)
         self._check_engines()
         self.store.emit("role.changed", role=name, engine=target, model=model, effort=effort, off=primary.off, by=by)
         self._touch()
-        return {"ok": True, "role": name, "engine": target, "model": model, "effort": effort, "busy": bool(w.busy), "note": note}
+        warning = self._team_overlap(name) if under else ""
+        return {"ok": True, "role": name, "engine": target, "model": model, "effort": effort, "busy": bool(w.busy), "note": note,
+                **({"warning": warning} if warning else {})}
 
     async def role_models(self, name) -> dict:
         """그 역할의 엔진이 고를 수 있는 모델과 모델마다 되는 세기 — 엔진에 한 번 물어 기억한다(글을 보내지 않는다).
@@ -1538,14 +1660,30 @@ class Conductor(rea_host.ReaHost):
         self._enqueue(lead, letter)
         return {"ok": True, "letter": letter.id, "chat": row["n"]}
 
-    async def assign(self, role, title, brief, *, done_when: str = "", check="", check_rounds=3,
-                     check_timeout_min=10, check_shell="", review=None, review_files=None, review_brief="",
-                     review_keep_going=False, expect=None, default_review=True, sender: str | None = None) -> dict:
+    async def assign(self, role, title, brief, *, done_when: str = "", check=_UNSET, check_rounds=3,
+                     check_timeout_min=_UNSET, check_shell=_UNSET, review=_UNSET, review_files=_UNSET, review_brief=_UNSET,
+                     review_keep_going=_UNSET, expect=None, default_review=True, sender: str | None = None) -> dict:
         """일을 만들어 역할의 줄에 넣는다. sender 가 None 이면 사람이 직접 맡긴 것이다.
 
         default_review=False 는 이 일에서 기본 검토(`gaf.json` 의 reviews)를 뺀다 — 사람만 뺀다. 총괄(AI)이 검토를 붙일지
         정하지 않게 한 것이 기본 검토다(사용자 11-20).
         """
+        denied = self.command_error("assign", sender)
+        if denied:
+            return {"ok": False, "error": denied.removeprefix("오류: ")}
+        if sender is not None and sender != self.lead_name:
+            members = self.team_members(sender)
+            if str(role or "").strip() not in members:
+                return {"ok": False, "error": "제 팀원에게만 맡긴다 — 팀원: " + (", ".join(members) or "없음")}
+            if any(value is not _UNSET for value in (check, check_shell, check_timeout_min, review, review_files, review_brief, review_keep_going)):
+                return {"ok": False, "error": TEAM_CHECK_ERROR}
+        check = "" if check is _UNSET else check
+        check_shell = "" if check_shell is _UNSET else check_shell
+        check_timeout_min = 10 if check_timeout_min is _UNSET else check_timeout_min
+        review = None if review is _UNSET else review
+        review_files = None if review_files is _UNSET else review_files
+        review_brief = "" if review_brief is _UNSET else review_brief
+        review_keep_going = False if review_keep_going is _UNSET else review_keep_going
         if type(default_review) is not bool:
             return {"ok": False, "error": "default_review 는 true/false 로 준다"}
         if default_review is False and sender is not None:
@@ -1688,6 +1826,12 @@ class Conductor(rea_host.ReaHost):
                           review_keep_going=review_keep_going, reviews=[], review_best=None, review_ok=None)
         if default_review is False:
             record["default_review"] = {"skipped": True}
+        manager = self._workers.get(sender)
+        if manager is not None and sender != self.lead_name and manager.turning and manager.joinable and manager.task_record is not None:
+            parent = manager.task_record
+            record["parent"] = parent["id"]
+            parent.setdefault("children", []).append(task_id)
+            self.store.write_task(parent)
         self.store.write_task(record)
         self._titles[task_id] = title
         self.store.emit("task.queued", role=name, task=task_id,
@@ -2364,18 +2508,106 @@ class Conductor(rea_host.ReaHost):
         return {**result, "waiting": "approval"} if result.get("ok") else result
 
     async def _follow_ups(self, w: _Worker, letter: Letter, record: dict, out: _Outcome) -> _Outcome:
-        """일의 턴 뒤에 지휘자가 이어 주는 것들 — 레퍼런스 조사(1.16.0)와 REA 의 승인(1.17.0 · gaf/rea/host.py). 그 턴에서 청한 것이
-        없으면 바로 돌아온다. 이어 부른 턴에서 또 청하면 다시 돈다(조사는 한 일에 두 번 · REA 의 물음은 여섯 번까지)."""
+        """일의 턴 뒤에 조사 · REA 승인 · 팀원의 결과를 기다리고 같은 일을 이어 부른다.
+        조사는 한 일에 두 번 · REA 물음은 여섯 번 · 하위 일은 60번까지 이어 받는다."""
         try:
-            for _ in range(RESEARCH_PER_TASK + rea_host.ASKS_PER_TASK + 1):
+            while True:
                 out = await self._research_rounds(w, letter, record, out)
-                if self._rea_session(w.name).pending is None or w.stop_requested or self._closing:
+                if w.stop_requested or self._closing:
                     break
-                out = await self._rea_round(w, letter, record, out)
+                if self._rea_session(w.name).pending is not None:
+                    out = await self._rea_round(w, letter, record, out)
+                    continue
+                out, resumed = await self._children_round(w, letter, record, out)
+                if not resumed:
+                    break
         finally:
             self._rea_session(w.name).pending = None
             w.research_open = False
         return out
+
+    def _pending_children(self, record: dict) -> list[dict]:
+        return [child for task in record.get("children", []) if (child := self._read_task(task)) is not None
+                and child.get("status") in ("queued", "running")]
+
+    async def _children_round(self, w: _Worker, letter: Letter, record: dict, out: _Outcome) -> tuple[_Outcome, bool]:
+        """팀원에게 맡긴 묶음은 글이나 결과가 올 때만 같은 일을 이어 부른다. 기다릴 때 모델을 부르지 않는다."""
+        ids = record.get("children", [])
+        if (not ids or not out.got_result or not out.ok or out.error or is_blocked_answer(out.text)
+                or w.stop_requested or self._closing):
+            return out, False
+        def notes():
+            return [item for item in w.queue if item.kind not in ("task", "review")]
+        pending = self._pending_children(record)
+        if not pending and not notes() and set(ids) <= w.children_seen:
+            return out, False
+        if w.children_rounds >= 60:
+            out.text += "\n하위 일을 60번 이어 받았다 — 더 기다리지 않는다"
+            return out, False
+        w.wait_reason = "팀원의 결과를 기다린다 — " + " · ".join(child["id"] for child in pending)
+        self._begin_live(w, "waiting", w.wait_reason)
+        self._running.discard(w.name)
+        self._poke()
+        self._touch()
+        try:
+            while pending and not notes() and not w.stop_requested and not self._closing:
+                w.wake.clear()
+                wake, halt = asyncio.create_task(w.wake.wait()), asyncio.create_task(w.halt.wait())
+                try:
+                    await asyncio.wait([wake, halt], return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    wake.cancel()
+                    halt.cancel()
+                pending = self._pending_children(record)
+            await self._review_resume(w)
+        finally:
+            w.wait_reason = ""
+            self._end_live(w)
+        if self._closing:
+            w.stop_requested = True
+        if w.stop_requested:
+            return out, False
+        batch = notes()
+        for item in batch:
+            w.queue.remove(item)
+        w.gathered.extend(batch)                  # 받음 확인 · joined · 회신은 모아 보내기와 같은 길을 탄다.
+        pending = self._pending_children(record)
+        w.children_seen.update(set(record["children"]) - {child["id"] for child in pending})
+        if pending:
+            tail = ("아직 도는 하위 일: " + " · ".join(f"{c['id']}({c['role']})" for c in pending)
+                    + ". 더 맡길 것이 없고 기다릴 뿐이면 한 줄로 답을 마친다 — 결과가 오면 다시 부른다.")
+        else:
+            tail = "맡긴 하위 일이 모두 끝났다. 결과를 검토하고, 더 맡길 것이 없으면 이 일의 마지막 답(한 줄 + 결과물의 경로 · 못 본 것)을 쓴다."
+        text = "\n\n".join([*(self._letter_text(item) for item in batch), "[지휘자 알림 — 사람의 말이 아니다] " + tail])
+        w.children_rounds += 1
+        w.research_open = True
+        second = await self._turn(w, letter, text, [self._abs(p) for item in batch for p in item.images], joinable=True)
+        second.absorb(out)
+        second.wrote = {**out.wrote, **second.wrote}
+        if second.error and not second.got_result and not w.stop_requested:
+            await self._close_session(w, "error")
+        return second, True
+
+    async def _stop_children(self, record: dict, by: str | None) -> None:
+        """그 묶음의 끝나지 않은 일만 멈춘다. 팀원의 다른 일과 멈춤 상태는 건드리지 않는다."""
+        running = []
+        for child in self._pending_children(record):
+            worker = self._workers.get(child["role"])
+            if worker is None:
+                continue
+            for item in list(worker.queue):
+                if item.kind == "task" and item.ref == child["id"]:
+                    worker.queue.remove(item)
+                    self._drop_letter(worker, item, "시작 전에 멈췄다", by)
+            if worker.current and worker.current.kind == "task" and worker.current.ref == child["id"]:
+                worker.stop_requested, worker.stopped_by = True, by
+                worker.halt.set()
+                self._drop_decisions(worker)
+                self._rea_reap(worker.name)
+                running.append(worker)
+        for worker in running:
+            await self._interrupt(worker)
+        self._poke()
 
     async def _research_rounds(self, w: _Worker, letter: Letter, record: dict, out: _Outcome) -> _Outcome:
         """역할이 맡은 일의 턴에서 조사를 청했으면(도구 `research`) 그 조사를 돌리고, 끝나는 대로 같은 일을 이어서 부른다 — 검사 고리와
@@ -2723,7 +2955,7 @@ class Conductor(rea_host.ReaHost):
     def _action_refused(self, sender) -> str:
         lead = self._lead()
         if lead is None or sender != lead.name:
-            return "이 명령은 총괄 세션이 사람의 승인을 받아 커밋 · 푸시 · Custom 변경을 청할 때 쓴다"
+            return "이 명령은 총괄 세션이 사람의 승인을 받아 커밋 · 푸시 · Custom · 외부 도구 변경을 청할 때 쓴다"
         if lead.busy and lead.stop_requested and not self._closing:
             return "멈춘 턴이다 — 청하지 않았다"
         return ""
@@ -2742,6 +2974,73 @@ class Conductor(rea_host.ReaHost):
         question = f"Custom · {CUSTOM_LABELS[scope]}" + (f" · {role}" if role else "") + " 변경을 승인할까요?"
         return self._request_action(sender, question, {"kind": "custom", "scope": scope, "role": role,
                                     "text": text, "why": why, "count": 1})
+
+    def tools_view(self):
+        from . import external_tools as ext
+
+        # 사람의 명령줄이 프로젝트의 끔 고름을 바꿔도 다음 보기에 따른다.
+        stamp = _file_sig(self.paths.config)
+        if getattr(self, "_tools_project_stamp", None) != stamp:
+            try:
+                updated = load_config(self.paths)
+                self.config.tools = updated.tools
+                self.config.raw["tools"] = updated.tools
+                self._tools_project_stamp = stamp
+            except (ValueError, OSError):
+                pass                    # 설정 오류 알림은 기존 설정 감시가 맡는다.
+        return ext.merged_tools(self.config.tools, self.paths.root)
+
+    def change_tools(self, args, *, expected=None, approved=False):
+        """PC 화면 · 승인 카드가 함께 쓰는 변경 길이다."""
+        from . import external_tools as ext
+        from .config import change_tool_override
+
+        try:
+            ext.human_only()
+            action, name = args.get("action"), args.get("name")
+            fields = {k: v for k, v in args.items() if k not in ("action", "name")}
+            if action in ("project_off", "project_on"):
+                if fields:
+                    raise ValueError("이 동작에는 이름만 적는다")
+                rows, error = ext.read_tools()
+                if error:
+                    raise ValueError(error)
+                if not isinstance(name, str) or not any(ext.name_key(r["name"]) == ext.name_key(name) for r in rows):
+                    raise ValueError("이 PC 에 없는 도구 이름이다")
+                updated = change_tool_override(self.paths, name, action == "project_off")
+                self.config.tools = updated.tools
+                self.config.raw["tools"] = updated.tools
+                self._tools_project_stamp = _file_sig(self.paths.config)
+            else:
+                ext.change_tool(action, name, fields, **({"expected": expected} if approved else {}))
+        except (ValueError, OSError, RecursionError) as exc:
+            return {"ok": False, "error": str(exc)}
+        self.store.emit("tools.changed", name=name, action=action)
+        self._touch()
+        rows, error = self.tools_view()
+        return {"ok": True, "tools": rows, "tools_error": error,
+                "text": f"외부 도구 「{name}」 {ext.ACTIONS.get(action, '프로젝트 고름')}를 반영했다."}
+
+    async def request_tool(self, args, *, sender):
+        from . import external_tools as ext
+
+        error = self._action_refused(sender)
+        if error:
+            return {"ok": False, "error": error}
+        try:
+            why = args.get("why")
+            if not isinstance(why, str) or not why.strip() or len(why) > 4000:
+                raise ValueError("why: 바꾸는 까닭을 1~4000자로 적는다")
+            action, name = args.get("action"), args.get("name")
+            fields = {k: v for k, v in args.items() if k not in ("action", "name", "why")}
+            before, tool = ext.prepare_change(action, name, fields)
+        except (ValueError, OSError) as exc:
+            return {"ok": False, "error": str(exc)}
+        if self._closing or not self._started:
+            return {"ok": False, "error": "지휘자가 꺼지는 중이다"}
+        return self._request_action(sender, f"외부 도구 {ext.ACTIONS[action]}: {name} — 이 PC 의 모든 프로젝트에 적용된다",
+            {"kind": "tool_request", "action": action, "name": tool["name"], "fields": fields,
+             "before": before, "tool": tool, "why": why, "count": 1})
 
     async def request_commit(self, paths, message, *, sender) -> dict:
         error = self._action_refused(sender)
@@ -2929,6 +3228,10 @@ class Conductor(rea_host.ReaHost):
         if action["kind"] == "custom":
             same = next((item for item in waiting if all(item.get("action", {}).get(key) == action[key]
                          for key in ("kind", "scope", "role"))), None)
+        if action["kind"] == "tool_request":
+            from .external_tools import name_key
+            same = next((item for item in waiting if item.get("action", {}).get("kind") == "tool_request"
+                         and name_key(item["action"]["name"]) == name_key(action["name"])), None)
         if action["kind"].startswith(("check_", "review_")):
             same = None  # 기본 검사 · 기본 검토 청은 합치지 않는다 — 청마다 카드 하나다.
         counted = {"files": len(action["files"])} if action["kind"] == "commit" else {"count": action["count"]}
@@ -2998,6 +3301,10 @@ class Conductor(rea_host.ReaHost):
         try:
             if kind == "custom":
                 result = self.save_custom(action["scope"], action["role"], action["text"])
+                text = result.get("text") or result["error"]
+            elif kind == "tool_request":
+                result = self.change_tools({"action": action["action"], "name": action["name"], **action["fields"]},
+                                           expected=action["before"], approved=True)
                 text = result.get("text") or result["error"]
             elif kind.startswith("check_"):
                 text = await self._apply_check(action)
@@ -3165,6 +3472,8 @@ class Conductor(rea_host.ReaHost):
 
     @staticmethod
     def _action_view(action):
+        if action["kind"] == "tool_request":
+            return {"kind": "tool_request", "action": action["action"], "tool": dict(action["tool"]), "why": action["why"]}
         if action["kind"] == "custom":
             return {key: action[key] for key in ("kind", "scope", "role", "text", "why")}
         if action["kind"].startswith(("check_", "review_")):
@@ -3189,6 +3498,7 @@ class Conductor(rea_host.ReaHost):
                 for name in sorted(self.roles, key=lambda n: (not self.roles[n].lead, n)) if name in self._workers]
 
     def snapshot(self) -> dict:
+        tools, tools_error = self.tools_view()
         active_engines = {role.engine for role in self.roles.values() if not role.off}
         # 한도 줄(설정 「사용량」의 스위치가 서는 곳)은 대체(fallback)로만 쓰는 엔진도 싣는다 — 「끝까지 쓰기 켜짐 … 끄기: 설정 「사용량」」
         # 알림은 대체 엔진까지 보는데 줄이 없어 끌 단추가 없었다(1.19.0 다른 눈의 검수 M8). 계정 · 모델 칸은 전처럼 제 엔진만.
@@ -3216,8 +3526,7 @@ class Conductor(rea_host.ReaHost):
                          for engine in sorted(active_engines)},
             "notices": [{key: item[key] for key in ("level", "text", "since")} for item in self._notices],
             "artifacts": self.artifacts(),
-            "tools": [{key: tool.get(key) for key in ("name", "makes", "on", "terms_checked")}
-                      for tool in self.config.tools if isinstance(tool, dict)],
+            "tools": tools, "tools_error": tools_error,
             "jobs": self._job_views(),
             "counters": {"decision": self._decision_n, "job": self._job_n},
         }
@@ -3301,14 +3610,14 @@ class Conductor(rea_host.ReaHost):
         return lead_tools.build(self, self.config.lead_role)
 
     def session_tools(self, name: str) -> list[ToolDef]:
-        """그 역할의 세션이 치는 명령들의 알맹이: 총괄은 다 · 다른 역할은 ROLE_COMMANDS 만."""
+        """총괄은 다 · 팀장은 ROLE_COMMANDS 와 assign · result · 다른 역할은 ROLE_COMMANDS 를 쓴다."""
         from . import lead_tools
 
         role = self.roles.get(name)
         tools = lead_tools.build(self, name)
         if role is not None and role.lead:
             return [tool for tool in tools if tool.name not in rea_host.COMMANDS]      # REA 는 전용 역할의 세션에만 붙는다
-        allowed = ROLE_COMMANDS + (rea_host.COMMANDS if self.rea_role(name) else ())
+        allowed = ROLE_COMMANDS + (TEAM_COMMANDS if self.team_members(name) else ()) + (rea_host.COMMANDS if self.rea_role(name) else ())
         return [tool for tool in tools if tool.name in allowed]
 
     async def command(self, name, args=None, *, token: str | None = None) -> dict:
@@ -3327,10 +3636,10 @@ class Conductor(rea_host.ReaHost):
             if role is None:
                 return {"ok": False, "denied": True,
                         "text": "오류: 모르는 세션이다 — 이 명령은 지휘자가 연 세션 안에서만 된다"}
-            if not role.lead and name not in ROLE_COMMANDS:
+            denied = self.command_error(name, role.name)
+            if denied:
                 return {"ok": False, "denied": True,
-                        "text": "오류: 이 명령은 총괄만 쓴다 — 필요한 것은 보고(마지막 답)에 적는다. 다른 역할 · 총괄에게 할 말은 "
-                                "`SendMessage <받는 이> \"<글>\"` 로 보낸다"}
+                        "text": denied}
             sender = role.name
         tool = next((tool for tool in lead_tools.build(self, sender) if tool.name == name), None)
         if tool is None:
@@ -3733,6 +4042,7 @@ class Conductor(rea_host.ReaHost):
             self._letter_chat.pop(w.current.id, None)
         w.busy, w.current, w.acked = False, None, None
         w.task_id, w.task_title, w.task_since, w.now = None, "", "", ""
+        w.task_record, w.children_seen, w.children_rounds = None, set(), 0
         w.overlap = set()
         w.joinable, w.joined, w.join_tried, w.sent_to = False, [], {}, set()
         w.gathered = []
@@ -3837,6 +4147,7 @@ class Conductor(rea_host.ReaHost):
                 self.post.fail(letter.id, "일 기록이 없거나 이미 끝났다")
                 return
             w.task_id, w.task_title, w.task_since = record["id"], str(record.get("title") or ""), self._iso()
+            w.task_record = record
             w.research_plan, w.research_count = None, 0      # 조사 청은 일마다 센다
             w.research_open, w.research_denied = False, set()
             self._touch()
@@ -3992,6 +4303,8 @@ class Conductor(rea_host.ReaHost):
             # 지금 문맥(25,190)을 보인다. 이벤트에는 둘 다 남긴다. 지금 문맥을 다음 턴까지 모르는 엔진(Codex — 1.14.1)은
             # 엔진이 준 값을 「줄인 대화」의 크기라고 밝혀 적는다(지금 문맥인 것처럼 적지 않는다 — 11-27 다른 눈의 검수).
             self.store.emit("session.compacted", role=w.name, pre_tokens=before, post_tokens=after, context_tokens=now)
+            # Claude · Codex 의 compact() 는 압축 알림을 안에서 소비하고 결과만 준다. _on_event 와 겹치지 않는다.
+            self._record_compaction(w)
             known = type(now) in (int, float)
             shown = now if known else after
             counts = (f"({int(before):,} → {'' if known else '줄인 대화 '}{int(shown):,} 토큰)"
@@ -4002,6 +4315,71 @@ class Conductor(rea_host.ReaHost):
             w.wait_reason = ""
             self._end_live(w)
             self._touch()
+
+    def _restore_compactions(self, saved: Any) -> None:
+        """문맥 문턱이 같을 때만 잇는다. 깨진 값 · 미래 시각은 버리고 최근 스무 개를 남긴다."""
+        self._compactions.clear()
+        if not isinstance(saved, dict):
+            return
+        threshold = saved.get("compact_above_pct")
+        if type(threshold) not in (int, float) or threshold != self.config.session["compact_above_pct"]:
+            return
+        rows = saved.get("roles")
+        if not isinstance(rows, dict):
+            return
+        now = self.clock()
+
+        def valid(moment: Any) -> bool:
+            return type(moment) in (int, float) and 0 <= moment <= now
+
+        for name, row in rows.items():
+            if not isinstance(row, dict):
+                continue
+            times = row.get("times")
+            times = sorted(t for t in times if valid(t))[-20:] if isinstance(times, list) else []
+            notified = row.get("notified_at")
+            notified = notified if valid(notified) else None
+            if times or notified is not None:
+                self._compactions[name] = {"times": times, "notified_at": notified}
+
+    def _record_compaction(self, w: _Worker) -> None:
+        """성공한 압축만 센다. 총괄을 깨우지 않고 다음 글 머리에 한 줄을 보탠다."""
+        now = self.clock()
+        row = self._compactions.setdefault(w.name, {"times": [], "notified_at": None})
+        row["times"] = (row["times"] + [now])[-20:]
+        notified = row["notified_at"]
+        times = [t for t in row["times"] if now - COMPACTION_WINDOW <= t <= now and (notified is None or t > notified)]
+        if len(times) >= CROWDED_COUNT:
+            row["notified_at"] = now
+            count = len(times)
+            gaps = [int((right - left) / 60) for left, right in zip(times, times[1:])]
+            detail = f"4시간 안에 {count}번(간격 {' · '.join(map(str, gaps))}분). "
+            if w.role.lead:
+                text = ("총괄의 압축이 잦다 — " + detail + "총괄은 나누지 않는다. "
+                        "큰 파일을 직접 읽지 말고 역할에게 맡기고, 결과는 `result` 로 필요한 것만 본다.")
+            else:
+                text = (f"「{w.name}」의 압축이 잦다 — " + detail + "일이 한 역할에 몰려 문맥이 금방 찬다는 신호다. "
+                        "서랍의 절차 `procedures/role-split` 을 읽고 나눌지 판단한다. 지금 하던 일은 끊지 않는다. "
+                        "15분 안쪽으로 잇달아 난 압축은 큰 읽기(큰 파일 · 긴 인계) 탓일 수 있으니 그것부터 본다. "
+                        "나누지 않기로 했으면 그대로 둔다 — 같은 기준을 다시 넘으면 또 알린다.")
+            lead = self._lead()
+            if lead is not None and not lead.role.off:
+                self._lead_memo.append(text)
+            elif lead is None:                       # 총괄이 프로젝트 밖에 있다 — 그 총괄이 읽는 우편함에 남긴다
+                self._inbox(w.name, "[지휘자 알림 — 사람의 말이 아니다] " + text, kind="message")
+            self.store.emit("role.crowded", role=w.name, data={"count": count, "window_hours": COMPACTION_WINDOW // 3600,
+                            "times": [self._iso(t) for t in times], "gaps_min": gaps})
+            self._talk(w, "system", text=f"지휘자: 압축이 잦다(4시간 안 {count}번) — "
+                       + ("총괄은 나누지 않는다" if w.role.lead else "총괄에게 알렸다"))
+        self._touch()
+
+    def _compaction_view(self, name: str) -> dict:
+        row = self._compactions.get(name, {})
+        times, notified = row.get("times", []), row.get("notified_at")
+        now = self.clock()
+        return {"recent": sum(now - COMPACTION_WINDOW <= t <= now for t in times),
+                "crowded": notified is not None and now - COMPACTION_WINDOW <= notified <= now,
+                "last": self._iso(times[-1]) if times else None}
 
     def _compose(self, w: _Worker, letter: Letter) -> str:
         assert self.post is not None
@@ -4068,7 +4446,8 @@ class Conductor(rea_host.ReaHost):
             *self._outside_lines(role),
             "- 사용자에게 묻지 않는다. 안 정해진 것은 가장 그럴듯한 쪽으로 하고 보고에 「스스로 정한 것」으로 적는다. "
             "정말 못 정하면 마지막 답의 첫 줄을 「막힘: <이유>」로 쓴다.",
-            "- 커밋 · 푸시 · 설치 · 돈이 드는 호출은 하지 않는다.",
+            "- 커밋 · 푸시 · 설치는 하지 않는다. 돈이 드는 호출은 맡은 글에 「사람이 승인했다」와 상한이 적힌 것만, 그 안에서 한다. "
+            "(역할 글에 「돈이 드는 호출은 하지 않는다」고만 적혀 있어도 이 줄을 따른다)",
             f"- 끝나면 team/{role.name}/인계.md 를 고친다(지금 일 · 다음 일 · 검증 · 남은 배경 작업).",
             "- 마지막 답은 짧게: 1) 한 일 2) 바뀐 파일 3) 확인한 것 4) 스스로 정한 것 · 남은 문제.",
         ]
@@ -4394,6 +4773,11 @@ class Conductor(rea_host.ReaHost):
         shell = "tools" if getattr(engine, "commands", "shell") == "tools" else getattr(engine, "shell", "bash")
         prefix = getattr(engine, "tool_prefix", lead_tools.TOOL_PREFIX)      # 도구 이름의 앞머리는 엔진마다 다르다
         tail = [(lead_tools.usage(shell, prefix) if role.lead else lead_tools.peer_usage(shell, prefix)).strip()]
+        members, under = self.team_members(role.name), self.team_under(role.name)
+        if members:
+            tail.append(lead_tools.team_usage(shell, prefix) + "\n팀원: " + ", ".join(members))
+        if under:
+            tail.append(f"너는 「{under}」(팀장)의 팀원이다 — 팀장이 맡긴 일의 결과는 팀장에게 간다. 이 업무의 물음 · 막힘은 팀장에게 보낸다.")
         if self.rea_role(role.name):             # REA 를 쥔 역할에게만 그 쓰는 법을 싣는다(1.17.0)
             tail.append(lead_tools.rea_usage(prefix, self._rel(self._rea_work(role.name))).strip())
         custom = [f"[Custom · {layer['label']} — {layer['path']}]\n{body}"
@@ -4710,6 +5094,7 @@ class Conductor(rea_host.ReaHost):
                         w.compacted = False                             # 이 글 머리의 압축 알림(_compose)이 닿았다
                     self.post.ack(letter.id)
                     self._talk_in(w, letter)
+                if event.kind != "error":
                     for item in w.gathered:
                         if item not in w.joined:
                             self.post.ack(item.id)
@@ -4781,6 +5166,8 @@ class Conductor(rea_host.ReaHost):
             self._on_limit(w.role.engine, data)
         elif kind in ("compact", "peer_hold", "note"):
             self.store.emit(kind, role=w.name, task=w.task_id, data=dict(data))
+            if kind == "compact":
+                self._record_compaction(w)
         elif kind == "error":
             out.error = str(data.get("message") or "엔진 오류")
             self.store.emit("error", role=w.name, task=w.task_id, message=out.error)
@@ -5862,6 +6249,9 @@ class Conductor(rea_host.ReaHost):
         # 파일 확인을 기다리는 사이에 받은 멈춤도 마지막 상태에 반영한다.
         status = self._task_status(w, out, check_ok=None if record.get("review") else
                                    (False if record.get("expect_ok") is False else record.get("check_ok")))
+        if status == "stopped":
+            record["stopped_by"] = w.stopped_by
+            await self._stop_children(record, w.stopped_by)
         if record.get("review") and record.get("verify") != "could_not_run":
             if record["review_ok"] is None:
                 record["review_ok"] = False
@@ -5946,6 +6336,7 @@ class Conductor(rea_host.ReaHost):
         self.store.emit("task.finished", role=w.name, task=record["id"], status=status, summary=_brief(text, 200),
                         turns=out.turns, cost_usd=round(out.cost_usd, 6), usage=dict(out.usage),
                         seconds=round(out.seconds, 1), outside=outside, wrote=record["wrote"])
+        self._poke()
         w.last = self._last_of(record)
         self._titles.pop(record["id"], None)
         label = f"{record['id']}({w.name} · {_brief(record.get('title'), 40)})"
@@ -6027,7 +6418,7 @@ class Conductor(rea_host.ReaHost):
 
     def _reply(self, w: _Worker, letter: Letter, title: str, text: str, *, ref: str | None,
                outside: Sequence[str] = (), wrote: Sequence[str] = (), check: str = "", review: str = "") -> None:
-        """역할의 답을 총괄의 줄에 넣는다(결과 글은 건너온 횟수 한도에 걸려도 버리지 않는다)."""
+        """일을 맡긴 켜진 팀장, 아니면 총괄에게 답을 보낸다(건너온 횟수 한도에 걸려도 버리지 않는다)."""
         assert self.post is not None
         lines = [title, *([check] if check else []), *([review] if review else []), text[:RESULT_HEAD]]
         if len(text) > RESULT_HEAD:
@@ -6045,6 +6436,15 @@ class Conductor(rea_host.ReaHost):
                 lines.append(note)
         body = "\n".join(lines)
         lead = self._lead()
+        if letter.kind == "task" and letter.sender not in (HUMAN, self.lead_name):
+            manager = self._workers.get(letter.sender)
+            primary = (manager.role_file or manager.role) if manager else None
+            why = ("꺼져 있어" if primary is None or primary.off else "멈춰 있어" if self._is_held(manager)
+                   else "관계가 풀려" if self.team_under(w.name) != letter.sender else "")
+            if why:
+                body = f"(팀장 「{letter.sender}」에게 갈 결과다 — 팀장이 {why} 총괄에게 온다)\n" + body
+            else:
+                lead = manager
         if lead is None or lead is w or lead.role.off:
             self._system_chat(body)
             if letter.kind == "task":
@@ -6181,6 +6581,7 @@ class Conductor(rea_host.ReaHost):
         record = self._read_task(letter.ref)
         if record is None or record.get("status") != "queued":
             return
+        record["stopped_by"] = by
         self._close_record(record, "stopped", reason)
         self._titles.pop(record["id"], None)
         label = f"{record['id']}({w.name} · {_brief(record.get('title'), 40)})"
@@ -6200,6 +6601,7 @@ class Conductor(rea_host.ReaHost):
         w = self._workers.get(str(record.get("role")))
         if w is not None:
             w.last = self._last_of(record)
+        self._poke()
         self._touch()
 
     def _last_of(self, record: dict) -> dict:
@@ -6649,6 +7051,7 @@ class Conductor(rea_host.ReaHost):
         return {
             # 역할 글에 모델이 없으면(엔진 기본) 세션이 알려 준 모델을 보인다
             "name": role.name, "lead": role.lead, "off": role.off, "engine": role.engine,
+            "under": self.team_under(role.name), "members": self.team_members(role.name),
             "model": role.model or w.session_model or "", "effort": role.effort,
             "switched": {"from": w.role_file.engine, "reason": w.switch_reason}
                         if w.role_file and role.engine != w.role_file.engine else None,
@@ -6660,6 +7063,7 @@ class Conductor(rea_host.ReaHost):
                         and letter.id not in self._quiet_letters],
             "session_open": w.session is not None,
             "context_pct": round(float(percent), 1) if type(percent) in (int, float) else None,
+            "compactions": self._compaction_view(w.name),
             "handoff_at": self._iso(handoff[0] / 1e9) if handoff else None, "write": list(role.write),
         }
 
@@ -6700,6 +7104,9 @@ class Conductor(rea_host.ReaHost):
             state["jobs"] = self._job_views(full=True)       # 화면은 300자, 복구 기록은 명령 전문이다.
             # 총괄 역할이 없으면 받는 이가 없다 — 남기지 않는다(나중에 만든 총괄의 첫 턴에 옛 알림이 붙지 않게).
             state["lead_memo"] = self._lead_memo[-KEPT_TEXTS:] if self.config.lead_role in self.roles else []
+            state["compactions"] = {"compact_above_pct": self._compaction_threshold,
+                                    "roles": {name: {"times": row["times"][-20:], "notified_at": row["notified_at"]}
+                                              for name, row in self._compactions.items() if name in self.roles}}
             state["lost_actions"] = list(self._lost_actions)
             self.store.set_state(state, patient=final or not self._state_fails)
         except OSError as exc:

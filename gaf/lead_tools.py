@@ -2,14 +2,14 @@
 
 두 엔진 모두 도구로 붙이며, 셸 명령도 되돌릴 길로 남긴다: `gaf <명령>` → 서버 `/api/tool` → 지휘자 `command()` → 여기의 handler.
 모두 사람이 읽는 짧은 글을 돌려준다. 실패도 예외가 아니라 「오류: …」 글로 돌려준다.
-총괄은 다 쓰고, 다른 역할은 글 보내기(send = `SendMessage`) · team · 맡은 일 안의 레퍼런스 조사(research — 1.16.0)만 쓴다(지휘자 ROLE_COMMANDS).
+총괄은 다 쓰고, 다른 역할은 send(= `SendMessage`) · team · research 를 쓴다. 팀장은 제 팀원의 assign · 자기가 맡긴 일의 result 도 쓴다.
 """
 from __future__ import annotations
 
 import json
 from typing import Any, Awaitable, Callable
 
-from . import library, scope
+from . import external_tools, library, scope
 from .engines.base import EFFORTS, TOOL_SERVER, ToolDef, selectable
 from .engines.codex import CodexEngine
 from .research import sources as research_sources
@@ -234,19 +234,23 @@ _USAGE = """[명령 쓰는 법 — 지휘자가 붙인 글]
 | `gaf commit <경로>… (--message "<글>" \\| --file <글 파일>)` | 그 경로들만 커밋해 달라고 사람에게 청한다(화면의 「내가 정할 것」). 승인되면 지휘자가 커밋하고 결과가 글로 온다 |
 | `gaf push` | 지금 가지를 올릴 곳(upstream)에 푸시해 달라고 청한다 |
 | `gaf custom <all/project/role> ["<글>" \\| --file <파일>] [--role <역할>] --why "<까닭>"` | Custom 변경을 사람에게 청한다. 빈 글은 지움이다 |
+| `gaf tool-request <add/edit/remove/on/off> --name "<이름>" [--makes "<만드는 것>"] [--how "<한 줄 쓰는 법>"] [--guide "<쓰는 법 글>"] [--cost none/subscription/metered/unknown] [--terms-checked YYYY-MM-DD] [--ledger "<장부>"] [--on/--off] --why "<까닭>"` | 이 PC 외부 도구 변경 승인 청 |
 | `gaf show <파일> [--caption "<글>"]` | 그림 · 영상(mp4 · webm) · 소리 · 글(md · csv) 파일을 화면의 대화에 올려 사람에게 보인다(50MB까지 · 올린 그때의 사본이 보인다) |
 | `gaf job run "<명령>" [--name "<이름>"] [--cwd <폴더>] [--shell bash\\|powershell] [--timeout-min <분>]` | 긴 명령을 배경 일로 띄운다. 번호가 바로 나오고, 끝나면 「배경 일 끝」 글(종료 코드 · 출력의 끝)이 따로 온다 |
 | `gaf job list` · `gaf job out <번호> [--lines N]` · `gaf job stop <번호>` | 배경 일 목록 · 출력의 끝 · 멈추기 |
 | `gaf research run --file <계획 JSON 파일>` | 레퍼런스 조사 — 프로그램이 Reddit · YouTube 에서 모아 증거 파일로 둔다(계획: topic · purpose · queries · window_days · depth). 끝나면 증거의 경로가 글로 온다 |
-| `gaf role new <이름> [--duty "<하는 일>"] [--from <서랍 id>] [--write "docs/기획/**,assets/**"] [--engine …] [--model …] [--effort …]` | 역할을 새로 만든다(맞는 역할이 없을 때만) |
+| `gaf role new <이름> [--duty "<하는 일>"] [--from <서랍 id>] [--write "docs/기획/**,assets/**"] [--engine …] [--model …] [--effort …] [--under "<팀장>"]` | 역할을 새로 만든다(맞는 역할이 없을 때만) |
 | `gaf library list [--kind <칸>] [--engine unity\\|unreal\\|godot\\|web] [--find "<낱말 …>"]` | 서랍 목록을 찾는다(칸: roles · procedures · templates · rules · genres · engines / 낱말이 여럿이면 모두 든 글만) |
 | `gaf library show <칸>/<id>` | 서랍 글을 읽는다 |
 | `gaf library take <칸>/<id>… [--to <폴더>]` | 필요한 글만 프로젝트 문서에 꺼낸다 |
 | `gaf role off <이름>` · `gaf role on <이름>` | 역할을 끄거나 켠다 |
 | `gaf role reset <이름>` | 역할을 새로 시작하게 한다(인계를 지난-인계로 옮기고 세션을 비운다) |
-| `gaf role set <이름> [--engine …] [--model …] [--effort …]` | 역할의 엔진 · 모델 · 세기를 바꾼다(주지 않은 것은 그대로 · 다음 일부터 · 지금 값과 고를 수 있는 모델은 `gaf team` 에 나온다 · 총괄 자신은 못 바꾼다) |
+| `gaf role set <이름> [--engine …] [--model …] [--effort …] [--under "<팀장>"]` | 역할의 엔진 · 모델 · 세기 · 팀장을 바꾼다(under 빈 글이면 뗀다 · 주지 않은 것은 그대로 · 다음 일부터 · 지금 값과 고를 수 있는 모델은 `gaf team` 에 나온다 · 총괄 자신은 못 바꾼다) |
 
 {long_text}
+- 지휘자 알림 「…의 압축이 잦다」를 받으면 서랍의 절차 `procedures/role-split` 을 읽고 나눌지 판단한다 — 일하는 역할을 멈추거나 꺼서 나누지 않는다.
+- 팀장이 있는 업무의 일은 팀장에게 맡긴다(팀원의 결과는 팀장이 받고, 팀장이 묶음 끝에 보고한다).
+- 팀원은 `new_role` 의 `under`(쉬는 역할은 `set_role` 의 `under`)로 팀장 밑에 둔다 — 팀장은 서랍의 역할 틀 `team-lead` 로 만든다.
 - 같은 실수가 되풀이되면 역할 글 · 공통 글에 줄을 더하기 전에 그 실수를 잡는 시험 · lint · 검증 스크립트를 만들게 하고 `gaf check add` 로 기본 검사에 올린다(사람이 승인해야 들어간다). 그 뒤 모든 일에서 바뀐 파일에 맞춰 스스로 돈다.
 - 약속한 파일은 `--expect` 로 적는다. 지휘자는 파일의 존재 · 비어 있지 않음 · 이번 일의 수정을 확인한다(내용은 보지 않는다).
 - 결과의 `[지휘자 확인]` 줄을 본다. 「못 봄」은 통과가 아니다. 확인이 필요하면 검사 명령이나 결과물 경로를 붙여 다시 맡기고, 사람에게도 「확인 못 함」이라고 보고한다.
@@ -317,17 +321,22 @@ _TOOLS_USAGE = """[도구 쓰는 법 — 지휘자가 붙인 글]
 | `mcp__gaf__commit`(message · paths) | 그 경로들만 커밋해 달라고 사람에게 청한다(화면의 「내가 정할 것」). 승인되면 지휘자가 커밋하고 결과가 글로 온다 |
 | `mcp__gaf__push`() | 지금 가지를 올릴 곳(upstream)에 푸시해 달라고 청한다 |
 | `mcp__gaf__custom`(scope · role · text · why) | Custom 변경 승인 청. text 는 20,000자까지, 빈 글이면 지움이다 |
+| `mcp__gaf__tool_request`(action · name · makes · how · guide · cost · terms_checked · ledger · on · why) | 이 PC 외부 도구 변경 승인 청. action 은 add · edit · remove · on · off, 모든 프로젝트에 적용된다 |
 | `mcp__gaf__show`(path · caption) | 그림 · 영상(mp4 · webm) · 소리 · 글(md · csv) 파일을 화면의 대화에 올려 사람에게 보인다(50MB까지 · 올린 그때의 사본이 보인다) |
 | `mcp__gaf__job_run`(command · name · cwd · shell · timeout_min) | 긴 명령을 배경 일로 띄운다. 번호가 바로 나오고, 끝나면 「배경 일 끝」 글(종료 코드 · 출력의 끝)이 따로 온다 |
 | `mcp__gaf__jobs`() · `mcp__gaf__job_out`(job · lines) · `mcp__gaf__job_stop`(job) | 배경 일 목록 · 출력의 끝 · 멈추기 |
 | `mcp__gaf__research`(topic · purpose · queries · window_days · depth) | 레퍼런스 조사 — 프로그램이 Reddit · YouTube 에서 모아 증거 파일로 둔다. 끝나면 증거의 경로가 글로 온다 |
-| `mcp__gaf__new_role`(name · duty · template · write · engine · model · effort) | 역할을 새로 만든다(맞는 역할이 없을 때만 · template 으로 서랍에서 고른다) |
+| `mcp__gaf__new_role`(name · duty · template · write · engine · model · effort · under) | 역할을 새로 만든다(맞는 역할이 없을 때만 · template 으로 서랍에서 고른다) |
 | `mcp__gaf__library_list`(kind · engine · find) | 서랍 목록을 찾는다(engine: unity · unreal · godot · web / 칸: roles · procedures · templates · rules · genres · engines / 낱말이 여럿이면 모두 든 글만) |
 | `mcp__gaf__library_show`(item) | 서랍 글을 읽는다 |
 | `mcp__gaf__library_take`(items · to) | 필요한 글만 프로젝트 문서에 꺼낸다 |
 | `mcp__gaf__role_off`(name · off) | 역할을 끄거나 켠다 |
 | `mcp__gaf__reset_role`(name) | 역할을 새로 시작하게 한다(인계를 지난-인계로 옮기고 세션을 비운다) |
-| `mcp__gaf__set_role`(name · engine · model · effort) | 역할의 엔진 · 모델 · 세기를 바꾼다(주지 않은 것은 그대로 · 다음 일부터 · 지금 값과 고를 수 있는 모델은 `mcp__gaf__team` 에 나온다 · 총괄 자신은 못 바꾼다) |
+| `mcp__gaf__set_role`(name · engine · model · effort · under) | 역할의 엔진 · 모델 · 세기 · 팀장을 바꾼다(under 빈 글이면 뗀다 · 주지 않은 것은 그대로 · 다음 일부터 · 지금 값과 고를 수 있는 모델은 `mcp__gaf__team` 에 나온다 · 총괄 자신은 못 바꾼다) |
+
+- 지휘자 알림 「…의 압축이 잦다」를 받으면 서랍의 절차 `procedures/role-split` 을 읽고 나눌지 판단한다 — 일하는 역할을 멈추거나 꺼서 나누지 않는다.
+- 팀장이 있는 업무의 일은 팀장에게 맡긴다(팀원의 결과는 팀장이 받고, 팀장이 묶음 끝에 보고한다).
+- 팀원은 `new_role` 의 `under`(쉬는 역할은 `set_role` 의 `under`)로 팀장 밑에 둔다 — 팀장은 서랍의 역할 틀 `team-lead` 로 만든다.
 
 - 같은 실수가 되풀이되면 역할 글 · 공통 글에 줄을 더하기 전에 시험 · lint · 검증 스크립트를 만들게 하고 `mcp__gaf__check_add`로 기본 검사에 올린다(사람이 승인해야 들어간다). 그 뒤 모든 일에서 바뀐 파일에 맞춰 스스로 돈다.
 - 약속한 파일은 expect 로 적는다. 지휘자는 파일의 존재 · 비어 있지 않음 · 이번 일의 수정을 확인한다(내용은 보지 않는다).
@@ -394,10 +403,25 @@ def usage(shell: str = "bash", prefix: str = TOOL_PREFIX) -> str:
     custom = (f"\n- 사람이 역할 · 규칙을 바꾸라고 하면 기본 글을 고치지 말고 `{command}` 청을 쓴다.\n"
               "- 범위 all 은 이 PC 의 모든 프로젝트 · 모든 역할, project 는 이 프로젝트의 모든 역할, role 은 이 프로젝트의 특정 역할이다.\n"
               "- 도구 이름 대신 할 일만 적는다 — 예: 배경음악은 Suno 로 · Claude · GPT 둘 다 알아듣게.")
+    custom += ("\n그림 · 소리 · 3D 같은 자산을 만드는 일은 맡기기 전에 `team` 끝의 외부 도구를 본다. 맞는 도구가 있으면 코드로만 만드는 것을 기본으로 삼지 않는다 — 쓰지 않으면 그 까닭을 사람에게 밝힌다."
+               "\n고른 도구의 한 줄 쓰는 법과 쓰는 법 글의 경로를 그 일을 맡는 역할에게 일 글로 알려 준다(역할은 목록을 보지 못한다). 팀장에게 맡길 때는 팀장이 담당 팀원에게 다시 적게 한다."
+               "\n돈이 드는 도구(크레딧 · 사용료 · 모름)는 쓰기 전에 사람에게 묻는다 — 도구 · 할 일 · 횟수나 상한을 적어서. 승인받으면 일 글에 「사람이 승인했다: <도구> · <상한>」을 적는다. 그 안에서는 되묻지 않고, 범위가 바뀌면 다시 묻는다.")
     if shell == "tools":
         return _tools_text(_TOOLS_USAGE, prefix) + custom
     return _USAGE.replace("{long_text}", _long_text(shell, example='gaf assign 기획 "상점 기획 초안"', file="team/총괄/맡길-글.md",
                                                     pipe="gaf assign", also="`SendMessage` · `gaf ask` 도 같다.")) + custom
+
+
+def team_usage(shell: str = "bash", prefix: str = TOOL_PREFIX) -> str:
+    commands = (f"`{prefix}assign`(role · title · brief · done_when · expect · check_rounds) · `{prefix}result`(task) · `{prefix}team`"
+                if shell == "tools" else ' `gaf assign <팀원> "<제목>" "<내용>" [--done-when "<끝 기준>"] [--expect "<경로,…>"] [--check-rounds N]` · `gaf result <일 번호>` · `gaf team`')
+    return ("[팀장의 일 — 지휘자가 붙인 글]\n쓰는 명령: " + commands + "\n"
+            "- 제 팀원에게만 맡긴다. result 는 자기가 맡긴 일만 본다. 검사 명령 · 검토 역할은 붙이지 못한다.\n"
+            "- 맡긴 뒤에는 답을 마치고 기다린다 — 팀원의 결과는 지휘자가 가져다준다(잠자기 · 되풀이해 보기를 하지 않는다).\n"
+            "- 코드 · 에셋을 직접 고치지 않는다.\n"
+            "- 한 번에 하나만 돌 수 있는 것(빌드 · 전체 시험)은 차례를 준다 · 같이 쓰는 파일은 한 팀원씩.\n"
+            "- 중간 결정은 네가 끝낸다 — 돈 · 게임 규칙이나 내용의 변경 · 보안 · 되돌리기 어려운 것만 총괄에게 올린다.\n"
+            "- 보고는 묶음이 끝날 때 한 줄 + 결과물의 경로 · 못 본 것.")
 
 
 def peer_usage(shell: str = "bash", prefix: str = TOOL_PREFIX) -> str:
@@ -473,6 +497,9 @@ def peer_team_text(conductor, sender: str) -> str:
     for view in conductor.team():
         if view["name"] == sender:
             continue
+        if view.get("under") == sender:
+            lines.append(_team_line(conductor, view))
+            continue
         parts = [f"- {view['name']}{'(총괄)' if view.get('lead') else ''}: {PEER_WORDS.get(view['status'], view['status'])}"]
         task = view.get("task")
         if task:
@@ -503,6 +530,45 @@ def models_text(conductor) -> list[str]:
     return ["고를 수 있는 엔진 · 모델(바꾸기: set_role — 괄호 안은 그 모델이 받는 세기):", *rows] if rows else []
 
 
+def _team_line(conductor, view) -> str:
+    relation = (f"(팀장 · 팀원: {', '.join(view['members'])})" if view.get("members") else
+                f"(팀장: {view['under']})" if view.get("under") else "")
+    parts = [f"- {view['name']}{relation}: {STATUS_WORDS.get(view['status'], view['status'])}"]
+    if view.get("reason"):
+        parts.append(f"({view['reason']})")
+    task = view.get("task")
+    if task:
+        parts.append(f"· 일 {task['id']} 「{task.get('title') or ''}」")
+    if view.get("queue"):
+        parts.append(f"· 줄 {view['queue']}")
+    if view.get("context_pct") is not None:
+        parts.append(f"· 문맥 {view['context_pct']:g}%")
+    compactions = view.get("compactions") or {}
+    if compactions.get("recent", 0) > 0:
+        parts.append(f"· 압축 4시간 {compactions['recent']}번" + ("(잦음)" if compactions.get("crowded") else ""))
+    last = view.get("last")
+    if last:
+        parts.append(f"· 마지막 {last.get('task')} {TASK_WORDS.get(last.get('status'), last.get('status'))}: "
+                     f"{str(last.get('summary') or '')[:80]}")
+        parts.append("· 확인 " + verify_word(last.get("verify"), last.get("reviewed", False)))
+    # 엔진 · 모델 · 세기(1.18.0) — 총괄이 set_role 로 바꾸기 전에 지금 값을 본다(빈 것은 엔진이 제 기본을 쓴다)
+    parts.append(f"· 엔진 {view.get('engine')} · 모델 {view.get('model') or '엔진 기본'} · 세기 {view.get('effort') or '엔진 기본'}"
+                 f" · 쓰기 {', '.join(view.get('write') or []) or '없음'}")
+    sandbox = conductor._sandbox_dirs(conductor.roles[view["name"]])
+    if sandbox:
+        parts.append(f"· 샌드박스 {', '.join(sandbox)}")
+    shut = conductor._outside_closed(view["name"])
+    if shut:                                   # 역할 글에는 있으나 이 PC 에서 승인 전이라 닫힌 곳(1.13.0) — 총괄이 「막힘」의 까닭을 안다
+        parts.append(f"· 닫힌 프로젝트 밖 폴더 {len(shut)}곳(사람이 PC 화면의 설정에서 승인해야 열린다): {', '.join(shut)}")
+    waiting = conductor._names_blocked(view["name"])
+    if waiting:                                # 쓰기 범위의 이름을 이 PC 에서 아직 못 쓴다(1.14.0) — 일을 맡겨도 시작하지 않는 까닭을 총괄이 안다
+        parts.append(f"· 일을 시작하지 않는다: {waiting}")
+    barred = conductor._outside_refused(view["name"])
+    if barred:                                 # 승인으로는 안 열린다 — 역할 글을 고쳐야 한다
+        parts.append(f"· 열 수 없는 프로젝트 밖 폴더 {len(barred)}곳(이 틀이 열지 않는 곳 — 사람이 역할 글의 쓰기 범위를 고쳐야 한다): {', '.join(barred)}")
+    return " ".join(parts)
+
+
 def team_text(conductor, sender: str | None) -> str:
     """역할마다 한 줄 + 켜 둔 외부 도구. 총괄 자신은 빼고 보여 준다(맡길 수 있는 곳만). 총괄이 아닌 역할이 치면 peer_team_text."""
     asker = conductor.roles.get(sender) if sender else None
@@ -512,45 +578,15 @@ def team_text(conductor, sender: str | None) -> str:
     for view in conductor.team():
         if view["name"] == sender or view.get("lead"):
             continue
-        parts = [f"- {view['name']}: {STATUS_WORDS.get(view['status'], view['status'])}"]
-        if view.get("reason"):
-            parts.append(f"({view['reason']})")
-        task = view.get("task")
-        if task:
-            parts.append(f"· 일 {task['id']} 「{task.get('title') or ''}」")
-        if view.get("queue"):
-            parts.append(f"· 줄 {view['queue']}")
-        last = view.get("last")
-        if last:
-            parts.append(f"· 마지막 {last.get('task')} {TASK_WORDS.get(last.get('status'), last.get('status'))}: "
-                         f"{str(last.get('summary') or '')[:80]}")
-            parts.append("· 확인 " + verify_word(last.get("verify"), last.get("reviewed", False)))
-        # 엔진 · 모델 · 세기(1.18.0) — 총괄이 set_role 로 바꾸기 전에 지금 값을 본다(빈 것은 엔진이 제 기본을 쓴다)
-        parts.append(f"· 엔진 {view.get('engine')} · 모델 {view.get('model') or '엔진 기본'} · 세기 {view.get('effort') or '엔진 기본'}"
-                     f" · 쓰기 {', '.join(view.get('write') or []) or '없음'}")
-        sandbox = conductor._sandbox_dirs(conductor.roles[view["name"]])
-        if sandbox:
-            parts.append(f"· 샌드박스 {', '.join(sandbox)}")
-        shut = conductor._outside_closed(view["name"])
-        if shut:                                   # 역할 글에는 있으나 이 PC 에서 승인 전이라 닫힌 곳(1.13.0) — 총괄이 「막힘」의 까닭을 안다
-            parts.append(f"· 닫힌 프로젝트 밖 폴더 {len(shut)}곳(사람이 PC 화면의 설정에서 승인해야 열린다): {', '.join(shut)}")
-        waiting = conductor._names_blocked(view["name"])
-        if waiting:                                # 쓰기 범위의 이름을 이 PC 에서 아직 못 쓴다(1.14.0) — 일을 맡겨도 시작하지 않는 까닭을 총괄이 안다
-            parts.append(f"· 일을 시작하지 않는다: {waiting}")
-        barred = conductor._outside_refused(view["name"])
-        if barred:                                 # 승인으로는 안 열린다 — 역할 글을 고쳐야 한다
-            parts.append(f"· 열 수 없는 프로젝트 밖 폴더 {len(barred)}곳(이 틀이 열지 않는 곳 — 사람이 역할 글의 쓰기 범위를 고쳐야 한다): {', '.join(barred)}")
-        lines.append(" ".join(parts))
+        lines.append(_team_line(conductor, view))
     if not lines:
         lines.append("(역할이 없다 — `new_role` 도구로 만든다)")
     else:
         lines.append("(맡긴 일은 줄에 서고 차례가 되면 스스로 시작한다 — 깨우거나 확인할 필요가 없다. 끝나면 「일 끝」 글이 온다.)")
+    if any(view.get("members") for view in conductor.team()):
+        lines.append("팀장이 있는 업무의 일은 팀장에게 맡긴다 — 팀원의 결과는 팀장이 받는다.")
     lines += models_text(conductor)
-    tools = [tool for tool in conductor.config.tools if isinstance(tool, dict) and tool.get("on")]
-    if tools:
-        lines.append("")
-        lines.append("켜 둔 외부 도구:")
-        lines += [f"- {tool.get('name')}: {tool.get('makes') or ''} · {tool.get('how') or ''}".rstrip(" ·") for tool in tools]
+    lines += ["", external_tools.tools_text(*conductor.tools_view())]
     return "\n".join(lines)
 
 
@@ -590,6 +626,8 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
         record = conductor.task(str(args.get("task") or "").strip())
         if record is None:
             return f"오류: 없는 일이다: {args.get('task')}"
+        if sender is not None and sender != conductor.config.lead_role and record.get("from") != sender:
+            return "오류: 자기가 맡긴 일만 볼 수 있다"
         text = str(record.get("result") or "")
         head = (f"{record.get('id')} · {record.get('role')} · 「{record.get('title')}」 · "
                 f"{TASK_WORDS.get(record.get('status'), record.get('status'))}")
@@ -641,6 +679,11 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
             return _fail(outcome)
         return f"{outcome['id']} Custom 청을 「내가 정할 것」에 올렸다. 승인 뒤 결과가 글로 온다 — 지금은 답을 마친다."
 
+    async def tool_request(args):
+        outcome = await conductor.request_tool(args, sender=sender)
+        return (f"{outcome['id']} 외부 도구 변경 승인 청 — 지금은 답을 마친다. 승인 뒤 결과가 글로 온다."
+                if outcome.get("ok") else _fail(outcome))
+
     async def commit(args: dict[str, Any]) -> str:
         outcome = await conductor.request_commit(args.get("paths"), args.get("message"), sender=sender)
         if not outcome.get("ok"):
@@ -681,8 +724,9 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
     async def new_role(args: dict[str, Any]) -> str:
         outcome = conductor.new_role(args.get("name"), duty=args.get("duty"), engine=args.get("engine"),
                                      model=args.get("model"), effort=args.get("effort"), write=args.get("write"),
-                                     template=args.get("template"))
-        return f"역할 「{outcome['role']}」을 만들었다 — 이제 `assign` 도구로 맡길 수 있다" if outcome.get("ok") else _fail(outcome)
+                                     template=args.get("template"), **({"under": args["under"]} if "under" in args else {}))
+        return ((f"역할 「{outcome['role']}」을 만들었다 — 이제 `assign` 도구로 맡길 수 있다"
+                 + ("\n" + outcome["warning"] if outcome.get("warning") else "")) if outcome.get("ok") else _fail(outcome))
 
     async def library_list(args: dict[str, Any]) -> str:
         return library.list_text(args.get("kind"), engine=args.get("engine", ""), find=args.get("find", ""), tools=sender is not None)
@@ -702,7 +746,7 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
 
     async def set_role(args: dict[str, Any]) -> str:
         outcome = conductor.set_role(args.get("name"), engine=args.get("engine"), model=args.get("model"),
-                                     effort=args.get("effort"), by=sender)
+                                     effort=args.get("effort"), by=sender, **({"under": args["under"]} if "under" in args else {}))
         if not outcome.get("ok"):                 # 값이 틀렸으면 고를 수 있는 것을 같이 보인다(엔진마다 모델 · 세기)
             choices = models_text(conductor)[1:] if outcome.get("choices") else []
             return _fail(outcome) + ("\n고를 수 있는 것:\n" + "\n".join(choices) if choices else "")
@@ -710,7 +754,8 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
                 f"세기 {outcome['effort'] or '엔진 기본'} — 다음 일부터 쓴다")
         if outcome.get("note"):
             text += f"({outcome['note']})"
-        return text + (" · 지금 도는 턴은 앞 설정 그대로 끝난다" if outcome.get("busy") else "")
+        return (text + (" · 지금 도는 턴은 앞 설정 그대로 끝난다" if outcome.get("busy") else "")
+                + ("\n" + outcome["warning"] if outcome.get("warning") else ""))
 
     async def reset_role(args: dict[str, Any]) -> str:
         outcome = await conductor.reset_role(args.get("name"))
@@ -814,6 +859,13 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
 
     role_name = _text("역할 이름(team 도구에 나온 그대로)")
     made = [
+        ToolDef("tool_request", "이 PC 의 모든 프로젝트에 적용할 외부 도구 목록 변경을 사람에게 청한다. 실행하지 않는다.",
+                _schema({"action": {"type": "string", "enum": list(external_tools.ACTIONS)},
+                         **{key: _text(label) for key, label in (("name", "도구 이름(1~40자)"), ("makes", "만드는 것(1~100자)"),
+                             ("how", "한 줄 쓰는 법(1~500자)"), ("guide", "쓰는 법 글의 절대 .md 경로(선택)"),
+                             ("terms_checked", "약관을 확인한 날짜 YYYY-MM-DD(선택)"), ("ledger", "장부(선택)"), ("why", "바꾸는 까닭"))},
+                         "cost": {"type": "string", "enum": list(external_tools.COSTS)}, "on": {"type": "boolean"}},
+                        ["action", "name", "why"]), _safe(tool_request)),
         ToolDef("custom", "기본 글에 더할 Custom 변경을 사람에게 청한다. 승인 뒤 지휘자가 쓴다.",
                 _schema({"scope": {"type": "string", "enum": ["all", "project", "role"]}, "role": role_name,
                          "text": {"type": "string", "maxLength": 20000, "description": "새 글 전문. 빈 글이면 지움"},
@@ -892,6 +944,7 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
                 _schema({"role": role_name}, ["role"]), _safe(stop)),
         ToolDef("new_role", "역할을 새로 만든다(team/<이름>/ 폴더). 맞는 역할이 없을 때만 쓴다.",
                 _schema({"name": _text("역할 이름(1~30자)"), "duty": _text("하는 일(한두 문단)"),
+                         "under": _text("팀장 이름(선택 · 켜진 역할 · 한 층만)"),
                          "template": _text("역할 서랍 id(선택 · duty 와 template 가운데 하나는 필수)"),
                          "engine": _text("엔진(선택 · 기본값은 설정)"), "model": _text("모델(선택)"),
                          "effort": {"type": "string", "enum": list(dict.fromkeys((*EFFORTS, *CodexEngine.efforts))),
@@ -918,6 +971,7 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
         ToolDef("set_role", "역할의 엔진 · 모델 · 세기를 바꾼다(지휘자가 역할 글 머리말을 고친다 · 주지 않은 것은 그대로). 도는 턴은 그대로 두고 "
                 "다음 일부터 쓴다. 지금 값과 고를 수 있는 모델은 team 에 나온다. 총괄 자신 · 쓰기 범위는 바꾸지 못한다(사람이 화면에서).",
                 _schema({"name": role_name,
+                         "under": _text("팀장 이름(선택 · 빈 글이면 뗀다 · 주지 않으면 그대로)"),
                          "engine": _text("엔진(선택 · team 의 「고를 수 있는 엔진」 · 바꾸고 model 을 비워 두면 그 엔진의 기본 모델)"),
                          "model": _text("모델 이름(선택 · 빈 글이면 엔진 기본)"),
                          "effort": {"type": "string", "enum": ["", *dict.fromkeys((*EFFORTS, *CodexEngine.efforts))],
@@ -957,6 +1011,19 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
                                    "description": "얼마나 많이 받나(기본 default — 1~3분 · deep 은 5분까지)"}},
                         ["topic", "purpose", "queries"]), _safe(research)),
     ]
+    guard = getattr(conductor, "command_error", None)
+    if guard is not None:
+        def guarded(tool):
+            async def invoke(args):
+                return guard(tool.name, sender) or await tool.handler(args)
+            return ToolDef(tool.name, tool.description, tool.schema, invoke)
+        made = [guarded(tool) for tool in made]
+        if sender is not None and sender != conductor.config.lead_role:
+            from .conductor import TEAM_CHECK_KEYS
+            for tool in made:
+                if tool.name == "assign":
+                    for key in TEAM_CHECK_KEYS:
+                        tool.schema["properties"].pop(key, None)
     rea_role = getattr(conductor, "rea_role", None)      # 시험의 가짜 지휘자에는 없다
     if rea_role is None or not rea_role(sender):
         return made

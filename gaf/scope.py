@@ -306,6 +306,8 @@ def can_write(path, globs, root, *, library_raw=False) -> tuple[bool, str]:
 
 
 def _can_write_place(full: str, globs, base: Path, *, library_raw=False) -> tuple[bool, str]:
+    if _external_place(full, base):
+        return False, EXTERNAL_REASON
     if _same_place(full, _canon(user_dir() / "CUSTOM.md", base)):
         return False, "늘 막는 곳이다: Custom · 전체 프로젝트"
     # 접근 값 폴더는 쓰기 범위가 아무리 넓어도 쓰지 않는다(1.13.0 · 11-25 GPT 검토) — 읽기만 막고 쓰기는 열려 있어, 넓은 절대 글롭
@@ -822,6 +824,64 @@ def _names_run_folder(text: str, root) -> bool:
 
 
 _CUSTOM_NAME = re.compile(r"custom\.md", re.IGNORECASE)
+EXTERNAL_REASON = "늘 막는 곳이다: 이 PC 의 외부 도구 목록(사람만 고친다)"
+
+
+def _external_place(full, base):
+    target = _canon(user_dir() / "external-tools.json", base)
+    if _same_place(full, target) or _same_place(full, target + ".lock"):
+        return True
+    folder, _, name = _case(full).rpartition("/")
+    return folder == _case(target).rpartition("/")[0] and name.startswith(".external-tools.json.") and name.endswith(".tmp")
+
+
+def _external_write(command, root):
+    """알아볼 수 있는 셸 쓰기만 막는다. 읽기와 셸 글 속의 모든 쓰기를 가리는 장치는 아니다."""
+    base, seen = _root(root), set()
+    variants = [command, _BASH_ESCAPE.sub(lambda m: m.group(1) or "", command),
+                _PS_ESCAPE.sub(lambda m: m.group(1) or "", command)]
+    for text in dict.fromkeys(variants):
+        for part in re.split(r"[;|&\r\n]", text):
+            words = [_TEXT_QUOTES.sub("", m.group()) for m in _PATH_WORD.finditer(part)]
+            if not words:
+                continue
+            cmd = words[0].replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
+            targets = [m.group(1).strip() for m in re.finditer(r'''>>?\s*("[^"]*"|'[^']*'|[^\s;|&]+)''', part)]
+            if cmd in ("cp", "copy", "copy-item", "mv", "move", "move-item"):
+                dest = next((i for i, w in enumerate(words) if w.lower() in ("-destination", "-t", "--target-directory")), None)
+                targets += words[dest + 1:dest + 2] if dest is not None else words[-1:]
+            elif cmd in ("set-content", "add-content", "out-file", "tee-object", "tee", "rm", "del", "erase", "remove-item", "ni", "new-item"):
+                targets += words[1:]
+            for word in targets:
+                word = re.sub(r"(?i)^-(?:literalpath|filepath|path|destination)[:=]", "", word)
+                for candidate in _expanded(_TEXT_QUOTES.sub("", word)):
+                    if candidate in seen:
+                        continue
+                    seen.add(candidate)
+                    if len(seen) > _PATH_COUNT:
+                        if "external-tools.json" in candidate.casefold():
+                            return True
+                        continue
+                    if any(_external_place(full, base) for full in _readings(candidate, base)):
+                        return True
+    return False
+
+
+def _without_external_paths(command, root):
+    """공용 목록의 정확한 경로만 .gaf 이름 검사에서 뺀다. 접근 값 검사는 원문으로 그대로 한다."""
+    if "external-tools.json" not in command.casefold():
+        return command
+    base, checked = _root(root), {}
+
+    def replace(found):
+        word = found.group()
+        if word not in checked:
+            if len(checked) >= _PATH_COUNT:
+                return word
+            checked[word] = all(_external_place(full, base) for full in _readings(_TEXT_QUOTES.sub("", word), base))
+        return "external-tools" if checked[word] else word
+
+    return _PATH_WORD.sub(replace, command)
 
 
 def _names_custom(text: str, root) -> bool:
@@ -915,7 +975,7 @@ def reads_secret(tool_name, tool_input, root, rea: str | None = None) -> bool:
         # REA 의 임시 자리를 이름으로 가리킨 명령(1.17.1 — 이름만 본다): REA 를 쥔 역할이 `gaf-rea/<제 지문>` 으로 적은 것만 지난다 — 윗자리 ·
         # 남의 지문 · 지문 없이 가리킨 것은 닫힌다(읽기 도구 · 글롭과 같은 선).
         mine = _rea_own_place(_root(root), rea) if rea and _rea_temp_place() is not None else None
-        return bool(_gaf_in_command(rea or None).search(command) or _names_run_folder(command, root)
+        return bool(_gaf_in_command(rea or None).search(_without_external_paths(command, root)) or _names_run_folder(command, root)
                     or (_SECRET_IN_COMMAND.search(command) and ".gaf" in command.casefold())
                     or (_rea_temp_place() is not None
                         and _names_rea_temp(command, mine.rpartition("/")[2] if mine else None)))
@@ -1002,6 +1062,8 @@ def check_tool(tool_name, tool_input, *, write, root, bash_deny, rea: str | None
         if not texts:
             return True, ""
         tool_name, tool_input = "Bash", {"command": "\n".join(texts)}
+    if tool_name in ("Bash", "PowerShell") and _external_write(str(tool_input.get("command") or ""), root):
+        return False, EXTERNAL_REASON
     if reads_secret(tool_name, tool_input, root, rea):
         return False, SECRET_REASON
     if tool_name in ("Bash", "PowerShell"):

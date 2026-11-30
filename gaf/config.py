@@ -259,11 +259,17 @@ def _validate(value, sample, key: str) -> None:
             for index, tool in enumerate(value):
                 if not isinstance(tool, dict):
                     raise ConfigError(f"tools[{index}]: 객체여야 한다")
-                for field in ("name", "makes", "how", "terms_checked", "ledger"):
+                for field in ("name", "makes", "how", "terms_checked", "ledger", "guide", "cost"):
                     if field in tool and not isinstance(tool[field], str):
                         raise ConfigError(f"tools[{index}].{field}: 글이어야 한다")
                 if "on" in tool and type(tool["on"]) is not bool:
                     raise ConfigError(f"tools[{index}].on: true 또는 false여야 한다")
+                if "guide" in tool:
+                    from .external_tools import validate_guide
+                    try:
+                        validate_guide(tool["guide"], project=True)
+                    except ValueError as exc:
+                        raise ConfigError(f"tools[{index}].{exc}") from exc
     elif isinstance(sample, str):
         if not isinstance(value, str):
             raise ConfigError(f"{key}: 글이어야 한다")
@@ -306,10 +312,39 @@ def load_config(paths: Paths) -> Config:
         except re.error as exc:
             raise ConfigError(f"bash_deny[{index}]: 정규식이 잘못됐다: {exc}") from exc
     check_min_version(raw["min_version"])
+    for tool in raw["tools"]:
+        if tool.get("guide"):
+            try:
+                (paths.root / tool["guide"]).resolve().relative_to(paths.root.resolve())
+            except (ValueError, OSError, RuntimeError) as exc:
+                raise ConfigError("tools.guide: 프로젝트 뿌리 안의 상대 경로여야 한다") from exc
     return Config(raw["project"], raw["lead"]["role"], raw["defaults"], raw["limits"],
                   raw["session"], raw["bash_deny"], raw["claude"], raw["server"], raw["tools"], raw,
                   codex=raw["codex"], hooks=raw["hooks"], checks=validate_checks(raw["checks"]),
                   reviews=validate_reviews(raw["reviews"]), folders=validate_folders(raw["folders"]))
+
+
+def change_tool_override(paths: Paths, name: str, off: bool) -> Config:
+    """이 프로젝트에서만 PC 도구를 끄거나 다시 쓴다. tools 밖의 설정은 그대로 둔다."""
+    from . import external_tools as ext
+    from .paths import file_lock, _atomic_json
+
+    ext.human_only()
+    ext._line(name, "name", 1, 40)
+    if type(off) is not bool:
+        raise ConfigError("off: true 또는 false여야 한다")
+    with file_lock(paths.state_dir / "gaf.json"):
+        supplied = _read(paths) if paths.config.exists() else {}
+        _validate(supplied, DEFAULTS, "")
+        load_config(paths)                         # 적기 전에 현재 설정을 끝까지 검사한다.
+        rows = supplied.get("tools", [])
+        # 켜진 프로젝트 행은 두고, 끔 고름만 넣고 뺀다.
+        rows = [r for r in rows if not (ext.name_key(r.get("name", "")) == ext.name_key(name) and r.get("on") is False)]
+        if off:
+            rows.append({"name": name, "on": False})
+        supplied["tools"] = rows
+        _atomic_json(paths.config, supplied)
+        return load_config(paths)
 
 
 def change_folders(paths: Paths, *, declare=None, undeclare=()) -> Config:

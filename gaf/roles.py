@@ -89,6 +89,7 @@ class Role:
     # REA(게임 빌드를 뜯어보는 분석 도구 — 1.17.0)를 이 역할의 세션에만 내어 준다: 머리말의 `rea: true`. 지휘자가 REA 를 쥐고
     # 이 역할에게 도구 둘(rea_tools · rea_call)을 붙인다(gaf/rea/host.py). 총괄에게는 붙지 않는다.
     rea: bool = False
+    under: str | None = None                  # 팀원의 팀장 이름 — 관계의 유효성은 지휘자가 함께 읽고 본다.
 
     @property
     def handoff_path(self) -> Path:
@@ -132,7 +133,12 @@ def parse_role_text(text: str) -> tuple[dict, str]:
         key, value = (part.strip() for part in line.split(":", 1))
         if not key:
             raise RoleError("역할.md: 머리말 키가 비어 있다")
-        if key == "fallback":
+        if key == "under":
+            try:
+                value = json.loads(value)
+            except ValueError:
+                value = None                    # 관계만 버린다. 지휘자가 알리고 이 역할은 계속 쓴다.
+        elif key == "fallback":
             try:
                 value = json.loads(value)
             except ValueError as exc:
@@ -210,7 +216,8 @@ def load_role(paths: Paths, config: Config, name: str) -> Role:
                 plugins=list(meta.get("plugins", [])), mcp=meta.get("mcp"), session=session,
                 peers=meta.get("peers", False), off=meta.get("off", False),
                 lead=name == config.lead_role, body=body, meta=meta, fallback=meta.get("fallback"), refs=refs,
-                rea=meta.get("rea", False))
+                rea=meta.get("rea", False),
+                under=meta.get("under") if name != config.lead_role and isinstance(meta.get("under"), str) else None)
 
 
 def _role_folders(paths: Paths) -> list[Path]:
@@ -237,7 +244,7 @@ REA_TEMPLATE = "reverse-engineer"      # 서랍의 역할 글 「역분석가」
 
 
 def create_role(paths: Paths, config: Config, name: str, *, duty="", engine=None, model=None,
-                effort=None, write=None, lead=False, template=None, fallback=None) -> Role:
+                effort=None, write=None, lead=False, template=None, fallback=None, under=None) -> Role:
     _check_name(name)
     directory = paths.role_dir(name)
     if directory.exists():
@@ -280,6 +287,13 @@ def create_role(paths: Paths, config: Config, name: str, *, duty="", engine=None
         text = (header + f"# {name}\n\n" + (f"{duty}\n\n" if duty else "") + body.strip("\n") + "\n\n"
                 + render_template(base[base.index("## 일하는 법"):], **values).rstrip() + "\n\n"
                 + f"<!-- 역할 서랍 roles/{template} 에서 꺼냄 · 출처와 라이선스: 프레임워크의 gaf/library/NOTICE.md -->\n")
+    if under is not None:
+        if not isinstance(under, str) or not under:
+            raise RoleError("under: 팀장 이름을 글로 적는다")
+        end = _header_end(text.splitlines(keepends=True))
+        lines = text.splitlines(keepends=True)
+        lines.insert(end, "under: " + json.dumps(under, ensure_ascii=False) + "\n")
+        text = "".join(lines)
     # 잘못된 목록 등은 폴더를 만들기 전에 확인한다.
     meta, _ = parse_role_text(text)
     if not isinstance(meta.get("write"), list) or not all(isinstance(p, (str, dict)) for p in meta["write"]):
@@ -388,6 +402,36 @@ def write_header(role: Role, values: dict[str, str]) -> None:
     if wrong or rest != body:
         raise RoleError(f"고친 역할 글에서 {' · '.join(wrong) or '본문'} 이(가) 청한 대로 다시 읽히지 않아 적지 않았다")
     _atomic_text(role.role_path, text)
+
+
+def set_role_under(role: Role, under: str) -> None:
+    """under 줄만 고친다. 빈 글은 줄을 지우며 다른 줄 · 줄 끝 · BOM 은 그대로 둔다."""
+    if not isinstance(under, str):
+        raise RoleError("under: 글이어야 한다")
+    text = role.role_path.read_bytes().decode("utf-8")
+    lines = text.splitlines(keepends=True)
+    end, newline = _header_end(lines), _newline(lines)
+    value = json.dumps(under, ensure_ascii=False)
+    if end is None:
+        if under:
+            bom = "\ufeff" if text.startswith("\ufeff") else ""
+            text = bom + f"---{newline}under: {value}{newline}---{newline}" + text[len(bom):]
+    else:
+        found = False
+        for index in range(1, end):
+            match = re.match(r"^([ \t]*under[ \t]*:[ \t]*)", lines[index])
+            if match:
+                lines[index] = match[1] + value + (_line_end(lines[index]) or newline) if under else ""
+                found = True
+        if under and not found:
+            lines.insert(end, f"under: {value}{newline}")
+        text = "".join(lines)
+    _atomic_text(role.role_path, text)
+    role.under = under or None
+    if under:
+        role.meta["under"] = under
+    else:
+        role.meta.pop("under", None)
 
 
 def set_role_off(role: Role, off: bool) -> None:
