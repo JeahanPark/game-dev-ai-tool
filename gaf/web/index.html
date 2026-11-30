@@ -856,7 +856,7 @@ function updateClock() {
   const role = current(), chat = !phone.matches || app.dataset.view === 'chat';
   const list = phone.matches ? app.dataset.view === 'list' : app.dataset.side !== 'off';
   const jobs = panelVisible() && !$('pane-tasks').hidden && (state.jobs || []).some(job => job.role === selected && job.status === 'running');
-  const ages = list && (state.decisions.length || state.roles.some(r => r.status === 'working' || r.status === 'waiting')) || chat && state.decisions.some(d => d.from === selected);
+  const ages = list && (state.decisions.length || state.roles.some(r => r.status === 'working' || r.status === 'waiting')) || chat && state.decisions.some(d => d.from === selected || role && role.lead);
   if (!(chat && role && role.turn_seconds != null) && !jobs && !ages && !mic) return;
   jobTimer = setTimeout(() => {
     jobTimer = null; updateLive(); updateAges(); micStatus();
@@ -893,7 +893,7 @@ function sendOrStop() {
   const stop = busy && !$('text').value.trim() && !attachments.length;
   $('stop').hidden = !stop; $('stop').disabled = sending; $('send').hidden = stop;
 }
-// ── 내가 정할 것(그 세션의 대화 아래 · 입력칸 위) ─────────────────────────────
+// ── 내가 정할 것(그 세션의 대화 아래 · 입력칸 위 — 총괄 화면에는 모든 세션의 것) ─────────────────────────────
 function decisionCard(decision) {
   if (decision.action) return actionCard(decision);
   const card = node('div', null, 'decision-card'), fields = [];
@@ -1016,6 +1016,9 @@ function actionCard(decision) {
 }
 function updateDecisions() {
   const ids = new Set(state.decisions.map(d => d.id)); let shown = 0;
+  // 총괄 화면에는 모든 세션의 것이 뜬다 — 사람은 총괄 화면에 머문다. 역할이 청한 승인 카드(레퍼런스 조사 · REA · 프로젝트 밖 폴더)가
+  // 그 역할을 골라야만 보이면 놓친다(1.21.1 — 한 프로젝트에서 역할의 조사 승인이 41분 기다렸다).
+  const here = current(), everything = !!(here && here.lead);
   for (const [id, view] of decisionNodes) if (!ids.has(id)) { view.card.remove(); decisionNodes.delete(id); }
   for (const decision of state.decisions) {
     const signature = JSON.stringify(decision.action ? [decision.questions, decision.action] : decision.questions); let view = decisionNodes.get(decision.id);
@@ -1025,7 +1028,7 @@ function updateDecisions() {
       const age = node('small', '', 'age'); card.append(age);
       view = {card, signature, age}; decisionNodes.set(decision.id, view);
     }
-    view.card.hidden = decision.from !== selected;          // 다른 세션의 것은 그 세션을 고르면 보인다(적던 답은 남는다)
+    view.card.hidden = !everything && decision.from !== selected;   // 역할 화면에는 그 역할의 것만 — 다른 세션의 것은 그 세션이나 총괄을 고르면 보인다(적던 답은 남는다)
     if (!view.card.hidden) shown++;
   }
   $('decisions').hidden = shown === 0;
