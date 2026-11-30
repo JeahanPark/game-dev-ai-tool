@@ -74,6 +74,7 @@ ENGINE_NAMES = {"claude": "Claude", "codex": "GPT"}
 DEFAULT_USAGE_CACHE = "~/.claude/context-guard/state/_oauth_usage.json"
 COMMON_FILE = "공통.md"                 # team/공통.md — 모든 역할의 지시문에 싣는 프로젝트 규칙(엔진 전용 CLAUDE.md · AGENTS.md 대신)
 INSTRUCTIONS_MAX = 60000                # 넘으면 기본 글만 「파일을 읽어라」로 줄인다. Custom 은 그대로 싣는다.
+LOGIN_START_WAIT = 5.0                  # 뜰 때 AI 로그인 확인을 기다리는 상한(초) — 넘으면 뜨고, 확인은 뒤에서 끝난다(1.21.0)
 # 출처: https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f
 WIKI_INSTRUCTIONS = """[위키 쓰는 법 — wiki/ · 지휘자가 붙인 글]
 - 문서 자리: 이 프로젝트의 문서는 wiki/에 둔다. 문서를 쓰라는 일은 docs/ 대신 wiki/pages/에 쓴다. 사람이 다른 자리를 정하면 그 말을 따른다.
@@ -459,6 +460,11 @@ class Conductor(rea_host.ReaHost):
                  clock=time.time, sleep=asyncio.sleep, tick_seconds: float | None = 60.0) -> None:
         self.paths, self.config, self.store = paths, config, store
         self.engines: dict[str, Engine] = dict(engines)
+        self._login_states: dict[str, dict] = {}
+        self._login_selected: list[str] = []
+        self._login_lock = asyncio.Lock()
+        self._login_starting = False
+        self._login_task: asyncio.Task | None = None
         self.clock, self._sleep, self._tick_seconds = clock, sleep, tick_seconds
         self._monotonic = time.monotonic
         self.free_ram = limits_mod.free_ram_mb       # 시험에서 바꿔 끼운다
@@ -529,7 +535,13 @@ class Conductor(rea_host.ReaHost):
     # ================================================================== 켜고 끄기
     @property
     def started(self) -> bool:
-        """켜져 있고 끄는 중이 아니다(서버가 요청을 받아도 되는지 본다)."""
+        """켜져 있고 끄는 중이 아니다(서버가 요청을 받아도 되는지 본다). 뜰 때의 로그인 확인이 끝나기 전에는 아직이다(1.21.0)."""
+        return self._turned_on and not self._login_starting
+
+    @property
+    def _turned_on(self) -> bool:
+        """켜는 도중을 포함해 돌고 있다 — 안의 고리(계정 조회)가 본다. 그 고리가 `started` 를 보면, 로그인 확인을 기다리는
+        동안(켜는 도중) 띄우는 Codex 계정 조회가 뜨지 못한다(1.21.0 을 만들다 전체 시험이 잡았다)."""
         return self._started and not self._closing
 
     async def start(self) -> None:
@@ -537,6 +549,7 @@ class Conductor(rea_host.ReaHost):
             return
         self.paths.ensure()
         self._started, self._closing = True, False
+        self._login_starting = True
         self._accounts.clear()
         self._account_read.clear()
         self._account_locks.clear()
@@ -563,6 +576,13 @@ class Conductor(rea_host.ReaHost):
         kept = previous.get("artifacts")
         self._artifacts = [item for item in kept if isinstance(item, dict)][:50] if isinstance(kept, list) else []
         self._reload_roles(announce=False)
+        # 로그인 확인은 뜨는 것을 오래 붙잡지 않는다 — 보통 1초 안에 끝난다(이 PC 실측 0.07 · 0.25초). 확인 명령이 멈추면
+        # (한 번의 기다림이 30초다) 뜨기를 기다리는 쪽이 「뜨지 않았다」고 끝내므로, 상한까지만 기다리고 나머지는 뒤에서 끝낸다.
+        # 그때까지는 「모름」이라 보내는 것을 막지 않고, 끝나면 login.changed 로 화면에 알린다.
+        self._login_task = asyncio.create_task(self.refresh_logins(), name="gaf-login-check")
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(asyncio.shield(self._login_task), LOGIN_START_WAIT)
+        self._login_starting = False
         self.post = PostOffice(self.paths, self.store, known=self._known,
                                max_hops=int(self.config.limits["max_hops"]), clock=self.clock)
         self.store.emit("conductor.started", pid=os.getpid())
@@ -577,11 +597,51 @@ class Conductor(rea_host.ReaHost):
         if "claude" not in self._accounts and any(role.engine == "claude" and not role.off for role in self.roles.values()):
             self._claude_account_task = asyncio.create_task(self._read_claude_account(), name="gaf-claude-account")
 
+    def login_targets(self) -> list[str]:
+        from . import preferences
+
+        used = set(preferences.engines()) | self._mode_engines()
+        return [name for name in preferences.ENGINES
+                if name in used
+                and not getattr(self.engines.get(name), "test_only", False)]
+
+    async def refresh_logins(self) -> dict:
+        """켤 때와 사람이 다시 청할 때만 확인한다. CLI는 스레드에서 부르고 원문은 보관하지 않는다."""
+        from . import doctor, preferences
+
+        async with self._login_lock:
+            selected = preferences.engines()
+            targets = self.login_targets()
+            rows = await asyncio.gather(*(asyncio.to_thread(doctor.login_status, name, self.paths) for name in targets),
+                                        return_exceptions=True)
+            # 확인이 뜻밖의 오류로 죽은 AI 는 「모름」이다 — 프로그램이 뜨는 것도 · 다른 AI 의 확인도 막지 않는다(1.21.0).
+            states = {name: (row if isinstance(row, dict) else {"status": "unknown"}) for name, row in zip(targets, rows)}
+            changed = states != self._login_states or selected != self._login_selected
+            self._login_states, self._login_selected = states, selected
+            if changed:
+                self.store.emit("login.changed")  # 원격에도 가는 이벤트에는 목록과 계정 정보를 싣지 않는다.
+            return self.login_view()
+
+    def login_view(self, *, remote=False) -> dict:
+        if remote:
+            return {"lead_needed": self.login_needed(self.config.lead_role)}
+        return {"engines": {name: dict(row) for name, row in self._login_states.items()},
+                "selected": list(self._login_selected)}
+
+    def login_needed(self, role_name) -> bool:
+        role = self.roles.get(role_name)
+        return bool(role and self._login_states.get(role.engine, {}).get("status") == "needed")
+
     async def stop(self) -> None:
         """도는 턴을 멈추고 세션을 닫는다. 줄에 남은 글은 다음에 켤 때 다시 넣는다."""
         if not self._started or self._closing:
             return
         self._closing = True
+        if self._login_task is not None:
+            self._login_task.cancel()          # 스레드에서 도는 확인 명령은 제 시간 한도로 끝난다 — 여기서는 기다리지 않는다
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._login_task
+            self._login_task = None
         if self._claude_account_task is not None:
             self._claude_account_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -6233,7 +6293,7 @@ class Conductor(rea_host.ReaHost):
 
     async def _account_loop(self) -> None:
         """켤 때와 30분마다, 열린 Codex 세션이 없으면 모델 없이 읽는다."""
-        while self.started:
+        while self._turned_on:
             try:
                 async with self._account_locks.setdefault("codex", asyncio.Lock()):
                     role = next((role for role in self.roles.values() if role.engine == "codex" and not role.off), None)
@@ -6243,7 +6303,7 @@ class Conductor(rea_host.ReaHost):
                         spec = SessionSpec(role=role.name, cwd=self.paths.root,
                                            env={**self.session_env, "GAF_ROLE": role.name})
                         info = await engine.read_account(spec)
-                        if not self.started:
+                        if not self._turned_on:
                             return
                         if isinstance(info, dict):
                             self._on_account("codex", info)
@@ -6252,12 +6312,12 @@ class Conductor(rea_host.ReaHost):
                                 self._on_limit("codex", info["limit"])
             except Exception:  # noqa: BLE001 — 조회 실패는 조용히 넘기고 다음 간격에 다시 읽는다.
                 pass
-            if self.started:
+            if self._turned_on:
                 await asyncio.sleep(CODEX_ACCOUNT_INTERVAL)
 
     def _ensure_account_loop(self) -> None:
         """나중에 켠 Codex 역할도 하나의 조회 고리를 쓴다."""
-        if (self.started and (self._account_task is None or self._account_task.done())
+        if (self._turned_on and (self._account_task is None or self._account_task.done())
                 and any(role.engine == "codex" and not role.off for role in self.roles.values())):
             self._account_task = asyncio.create_task(self._account_loop(), name="gaf-codex-account")
 
@@ -6271,7 +6331,7 @@ class Conductor(rea_host.ReaHost):
                     return
                 info = await engine.read_account(SessionSpec(role=role.name, cwd=self.paths.root,
                                                             env={**self.session_env, "GAF_ROLE": role.name}))
-                if self.started and isinstance(info, dict):
+                if self._turned_on and isinstance(info, dict):
                     self._on_account("claude", info)
                     self._account_read.add("claude")
         except Exception:  # noqa: BLE001 — 못 읽으면 세션을 연 뒤의 조회에 맡긴다.

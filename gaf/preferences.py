@@ -5,7 +5,7 @@ from . import paths
 from .paths import _atomic_json, _read_json
 
 ENGINES = ("claude", "codex")
-PENDING = ("engine", "login:claude", "login:codex", "project")
+PENDING = ("engine", "project")  # 옛 login:* 대기는 설치의 남은 단계로 읽지 않는다.
 
 
 def _names(value, allowed):

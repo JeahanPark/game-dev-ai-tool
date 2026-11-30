@@ -59,15 +59,19 @@ def _login_command(run, command: list[str]):
     return done, False
 
 
-def _claude_login(run, which, spec) -> Check:
-    name = "Claude 로그인"
+def _claude_cli(spec, which):
     cli = None
     origin = getattr(spec, "origin", None)
     if origin:
         bundled = Path(origin).parent / "_bundled" / ("claude.exe" if os.name == "nt" else "claude")
         if bundled.is_file():
             cli = str(bundled)
-    cli = cli or which("claude")
+    return cli or which("claude")
+
+
+def _claude_login(run, which, spec) -> Check:
+    name = "Claude 로그인"
+    cli = _claude_cli(spec, which)
     if not cli:
         return Check(name, "fail", "SDK 안의 claude CLI 도 PATH 의 claude 도 찾지 못했다",
                      "`.venv`에 claude-agent-sdk 를 다시 넣는다(0.2.180에서 확인)")
@@ -81,12 +85,52 @@ def _claude_login(run, which, spec) -> Check:
     if isinstance(data, dict):
         if data.get("loggedIn") is True:
             plan = data.get("subscriptionType")
-            plan = plan if isinstance(plan, str) else ""
+            plan = safe_plan(plan)
             return Check(name, "ok", "로그인됨" + (f" · 구독 {plan}" if plan else ""), plan=plan)
         return Check(name, "fail", "로그인되어 있지 않다", "터미널에서 `claude` 를 열고 `/login` 을 한다")
     if done.returncode == 0:
         return Check(name, "ok", "로그인됨")
     return Check(name, "fail", "로그인되어 있지 않다", "터미널에서 `claude` 를 열고 `/login` 을 한다")
+
+
+def safe_plan(plan):
+    """CLI가 준 임의의 글(계정 정보 포함)을 옮기지 않는다. 아는 구독 이름만 쓴다."""
+    plan = plan.strip().lower() if isinstance(plan, str) else ""
+    return plan if plan in {"free", "pro", "max", "ultra", "team", "enterprise"} else ""
+
+
+def real_login_run(*args, **kwargs):
+    """앱의 상태 확인 · 공식 로그인 명령이 나가는 한 손. 시험은 반드시 갈아 끼운다."""
+    if kwargs.get("capture_output") and sys.platform == "win32":
+        kwargs.setdefault("creationflags", subprocess.CREATE_NO_WINDOW)  # 상태 확인은 창을 열지 않는다.
+    return subprocess.run(*args, **kwargs)
+
+
+def login_cli(engine, paths=None, *, which=None, find_spec=None):
+    """설치 · 점검과 같은 자리에서 찾는다. (CLI, 없는 부품의 이름)만 돌려준다."""
+    if engine not in preferences.ENGINES:
+        raise ValueError("모르는 AI다")
+    which = which or shutil.which
+    find_spec = find_spec or importlib.util.find_spec
+    spec = find_spec("claude_agent_sdk" if engine == "claude" else "openai_codex")
+    cli = _claude_cli(spec, which) if engine == "claude" else _codex_cli(paths, which)
+    missing = [name for name, found in (("SDK", spec is not None), ("CLI", bool(cli))) if not found]
+    return cli, " · ".join(missing)
+
+
+def login_status(engine, paths=None, *, run=None, which=None, find_spec=None):
+    """계정 원문 없이 네 상태와 Claude 구독만. 호출자는 이벤트 루프 밖에서 돌린다."""
+    run = run or real_login_run
+    try:
+        cli, missing = login_cli(engine, paths, which=which, find_spec=find_spec)
+    except (OSError, ImportError, ValueError, RuntimeError):
+        return {"status": "unknown"}
+    if missing:
+        return {"status": "missing"}
+    check = (_claude_login(run, lambda _: cli, None) if engine == "claude" else _codex_login(run, cli))
+    status = "ok" if check.status == "ok" else "unknown" if check.detail == "CLI 를 돌리지 못했다" else "needed"
+    plan = safe_plan(check.plan) if engine == "claude" and status == "ok" else ""
+    return {"status": status, **({"plan": plan} if plan else {})}
 
 
 def _codex_used(paths: Paths | None) -> bool:

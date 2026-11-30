@@ -200,6 +200,7 @@ dialog[open]{display:flex;flex-direction:column}.dialog-head{display:flex;align-
 <section id="main" class="main" aria-label="고른 세션의 대화">
 <header class="bar"><button id="side-open" type="button" class="icon-button" aria-label="세션 목록" data-icon="side"><span id="side-badge" class="badge" hidden></span></button><div class="bar-title"><h2 id="chat-title"></h2><span id="chat-sub" class="muted"></span></div><button id="session-more" type="button" class="icon-button" aria-label="세션 메뉴" aria-haspopup="menu" data-icon="dots"></button><button id="panel-open" type="button" class="icon-button" aria-label="일 · 결과물 · 바뀐 코드 · 인계 · 역할 글" data-icon="panel"></button></header>
 <div id="notices" class="notices"></div>
+<div id="login-banners" class="notices" aria-live="polite"></div>
 <div id="chat" role="log" aria-label="대화" tabindex="0"><div class="column"><button id="older" type="button" class="link" hidden>앞의 대화 더 보기</button><p id="empty" class="empty" hidden></p><div id="rows"></div><div id="outbox"></div></div></div>
 <div class="dock"><div class="column">
 <section id="decisions" hidden aria-label="내가 정할 것"><div id="decision-list"></div></section>
@@ -219,7 +220,7 @@ dialog[open]{display:flex;flex-direction:column}.dialog-head{display:flex;align-
 </aside>
 </div>
 <div id="menu" class="menu" hidden><div id="menu-items" role="menu" aria-label="세션 메뉴"></div></div>
-<dialog id="settings" aria-labelledby="settings-title"><div class="dialog-head"><h2 id="settings-title">설정</h2><button type="button" data-close="settings">닫기</button></div><div class="dialog-body"><p id="settings-error" class="message" role="status"></p><h3>사용량</h3><div id="settings-limits"></div><h3>역할</h3><div id="settings-roles"></div><section id="settings-outside-section" hidden><h3>프로젝트 밖 폴더</h3><p id="settings-outside-note" class="muted"></p><div id="settings-outside"></div><form id="outside-form" class="form" hidden><div class="pick-row"><input id="outside-name" maxlength="30" placeholder="이름(예: 그림)" aria-label="프로젝트 밖 폴더의 이름"><input id="outside-about" maxlength="200" placeholder="설명(선택)" aria-label="이름의 설명"><button type="submit">이름 더하기</button></div></form></section><h3>원격 기기</h3><div id="settings-remote"></div><section id="settings-voice"><h3>음성 입력</h3><p id="voice-status"></p><form id="voice-form" class="form"><label for="voice-key">GPT 로 받아쓰기 — OpenAI API 키(넣은 값은 다시 보이지 않는다)</label><div class="pick-row"><input id="voice-key" type="password" autocomplete="off" placeholder="sk-…"><button id="voice-save" type="submit">저장</button><button id="voice-clear" type="button" hidden>지우기</button></div><p class="muted">ChatGPT Pro 구독이면 ChatGPT 설정 → Billing 에서 API 크레딧을 받고 API 키를 만든다. 키를 넣으면 말을 마칠 때 목소리를 OpenAI 로 보내 받아쓴다.</p><p id="voice-error" class="message" role="status"></p></form></section><section id="settings-app" hidden><h3>앱으로 쓰기</h3><p id="app-status" role="status"></p><button id="app-install" type="button" hidden>홈 화면에 앱으로 설치</button></section><section id="settings-program" hidden><h3>프로그램</h3><p>창을 닫아도 AI 는 뒤에서 계속 일한다. 다 끄려면 아래 단추를 누른다.</p><button id="program-shutdown" type="button" class="danger">프로그램 끄기</button></section><section id="settings-tools-section" hidden><h3>외부 도구</h3><div id="settings-tools"></div></section></div></dialog>
+<dialog id="settings" aria-labelledby="settings-title"><div class="dialog-head"><h2 id="settings-title">설정</h2><button type="button" data-close="settings">닫기</button></div><div class="dialog-body"><p id="settings-error" class="message" role="status"></p><section id="settings-login-section" hidden><h3>AI 로그인</h3><div id="settings-login"></div></section><h3>사용량</h3><div id="settings-limits"></div><h3>역할</h3><div id="settings-roles"></div><section id="settings-outside-section" hidden><h3>프로젝트 밖 폴더</h3><p id="settings-outside-note" class="muted"></p><div id="settings-outside"></div><form id="outside-form" class="form" hidden><div class="pick-row"><input id="outside-name" maxlength="30" placeholder="이름(예: 그림)" aria-label="프로젝트 밖 폴더의 이름"><input id="outside-about" maxlength="200" placeholder="설명(선택)" aria-label="이름의 설명"><button type="submit">이름 더하기</button></div></form></section><h3>원격 기기</h3><div id="settings-remote"></div><section id="settings-voice"><h3>음성 입력</h3><p id="voice-status"></p><form id="voice-form" class="form"><label for="voice-key">GPT 로 받아쓰기 — OpenAI API 키(넣은 값은 다시 보이지 않는다)</label><div class="pick-row"><input id="voice-key" type="password" autocomplete="off" placeholder="sk-…"><button id="voice-save" type="submit">저장</button><button id="voice-clear" type="button" hidden>지우기</button></div><p class="muted">ChatGPT Pro 구독이면 ChatGPT 설정 → Billing 에서 API 크레딧을 받고 API 키를 만든다. 키를 넣으면 말을 마칠 때 목소리를 OpenAI 로 보내 받아쓴다.</p><p id="voice-error" class="message" role="status"></p></form></section><section id="settings-app" hidden><h3>앱으로 쓰기</h3><p id="app-status" role="status"></p><button id="app-install" type="button" hidden>홈 화면에 앱으로 설치</button></section><section id="settings-program" hidden><h3>프로그램</h3><p>창을 닫아도 AI 는 뒤에서 계속 일한다. 다 끄려면 아래 단추를 누른다.</p><button id="program-shutdown" type="button" class="danger">프로그램 끄기</button></section><section id="settings-tools-section" hidden><h3>외부 도구</h3><div id="settings-tools"></div></section></div></dialog>
 <dialog id="custom-edit" aria-labelledby="custom-title"><div class="dialog-head"><h2 id="custom-title">Custom</h2><button id="custom-close" type="button">닫기</button></div><form id="custom-form" class="dialog-body form"><p id="custom-path" class="muted"></p><p>도구 이름 대신 할 일만 적는다 — 예: 배경음악은 Suno 로 · Claude · GPT 둘 다 알아듣게</p><label for="custom-text">추가할 글(20,000자까지)</label><textarea id="custom-text" maxlength="20000"></textarea><p class="muted">비우고 저장하면 Custom 파일을 지운다.</p><p id="custom-error" class="message" role="status"></p><div class="actions"><button id="custom-save" type="submit" class="primary">저장</button></div></form></dialog>
 <dialog id="projects" aria-labelledby="projects-title"><div class="dialog-head"><h2 id="projects-title">프로젝트</h2><button type="button" data-close="projects">닫기</button></div><div class="dialog-body"><p id="projects-error" class="message" role="status"></p><div id="project-list"></div><button id="project-new-open" type="button" hidden>+ 새 프로젝트</button><form id="project-new-form" class="form" hidden><h3>새 프로젝트</h3><label class="kind"><input id="project-new-existing" type="radio" name="project-new-kind" checked>이미 있는 게임 폴더</label><label class="kind"><input id="project-new-fresh" type="radio" name="project-new-kind">새 폴더로 시작</label><div id="project-new-name-box" class="form" hidden><label for="project-new-name">프로젝트 이름(폴더 이름이 된다)</label><input id="project-new-name" maxlength="60" autocomplete="off" placeholder="예: 내게임"></div><label id="project-new-path-label" for="project-new-path">게임 폴더</label><div class="pick-row"><input id="project-new-path" autocomplete="off" placeholder="예: C:\Games\내게임"><button id="project-new-pick" type="button">폴더 고르기</button></div><p class="muted">이 폴더 안에서 AI 가 파일을 읽고 고친다. gaf.json · team · wiki 가 생긴다(이미 준비된 폴더면 그대로 연다).</p><p id="project-new-error" class="message" role="status"></p><div class="actions"><button id="project-new-save" type="submit" class="primary">만들기</button></div></form></div></dialog>
 <dialog id="model-set" aria-labelledby="model-set-title"><div class="dialog-head"><h2 id="model-set-title">모델 · 세기</h2><button type="button" data-close="model-set">닫기</button></div><form id="model-set-form" class="dialog-body form"><label for="model-set-text">모델</label><input id="model-set-text" maxlength="80" autocomplete="off" placeholder="모델 이름(비우면 엔진 기본)"><label for="model-set-effort">세기(effort)</label><select id="model-set-effort"></select><p class="muted">다음 답부터 쓴다. 모델을 바꾸면 그 역할은 새 대화로 시작한다.</p><p id="model-set-error" class="message" role="status"></p><button id="model-set-save" type="submit" class="primary">저장</button></form></dialog><dialog id="role-new" aria-labelledby="role-new-title"><div class="dialog-head"><h2 id="role-new-title">새 역할</h2><button type="button" data-close="role-new">닫기</button></div><form id="role-new-form" class="dialog-body form"><label for="role-new-name">이름</label><input id="role-new-name" maxlength="40" autocomplete="off" placeholder="예: 레벨"><label id="role-new-template-label" for="role-new-template">서랍에서 고르기</label><select id="role-new-template"><option value="">직접 쓰기</option></select><label for="role-new-duty">하는 일</label><textarea id="role-new-duty" placeholder="예: 스테이지 배치와 난이도 곡선을 만든다"></textarea><details><summary>더 정하기(비워 두면 기본값)</summary><div><label for="role-new-engine">엔진</label><select id="role-new-engine"></select><label for="role-new-model">모델</label><input id="role-new-model" autocomplete="off"><label for="role-new-effort">세기</label><select id="role-new-effort"></select><label for="role-new-write">쓰기 범위(한 줄에 하나 · 예: docs/레벨/**)</label><textarea id="role-new-write"></textarea></div></details><p id="role-new-error" class="message" role="status"></p><div class="actions"><button class="primary" type="submit">만들기</button></div></form></dialog>
@@ -1063,6 +1064,68 @@ async function shutdownProgram() {
     $('settings-error').textContent = error.message;
   }
 }
+// ── AI 로그인 ──
+const loginOpened = new Set(), loginAdding = new Set(), loginBusy = new Set();
+let loginError = '', loginSignature = '';
+async function askLogin(engine, action = 'login') {
+  if (state?.remote?.via !== 'local' || loginBusy.has(engine)) return;
+  const inSettings = !!$('settings').open;                      // 설정 창의 단추면 까닭도 그 안에 — 띠 자리는 열린 창 뒤라 안 보인다
+  loginBusy.add(engine); loginError = ''; if (inSettings) $('settings-error').textContent = ''; updateLogin();
+  try {
+    await api('/api/login', action === 'add' ? {add:engine} : {engine, ...(action === 'check' ? {check:true} : {})});
+    if (action === 'login') loginOpened.add(engine);
+    if (action === 'add') loginAdding.add(engine);
+    await receiveState();
+  } catch (error) { if (inSettings) $('settings-error').textContent = error.message; else loginError = error.message; }
+  finally { loginBusy.delete(engine); updateLogin(); }
+}
+function updateLogin() {
+  const local = state?.remote?.via === 'local', login = state?.login || {}, engines = login.engines || {};
+  const signature = JSON.stringify([local, login, [...loginOpened], [...loginAdding], [...loginBusy], loginError]);
+  if (loginSignature === signature) return;
+  loginSignature = signature;
+  $('login-banners').replaceChildren(); $('settings-login').replaceChildren();
+  $('settings-login-section').hidden = !local;
+  if (!local) {
+    if (login.lead_needed) $('login-banners').append(node('p', 'PC 화면에서 로그인해야 한다', 'notice'));
+    return;
+  }
+  const control = (engine, text, action) => {
+    const b = button(text, () => askLogin(engine, action)); b.disabled = loginBusy.has(engine); return b;
+  };
+  for (const engine of ['codex', 'claude']) {
+    const name = engine === 'codex' ? 'GPT' : 'Claude', row = engines[engine];
+    if (row?.status === 'ok') {
+      loginOpened.delete(engine);
+      // 그 AI 의 로그인이 안 돼 막혔던 글의 안내는 로그인이 되면 지운다 — 띠는 사라졌는데 안내만 남으면 이미 한 일을 또 하라는 말이 된다.
+      if ($('message').textContent.startsWith('먼저 ' + name + ' 로그인을 한다')) message('');
+    }
+    if (row?.status === 'needed') {
+      const banner = node('div', null, 'notice');
+      banner.append(node('p', loginOpened.has(engine)
+        ? '로그인 창이 떴다 — 브라우저에서 로그인을 마치면 여기에 바로 반영된다'
+        : name + ' 로그인이 필요하다 — ' + (engine === 'codex' ? 'ChatGPT' : 'Claude') + ' 구독 계정으로 로그인한다'));
+      banner.append(control(engine, loginOpened.has(engine) ? '다시 확인' : name + ' 로그인', loginOpened.has(engine) ? 'check' : 'login'));
+      $('login-banners').append(banner);
+    }
+    const line = node('div', null, 'settings-row'), text = node('div');
+    const words = {ok:'로그인됨', needed:'로그인 안 됨', missing:'부품 없음 — 설치.cmd 를 다시 돌린다', unknown:'확인 못 함'};
+    const detail = row ? (words[row.status] || words.unknown) + (row.status === 'ok' && row.plan ? ' · 구독 ' + row.plan : '') : '쓰지 않음';
+    text.append(node('p', name), node('small', detail)); line.append(text);
+    if (row) {
+      const b = control(engine, row.status === 'ok' ? '다시 로그인' : '로그인', 'login');
+      b.disabled = b.disabled || row.status === 'missing'; line.append(b);
+    }
+    if (!row && !(login.selected || []).includes(engine)) {       // 이미 쓰는 AI(역할이 쓰거나 고른 것)에는 「더하기」를 내놓지 않는다
+      line.append(control(engine, '이 AI 도 쓰기', 'add'));
+      if (loginAdding.has(engine)) line.append(node('small', '설치 창에서 끝난 뒤 「다시 확인」을 누른다'));
+    }
+    line.append(control(engine, '다시 확인', 'check'));
+    $('settings-login').append(line);
+  }
+  if (loginError) $('login-banners').append(node('p', loginError, 'message'));
+}
+// ── AI 로그인 끝 ──
 function settingsRow(title, detail) { const row = node('div', null, 'settings-row'), text = node('div'); text.append(node('p', title), node('small', detail)); row.append(text); return row; }
 function showApp() {
   const section = $('settings-app'), install = $('app-install'), status = $('app-status');
@@ -1824,7 +1887,7 @@ function restoreCarried() {                     // 첫 상태를 받은 뒤 한 
 function render() {
   if (programStopped) return;
   if (!state) return;
-  updateRoles(); updateBar(); updateComposer(); updateDecisions(); updateNotices(); updateLive(); updateLimits(); updateSettings(); updateNow(); updateJobs();
+  updateRoles(); updateBar(); updateComposer(); updateDecisions(); updateNotices(); updateLogin(); updateLive(); updateLimits(); updateSettings(); updateNow(); updateJobs();
   updateTaskStates();
   if (panelVisible() && detailSignature !== detailKey()) refreshDetail();
 }

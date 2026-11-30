@@ -41,6 +41,8 @@ UNANSWERED = "그 프로젝트가 답하지 못했다 — 잠시 뒤 다시 한�
 DOOR_BUSY = "공개 문 포트를 열지 못했다 — 다른 프로그램이 쓰는지 확인한다"
 DRAIN_SECONDS, DRAIN_BYTES = 3.0, 64 * 1024 * 1024      # 오류 답 뒤에 읽지 않은 본문을 받아 버리는 한도
 STOP_WAIT = 3.0                                         # 멎을 때 듣는 소켓이 다 닫히기를 기다리는 시간(초)
+LOGIN_POLL_SECONDS = 3.0
+LOGIN_WAIT_SECONDS = 600.0
 FILE_LIMIT = 50 * 1024 * 1024
 IMAGE_LIMIT = 8 * 1024 * 1024
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
@@ -78,6 +80,7 @@ ROUTES = {
     "/api/voice": "POST",
     # 한도 모드를 바꾼다(gaf/limits.py · 1.18.0) — 엔진마다 아껴 쓰기 · 끝까지 쓰기 · 이 PC 의 모든 프로젝트. PC에서만 · 모드는 상태(`limits`)에 싣는다.
     "/api/limits": "POST",
+    "/api/login": "POST",
     # 총괄 명령(`gaf team` · `gaf assign` …). 세션은 접근 값 대신 자기 표(X-GAF-Session)로 부른다.
     "/api/tool": "POST",
     # 문: 엔진의 PreToolUse 훅(gaf/hook.py)이 「이 도구를 써도 되나」를 묻는다. 세션의 표로만 부른다.
@@ -98,7 +101,7 @@ ROUTES = {
 OUTSIDE_MAX = 64                         # 한 번에 승인 · 거두는 프로젝트 밖 폴더의 수
 # 사설망 앞단을 거쳐 온 요청(원격)이 쓰지 못하는 길 — 세션 길 · 끄기 · 기기 관리는 PC에서만 한다.
 LOCAL_ONLY = frozenset({"/api/tool", "/api/gate", "/api/shutdown", "/api/pair/start", "/api/devices",
-                        "/api/remote", "/api/remote/qr", "/api/voice", "/api/outside", "/api/limits", "/api/app/show"})
+                        "/api/remote", "/api/remote/qr", "/api/voice", "/api/outside", "/api/limits", "/api/app/show", "/api/login"})
 # 등록하지 않은 기기에도 여는 길 — 화면 한 장과 앱 파일, 등록.
 REMOTE_OPEN = frozenset({("GET", "/"), ("GET", "/favicon.ico"), ("POST", "/api/pair")}
                         | {("GET", path) for path in OPEN_ASSETS})
@@ -183,6 +186,9 @@ class Server:
         self._public_writers: set[asyncio.StreamWriter] = set()
         self._remote_lock = asyncio.Lock()
         self._project_lock = asyncio.Lock()          # 프로젝트 더하기는 한 번에 하나(첫 파일 만들기가 겹치지 않게)
+        self._login_lock = asyncio.Lock()
+        self._login_windows = {}
+        self._login_watchers: set[asyncio.Task] = set()
         self._picking = False                        # 폴더 선택 창이 떠 있다(한 번에 하나)
         self._clients: set[asyncio.Task] = set()
         self._refusals: set[asyncio.Task] = set()
@@ -411,6 +417,10 @@ class Server:
         task.add_done_callback(self._public_clients.discard)
 
     async def stop(self) -> None:
+        for task in self._login_watchers:
+            task.cancel()
+        await asyncio.gather(*self._login_watchers, return_exceptions=True)
+        self._login_watchers.clear()
         keeper, self._keeper = self._keeper, None
         if keeper is not None:
             keeper.cancel()
@@ -1194,6 +1204,7 @@ class Server:
             # 일 파일을 읽지 않는다(11-16 총괄이 뺌: GPT 의 첫 판은 부를 때마다 일 파일 50개를 읽었다).
             # version: 화면이 「서버가 새 판으로 다시 켜졌다」를 알아채 저를 새로 연다(11-19 폰이 업데이트 전 화면을 그대로 돌림).
             return {**c.snapshot(), "notices": c.notice_views(remote=peer["remote"]),
+                    "login": c.login_view(remote=peer["remote"]),
                     "seq": store.seq, "remote": self._remote_view(peer),
                     "voice": "pc" if self._voice_ready() else "browser", "version": __version__,
                     # 역할이 쓰려는 프로젝트 밖 폴더와 이 PC 의 승인(gaf/outside.py · 1.13.0) — 원격에도 보이고, 바꾸는 것은 PC 에서만
@@ -1204,6 +1215,8 @@ class Server:
                     "voice_gpt": self._voice_source()}
         if path == "/api/dictate":
             return await self._dictate(data)
+        if path == "/api/login":
+            return await self._login(data)
         if path == "/api/voice":
             return await self._voice_key(data)
         if path == "/api/remote":
@@ -1251,6 +1264,7 @@ class Server:
                 raise RequestError(404, "없는 배경 일이다")
             return result
         if path == "/api/say":
+            self._require_login(c.config.lead_role, peer)
             return await self._say(data)
         if path == "/api/custom":
             result = c.save_custom(data.get("scope"), data.get("role"), data.get("text"))
@@ -1322,6 +1336,7 @@ class Server:
                 raise RequestError(404, "바뀐 파일이 아니다")
             return found
         if path == "/api/send":
+            self._require_login(_text(data, "to"), peer)
             result = await c.send(_text(data, "to"), _text(data, "text"), sender=None)
             if result.get("ok") is False and str(result.get("error") or "").startswith("없는 역할"):
                 raise RequestError(404, str(result["error"]))
@@ -1352,6 +1367,64 @@ class Server:
                 return {"ok": True, "stopped": False, "busy": busy}
             return {"ok": True, "stopped": True, "cut": busy}
         raise RequestError(404, "없는 길이다")
+
+    def _require_login(self, target, peer):
+        c = self.app.conductor
+        if c.login_needed(target):
+            name = "GPT" if c.roles[target].engine == "codex" else "Claude"
+            raise RequestError(409, "PC 화면에서 로그인해야 한다" if peer["remote"] else
+                               f"먼저 {name} 로그인을 한다 — 화면 위의 「로그인」 단추")
+
+    async def _login(self, data):
+        c = self.app.conductor
+        add = "add" in data
+        engine = _text(data, "add" if add else "engine")
+        check = data.get("check", False)
+        if engine not in preferences.ENGINES or getattr(c.engines.get(engine), "test_only", False):
+            raise RequestError(400, "고를 수 없는 AI다")
+        if type(check) is not bool or (add and ("engine" in data or "check" in data)):
+            raise RequestError(400, "AI 하나의 로그인 · 다시 확인 · 추가 가운데 하나를 청한다")
+        async with self._login_lock:
+            if add:
+                if engine in preferences.engines():
+                    raise RequestError(400, "이미 고른 AI다")
+            elif check:
+                # 다시 확인은 쓰는 AI 모두의 상태를 새로 읽는 것이다 — 아직 쓰지 않는 AI 의 줄에서 눌러도(「이 AI 도 쓰기」의
+                # 설치 창이 끝나기 전) 오류로 답하지 않고, 설치가 끝난 뒤에 누르면 그 AI 의 줄이 생긴다.
+                return {"ok": True, "login": await c.refresh_logins()}
+            elif engine not in c.login_targets():
+                raise RequestError(400, "이 PC나 프로젝트에서 고른 AI가 아니다")
+            previous = self._login_windows.get(engine)
+            if previous is not None and previous.poll() is None:
+                raise RequestError(409, "이미 로그인 창이 떠 있다")
+            if not add:
+                await c.refresh_logins()
+                if c.login_view()["engines"][engine]["status"] == "missing":
+                    raise RequestError(409, "부품이나 CLI가 없다 — 설치.cmd 를 다시 돌린다")
+            try:
+                process = launch.login_window(engine, add=add)
+            except (OSError, ValueError):
+                raise RequestError(500, "창을 열지 못했다 — 잠시 뒤 다시 한다") from None
+            self._login_windows[engine] = process
+            if not add:
+                task = asyncio.create_task(self._watch_login(engine, process), name="gaf-login-" + engine)
+                self._login_watchers.add(task)
+                task.add_done_callback(self._login_watchers.discard)
+            return {"ok": True, "opened": True}
+
+    async def _watch_login(self, engine, process):
+        deadline = monotonic() + LOGIN_WAIT_SECONDS
+        while monotonic() < deadline:
+            await asyncio.sleep(min(LOGIN_POLL_SECONDS, max(0, deadline - monotonic())))
+            if monotonic() >= deadline:
+                break
+            await self.app.conductor.refresh_logins()
+            if process.poll() is not None:
+                if self._login_windows.get(engine) is process:
+                    self._login_windows.pop(engine, None)
+                break
+        # 다시 로그인은 처음부터 ok일 수 있다. 창이 닫히거나 상한까지 계속 본다.
+        # --hold 창은 10분 뒤에도 살아 있을 수 있다. 다음 청에서 poll로 중복을 막는다.
 
     async def _tool(self, headers, data):
         """총괄 명령 하나. 답은 {"ok", "text"} — 명령이 안 된 것(없는 역할 등)도 200 이고, 쓸 수 없는 세션만 403 이다."""

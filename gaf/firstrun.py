@@ -85,6 +85,14 @@ def real_run(*args, **kwargs):
     return subprocess.run(*args, **kwargs)
 
 
+def real_open(project, **options):
+    """설치 끝에 프로그램을 켜는 손(opener 를 안 주면 이것) — 지휘자를 띄우고 프로그램 창을 연다.
+
+    시험 묶음은 이 손도 막아 둔다(tests/conftest.py): 로그인이 설치를 멈추지 않게 된 뒤(1.21.0)로는 가짜 opener 를 안 넘긴
+    시험이 끝 단계까지 가서 진짜 지휘자와 창을 띄운다(2026-11-30 · 1.21.0 을 만들다 옛 시험 하나가 그랬다)."""
+    return launch.open_project(project, **options)
+
+
 def _skip(name, reason, fix):
     print(f"{name} 건너뜀 — {reason} → {fix}")
     return f"건너뜀({reason})"
@@ -100,7 +108,7 @@ def _install(run, command, *, interactive=False) -> bool:
 
 
 def _codex(*, run, which):
-    """SDK를 넣은 뒤 CLI만 준비한다. 로그인은 다음 단계에서 한다."""
+    """SDK를 넣은 뒤 CLI만 준비한다. 로그인은 프로그램 화면에서 한다."""
     cli = doctor._codex_cli(None, which)
     if cli is not None:
         return cli
@@ -189,8 +197,6 @@ def _same_folder(left, right) -> bool:
 _REMAINING = {
     "engine": ("ENGINE_SELECTION_REQUIRED", "쓸 AI 를 고른다 — `설치.cmd gpt` 나 `설치.cmd claude` 로 다시 연다"),
     "project": ("PROJECT_FOLDER_REQUIRED", "게임 폴더를 고른다 — `python -m gaf setup --root <게임 폴더>` 로 다시 돌린다"),
-    "login:claude": ("LOGIN_REQUIRED:claude", "Claude 로그인이 남았다 — 바탕화면의 아이콘을 누르거나 `설치.cmd` 를 직접 연다"),
-    "login:codex": ("LOGIN_REQUIRED:codex", "GPT 로그인이 남았다 — 바탕화면의 아이콘을 누르거나 `설치.cmd` 를 직접 연다"),
 }
 SAVE_FAILED = "고른 답과 남은 단계를 저장하지 못했다 — 사용자 폴더에 쓸 수 있는지 확인하고 설치.cmd를 다시 연다"
 REGISTRY_FAILED = "프로젝트 목록을 적지 못했다 — 이 PC 의 사용자 폴더에 쓸 수 있는지 확인하고 설치.cmd 를 다시 연다"
@@ -238,8 +244,7 @@ def setup(root=None, *, engine=None, non_interactive=False, no_login=False,
                 if name in pending:
                     marker, guidance = _REMAINING[name]
                     print(marker)
-                    # 쓰던 설치의 아이콘은 프로젝트를 연다 — 로그인 안내가 아이콘을 누르라고 하지 않게 한다(앞줄과 같은 말로).
-                    print(guidance if carry else guidance.replace("바탕화면의 아이콘을 누르거나 `설치.cmd` 를 직접 연다", "`설치.cmd` 를 직접 연다"))
+                    print(guidance)
         print("\n준비 요약")
         for label, value in summary.items():
             print(f"{label}: {value}")
@@ -253,7 +258,7 @@ def setup(root=None, *, engine=None, non_interactive=False, no_login=False,
 
     def steps():
         nonlocal interactive, pending, project, shortcut
-        print("[1/7] 바로 가기를 만든다")
+        print("[1/6] 바로 가기를 만든다")
         if not no_shortcut:
             if shortcut is None:
                 from .cli import _shortcut
@@ -262,7 +267,7 @@ def setup(root=None, *, engine=None, non_interactive=False, no_login=False,
             code = _quiet_call(shortcut, Path(root) if root is not None else Path(__file__).resolve().parent.parent)
             summary["바로 가기"] = "됨" if code == 0 else "실패(바탕화면에 쓰지 못함)"
 
-        print("[2/7] 쓸 AI 를 고른다")
+        print("[2/6] 쓸 AI 를 고른다")
         selected, interactive = _select(saved, engine=engine, codex=codex, ask=ask, interactive=interactive,
                                         input=input, run=run, which=which)
         if not selected:
@@ -271,12 +276,12 @@ def setup(root=None, *, engine=None, non_interactive=False, no_login=False,
         default = selected[0]
         summary["고른 AI"] = "됨(" + " · ".join(selected) + ")"
         # 도중에 끊겨도 아이콘이 준비를 이어 하도록, 아직 확인하지 않은 단계를 먼저 적는다(쓰던 설치는 적지 않는다).
-        pending = [f"login:{default}", "project"]
+        pending = ["project"]
         if not preferences.save(selected, default, pending=stored()):
             save_failed()
             return 1
 
-        print("[3/7] 고른 AI 의 부품을 넣는다")
+        print("[3/6] 고른 AI 의 부품을 넣는다")
         ready, clients = [], {}
         for chosen in selected:
             requirements = Path(__file__).resolve().parent.parent / f"requirements-{chosen}.txt"
@@ -298,44 +303,20 @@ def setup(root=None, *, engine=None, non_interactive=False, no_login=False,
                 continue
             ready.append(chosen)
 
-        print("[4/7] 로그인을 확인한다")
+        # 로그인은 읽기만 한다. 구독은 총괄 기본값에, 여부는 요약에만 쓴다.
         checks = {}
         for chosen in ready:
-            cli = clients.get(chosen)
-            def status_run(command, **options):
-                nonlocal cli
-                cli = command[0]
-                return run(command, **options)
             spec = find_spec("claude_agent_sdk") if chosen == "claude" else None
-            def check_login():
-                return (doctor._claude_login(status_run, which, spec) if chosen == "claude"
-                        else doctor._codex_login(run, cli))
-            check = check_login()
-            if check.status != "ok" and interactive and not no_login and cli:
-                name = "Claude" if chosen == "claude" else "ChatGPT"
-                print(f"브라우저가 열리면 {name} 구독 계정으로 로그인한다. 끝나면 이 창으로 돌아온다")
-                try:
-                    run([cli, "auth", "login"] if chosen == "claude" else [cli, "login"])
-                except (OSError, subprocess.TimeoutExpired):
-                    pass
-                check = check_login()
-            checks[chosen] = check
-            if check.status == "ok" and chosen == default:
-                pending.remove(f"login:{chosen}")
-        waiting = [e for e in ready if checks[e].status != "ok"]
-        summary["로그인"] = "됨" if default not in waiting else ""
-        if waiting:
-            summary["로그인"] += (" · " if summary["로그인"] else "") + "남음(" + " · ".join(waiting) + ")"
+            checks[chosen] = (doctor._claude_login(run, which, spec) if chosen == "claude"
+                              else doctor._codex_login(run, clients.get(chosen)))
+        waiting = [e for e in selected if e not in checks or checks[e].status != "ok"]
+        summary["로그인"] = "프로그램 화면에서 한다(남음: " + " · ".join(waiting) + ")" if waiting else "됨"
         for chosen in waiting:
-            if chosen != default:
-                name = "GPT" if chosen == "codex" else "Claude"
-                print(f"{name} 로그인은 남았다 — 쓰려면 설치.cmd 를 다시 연다")
-        if interactive and default in waiting:
-            # 프로젝트 단계는 아직 보지 않았다. 로그인 안내만 하고 다음 실행에서 폴더를 고른다.
-            pending.remove("project")
-            return 20
+            print(f"LOGIN_IN_APP:{chosen}")
+        if waiting:
+            print("프로그램이 켜지면 화면의 「로그인」 단추를 누른다")
 
-        print("[5/7] 옵시디언(선택)")
+        print("[4/6] 옵시디언(선택)")
         # 물어 받은 답만 적는다. 사람 없이 지나간 실행은 이번에만 「아니오」다 — 뒤에 사람이 이어 하면 묻는다(1.19.0 F7).
         obsidian = None if ask else saved["obsidian"]
         answer = None
@@ -352,7 +333,7 @@ def setup(root=None, *, engine=None, non_interactive=False, no_login=False,
             _obsidian(run=run, which=which)
         print("다시 고르려면 `설치.cmd ask`를 연다")
 
-        print("[6/7] 게임 프로젝트 폴더와 첫 파일")
+        print("[5/6] 게임 프로젝트 폴더와 첫 파일")
         folder = root if root is not None else projects.last()
         if folder is None and interactive:
             try:
@@ -423,12 +404,12 @@ def setup(root=None, *, engine=None, non_interactive=False, no_login=False,
             if obsidian:
                 print("옵시디언에서 『폴더를 보관함으로 열기』로 게임 폴더의 wiki 를 연다")
 
-        print("[7/7] 프로그램을 켠다")
+        print("[6/6] 프로그램을 켠다")
         if pending:
             summary["화면"] = "남음(설치 준비)"
             return 20
         if not no_open:
-            if _quiet_call(opener or launch.open_project, project, app=True) != 0:
+            if _quiet_call(opener or real_open, project, app=True) != 0:
                 if not interactive:
                     summary["화면"] = "남음(바탕화면의 아이콘으로 연다)"
                     return 0
@@ -437,17 +418,42 @@ def setup(root=None, *, engine=None, non_interactive=False, no_login=False,
             summary["화면"] = "됨"
         return 0
 
-    # Ctrl+C(설치 · 로그인 명령 · 물음 도중)는 사람이 그만둔 것이다 — 트레이스백 대신 멈춤 한 줄과 요약을 찍고 20 으로 끝낸다(1.19.0 검수 M2).
+    # Ctrl+C는 멈춤 안내와 요약을 찍는다. 20은 AI 선택 · 폴더 준비가 남았을 때만 쓴다.
     try:
         code = steps()
         stopped = False
     except KeyboardInterrupt:
-        code, stopped = 20, True
+        code, stopped = (20 if pending else 1), True
     try:
         code = finish(code, stopped)
     except KeyboardInterrupt:
-        return 20
+        return 20 if pending else 1
     if hold and interactive:
+        print(HOLD, flush=True)
+        with contextlib.suppress(EOFError, OSError, KeyboardInterrupt):
+            (wait_key or wait_for_key)()
+    return code
+
+
+def login(engine, *, hold=False, run=None, console=None, wait_key=None) -> int:
+    """공식 CLI가 이 콘솔에서 로그인한다. 인증 자료는 읽거나 기록하지 않는다."""
+    engine = "codex" if engine == "gpt" else engine
+    run = run or doctor.real_login_run
+    code = 1
+    try:
+        cli, missing = doctor.login_cli(engine)
+        if missing:
+            print(f"{missing} 없음 — 설치.cmd 를 다시 돌린다")
+        else:
+            try:
+                run([cli, "auth", "login"] if engine == "claude" else [cli, "login"])
+            except (OSError, subprocess.TimeoutExpired, KeyboardInterrupt):
+                pass
+            code = 0 if doctor.login_status(engine, run=run)["status"] == "ok" else 1
+    except (OSError, ValueError, subprocess.TimeoutExpired, KeyboardInterrupt):
+        pass
+    print(("Claude" if engine == "claude" else "GPT") + " 로그인: " + ("됨" if code == 0 else "안 됨"))
+    if hold and (console or console_input)():
         print(HOLD, flush=True)
         with contextlib.suppress(EOFError, OSError, KeyboardInterrupt):
             (wait_key or wait_for_key)()

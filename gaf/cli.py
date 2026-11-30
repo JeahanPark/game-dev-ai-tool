@@ -150,12 +150,15 @@ def _parser():
     setup = command("setup", "처음 한 번 하는 준비(사람이나 설치를 돕는 AI 도구가 쓴다)")
     setup.add_argument("--engine", choices=("claude", "codex", "both"), help="이 PC에서 쓸 AI")
     setup.add_argument("--non-interactive", action="store_true", help="묻거나 로그인 창을 열지 않는다")
-    setup.add_argument("--no-login", action="store_true", help="로그인 여부만 확인한다")
+    setup.add_argument("--no-login", action="store_true", help="옛 명령 호환용(아무 일도 하지 않는다 — 로그인은 프로그램 화면에서)")
     setup.add_argument("--no-shortcut", action="store_true", help="바로 가기를 만들지 않는다")
     setup.add_argument("--no-open", action="store_true", help="준비 뒤 프로그램을 켜지 않는다")
     setup.add_argument("--codex", action="store_true", help="GPT도 쓴다(옛 인자)")
     setup.add_argument("--ask", action="store_true", help="쓸 AI · 옵시디언 설치를 다시 고른다")
     setup.add_argument("--hold", action="store_true", help="끝난 뒤 창을 닫지 않고 기다린다(아이콘으로 이어 할 때)")
+    login = command("login", "공식 화면에서 AI 구독 계정으로 로그인한다")
+    login.add_argument("engine", choices=("claude", "codex", "gpt"))
+    login.add_argument("--hold", action="store_true", help="끝난 뒤 아무 키나 누를 때까지 기다린다")
     command("doctor", "이 PC가 준비됐는지 본다(엔진 · 로그인 · 프로젝트 파일)")
     voice = command("voice", "이 PC의 음성 인식을 확인하거나 준비한다(사람만 쓴다)")
     voice.add_argument("action", nargs="?", default="status", choices=["status", "setup"])
@@ -1558,6 +1561,8 @@ def main(argv: list[str] | None = None) -> int:
             return firstrun.setup(args.root, no_shortcut=args.no_shortcut, no_open=args.no_open, codex=args.codex,
                                  ask=args.ask, engine=args.engine, non_interactive=args.non_interactive, no_login=args.no_login,
                                  hold=args.hold)
+        if args.command == "login":
+            return firstrun.login(args.engine, hold=args.hold)
         if args.command == "open":
             return launch.open_project(paths.root, browser=None if args.no_browser else launch.webbrowser.open, app=args.app)
         if args.command == "shortcut":

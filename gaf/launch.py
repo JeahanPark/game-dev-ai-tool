@@ -85,6 +85,28 @@ def _python() -> str:
     return sys.executable
 
 
+def real_console_popen(*args, **kwargs):
+    """사람이 누른 로그인 · AI 추가 창을 여는 손. 시험은 가짜 창으로 갈아 끼운다."""
+    return subprocess.Popen(*args, **kwargs)
+
+
+def login_window(engine, *, add=False, popen=None):
+    """보이는 새 콘솔. 세션 환경과 명령 셸을 거치지 않는다."""
+    if engine not in preferences.ENGINES:
+        raise ValueError("모르는 AI다")
+    if sys.platform != "win32":
+        raise OSError("새 콘솔은 Windows에서 연다")
+    python = Path(_python())
+    if python.name.lower().startswith("pythonw"):
+        python = python.with_name("python" + python.name[len("pythonw"):])
+    command = [str(python), "-X", "utf8", "-m", "gaf"]
+    command += ["setup", "--engine", "both"] if add else ["login", engine]
+    return (popen or real_console_popen)(command + ["--hold"],
+        cwd=str(Path(__file__).resolve().parent.parent),
+        creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0x10), close_fds=True,
+        env={key: value for key, value in os.environ.items() if key not in SESSION_ENV})
+
+
 def continue_setup(*, popen=subprocess.Popen) -> int:
     """공용 아이콘에서 남은 준비를 보이는 새 콘솔로 이어 한다."""
     if sys.platform != "win32":
