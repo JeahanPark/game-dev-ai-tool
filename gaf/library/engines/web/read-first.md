@@ -6,6 +6,7 @@ game_engine: web
 source: docs/engine-reference/web/VERSION.md
 ---
 ## 이 참조는 무엇인가
+- 받은 글 여섯에 더해 이 틀에서 쓴 한국어 글 넷이 있다 — 권장 구조 · 서버와 통신 · 배포 · 화면이다. 받은 글이 아니라 본문 첫 줄 알림이 다르다. 그 글의 판은 한 실시간 웹게임 프로젝트가 쓴 것이지 최신판 표가 아니다.
 - `engines/web/` 의 글 6개는 공개 저장소 claude-code-game-studios(v1.3.0 · MIT)의 엔진 참조를 받은 그대로 둔 영어 글이다. 출처와 라이선스는 서랍의 `NOTICE.md` 에 있다.
 - 이 프레임워크에서 브라우저 · 도구 · 라이브러리를 돌려 확인한 글이 아니다. 판 · API · 예제 · 실측 기록은 모두 원문 저자가 한 말이다.
 - 원문은 항목마다 근거 등급을 붙였다. **[S]** 는 그날 1차 출처에서 읽었다, **[M]** 은 실제 기기에서 쟀다, **[J]** 는 출처에 없는 판단이다. 이것도 원문 저자의 주장이지 이 틀의 실측이 아니다.
@@ -59,7 +60,7 @@ source: docs/engine-reference/web/VERSION.md
 
 ## 쓰는 법
 1. 프로젝트의 잠금 파일(`package-lock.json` 등)에서 실제로 설치된 도구 · 라이브러리 판과 Node 판을 먼저 적는다. 대상 브라우저 · 기기도 적는다.
-2. 맡은 일에 필요한 글만 읽는다(도구는 `breaking-changes`, 브라우저 규칙은 `current-best-practices`, 라이브러리는 그 라이브러리 글).
+2. 맡은 일에 필요한 글만 읽는다(도구는 `breaking-changes`, 브라우저 규칙은 `current-best-practices`, 라이브러리는 그 라이브러리 글). 실시간 · 서버가 있는 게임의 구조를 정할 때는 `engines/web/recommended-stack`부터 읽고 맡은 쪽에 따라 `engines/web/server-netcode` · `engines/web/deploy` · `engines/web/client-patterns`를 읽는다.
 3. 참조의 API · 설정 · 예제는 그 판에서 빌드 · 실행해 본 뒤에 쓴다. 브라우저 동작은 대상 브라우저 · 기기에서 본다.
 4. 「사라졌다 · 폐기됐다 · 바꾸는 것이 좋다」를 가른다. 표만 보고 일괄 치환하지 않는다.
 5. 확인하지 못한 것은 보고에 「확인 안 됨」으로 적는다. 보지 못한 브라우저 · 기기도 그렇게 적는다.
@@ -88,3 +89,7 @@ source: docs/engine-reference/web/VERSION.md
 | `engines/web/phaser` | Phaser 3 코드가 4에서 깨지는 곳 · 4.1과 4.2 변경 · 시험에서 게임 돌리기 |
 | `engines/web/pixijs` | v7과 다른 v8 규칙 · 8.10~8.22의 동작 변경 · 시험에서 손으로 돌리기 |
 | `engines/web/threejs` | r177~r186의 이름 변경 · 제거 · 폐기 · r186의 실제 동작 · WebGPURenderer |
+| `engines/web/recommended-stack` | 이 틀에서 쓴 글 — 권장 구조 · 고른 까닭 · 판과 라이선스 · 첫날 순서 |
+| `engines/web/server-netcode` | 이 틀에서 쓴 글 — 서버 권위 · 고정 틱 · 통신 · 보간 · 재접속 · 함정 35개 |
+| `engines/web/deploy` | 이 틀에서 쓴 글 — 한 PC 배포 · 교체 · 되돌림 · 감시 · 비용 · 보안 |
+| `engines/web/client-patterns` | 이 틀에서 쓴 글 — 렌더 · 자산 · 입력 · 소리 · UI · 접근성 · 성능 · 시험 |

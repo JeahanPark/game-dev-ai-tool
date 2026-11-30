@@ -20,7 +20,7 @@
 | `templates/` 문서 틀 | 70 | `.claude/docs/templates/` 의 파일 74개(글 70개 + 웹 게임 시작 틀의 코드 · 설정 파일 4개) 가운데 글 67개 | 한국어로 고쳐 썼다. `feature-map` · `research-brief` · `teardown-brief` 셋은 이 틀에서 쓴 글이다 |
 | `rules/` 규칙 | 21 | `.claude/rules/*.md` 14개 · `.claude/docs/director-gates.md` 와 `director-gates/` 의 28개 | 한국어로 고쳐 썼다(검토 질문 28개는 분야 일곱으로 묶었다) |
 | `genres/` 장르 시트 | 72 | `.claude/genres/chipsets/*.md` 69개 · `.claude/genres/` 의 공통 글 3개 | 한국어로 고쳐 썼다 |
-| `engines/` 엔진 참조 | 52 | `docs/engine-reference/<godot·unity·unreal·web>/` 의 글 48개 | **받은 그대로 둔 영어 글**이다 — 맨 위에 머리말과 알림 한 줄만 붙였다. 엔진마다의 `read-first` 4개는 원문 `VERSION.md` 와 전수검사의 지적을 한국어로 정리한 글이다 |
+| `engines/` 엔진 참조 | 56 | `docs/engine-reference/<godot·unity·unreal·web>/` 의 글 48개와 이 틀에서 쓴 웹 글 4개 | **받은 그대로 둔 영어 글 48개**는 머리말과 알림 한 줄만 붙였다. `read-first` 넷은 원문 `VERSION.md` 와 전수검사의 지적을 한국어로 정리했다. 웹 권장 구조 글 넷은 이 틀에서 썼다 |
 
 ## 고친 것
 
@@ -33,6 +33,8 @@
 - 어떤 파일을 왜 넣고 뺐는지는 이 저장소의 `docs/조사/ccgs-전수/`(파일 794개의 판정)와 `docs/조사/claude-code-game-studios-전수-2026-11-16.md` 에 있다.
 
 ## 이 틀에서 쓴 글
+
+- `engines/web/recommended-stack.md` · `engines/web/server-netcode.md` · `engines/web/deploy.md` · `engines/web/client-patterns.md` — 2026-11-30 이 틀을 만든 쪽의 한 실시간 웹게임 프로젝트에서 겪은 것을 정리했다. 남의 글을 옮기지 않았다. 당시 쓴 판·시험 기록과 이 글의 권장·확인 필요를 나눠 적었다.
 
 - `templates/feature-map.md`(기능 지도) — 머리말 `source` 에 「이 틀에서 쓴 글」이라고 적혀 있다. 위 저장소의 글이 아니다.
 - `procedures/reference-research.md`(레퍼런스 조사) · `templates/research-brief.md`(조사 보고) — 2026-11-27 레퍼런스 조사 기능과 같이 썼다. 절차의 생각은 「모으기는 프로그램이, 판단은 모델이」로 나눈 공개 저장소 last30days 의 구조에서 가져왔다(그 글을 옮기지 않았다).
