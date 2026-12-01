@@ -1303,7 +1303,8 @@ class Server:
             if action == "reset":
                 return await c.reset_role(name)
             if action == "model":               # 사람이 화면에서 그 역할의 모델 · 세기를 바꾼다(빈 글 = 엔진 기본 — 11-24)
-                return c.set_role_model(name, _text(data, "model"), _text(data, "effort"))
+                return c.set_role_model(name, _text(data, "model"), _text(data, "effort"),
+                                        engine=_text(data, "engine") if "engine" in data else None)
             raise RequestError(400, "action은 new · off · on · reset · model 중 하나다")
         if path == "/api/outside":
             return self._outside(c, data)

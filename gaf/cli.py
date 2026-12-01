@@ -293,6 +293,7 @@ def _parser():
         run.add_argument("--" + option, default="", metavar="값")
     run.add_argument("--shell", choices=("bash", "powershell"), default="")
     run.add_argument("--timeout-min", type=float, default=0, metavar="분")
+    run.add_argument("--watch", action="store_true", help="끝나지 않는 감시 — 올릴 때 기다리지 않고 다시 켜면 다시 띄운다")
     command("list", "배경 일 목록을 본다", actions)
     out = command("out", "배경 일 출력의 끝을 본다", actions)
     out.add_argument("job", metavar="번호")
@@ -1033,7 +1034,7 @@ def _tool_request(args):
     if command == "job":
         if args.action == "run":
             return "job_run", {"command": _body(args.job_command, args.file), "name": args.name, "cwd": args.cwd,
-                               "shell": args.shell, "timeout_min": args.timeout_min}
+                               "shell": args.shell, "timeout_min": args.timeout_min, **({"watch": True} if args.watch else {})}
         if args.action == "list":
             return "jobs", {}
         if args.action == "out":

@@ -43,7 +43,7 @@ pre{font-size:calc(13px*var(--u));white-space:pre-wrap;overflow-wrap:anywhere;ba
 .side-nav{padding:2px 8px 10px;border-bottom:1px solid var(--line);display:grid;gap:2px}
 .nav-row{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border-color:transparent;background:none;padding:6px 10px;color:var(--soft)}
 .side-list{flex:1;overflow:auto;padding:8px 8px 12px;min-height:0}
-.group{display:flex;align-items:center;gap:10px;padding:14px 10px 6px;font-size:calc(13px*var(--u))}.group span:last-child{color:var(--muted)}
+.group{display:flex;align-items:center;gap:10px;padding:14px 10px 6px;font-size:calc(13px*var(--u))}.group span:last-child{color:var(--muted)}.team-head{padding:6px 10px 2px 26px;font-size:calc(12px*var(--u));color:var(--muted)}
 .row{display:flex;align-items:center;border-radius:10px;margin:1px 0}.row:hover{background:var(--hover)}.row.current{background:var(--pick)}
 .pick{flex:1;min-width:0;display:flex;align-items:center;gap:10px;text-align:left;border:0;background:none;padding:7px 4px 7px 10px;border-radius:10px;min-height:44px}.pick:hover:not(:disabled){background:none}
 .avatar{position:relative;width:calc(26px*var(--u));height:calc(26px*var(--u));border-radius:7px;display:grid;place-items:center;font-size:calc(13px*var(--u));font-weight:700;color:#111;flex:none}
@@ -223,7 +223,7 @@ dialog[open]{display:flex;flex-direction:column}.dialog-head{display:flex;align-
 <dialog id="settings" aria-labelledby="settings-title"><div class="dialog-head"><h2 id="settings-title">설정</h2><button type="button" data-close="settings">닫기</button></div><div class="dialog-body"><p id="settings-error" class="message" role="status"></p><section id="settings-login-section" hidden><h3>AI 로그인</h3><div id="settings-login"></div></section><h3>사용량</h3><div id="settings-limits"></div><h3>역할</h3><div id="settings-roles"></div><section id="settings-outside-section" hidden><h3>프로젝트 밖 폴더</h3><p id="settings-outside-note" class="muted"></p><div id="settings-outside"></div><form id="outside-form" class="form" hidden><div class="pick-row"><input id="outside-name" maxlength="30" placeholder="이름(예: 그림)" aria-label="프로젝트 밖 폴더의 이름"><input id="outside-about" maxlength="200" placeholder="설명(선택)" aria-label="이름의 설명"><button type="submit">이름 더하기</button></div></form></section><h3>원격 기기</h3><div id="settings-remote"></div><section id="settings-voice"><h3>음성 입력</h3><p id="voice-status"></p><form id="voice-form" class="form"><label for="voice-key">GPT 로 받아쓰기 — OpenAI API 키(넣은 값은 다시 보이지 않는다)</label><div class="pick-row"><input id="voice-key" type="password" autocomplete="off" placeholder="sk-…"><button id="voice-save" type="submit">저장</button><button id="voice-clear" type="button" hidden>지우기</button></div><p class="muted">ChatGPT Pro 구독이면 ChatGPT 설정 → Billing 에서 API 크레딧을 받고 API 키를 만든다. 키를 넣으면 말을 마칠 때 목소리를 OpenAI 로 보내 받아쓴다.</p><p id="voice-error" class="message" role="status"></p></form></section><section id="settings-app" hidden><h3>앱으로 쓰기</h3><p id="app-status" role="status"></p><button id="app-install" type="button" hidden>홈 화면에 앱으로 설치</button></section><section id="settings-program" hidden><h3>프로그램</h3><p>창을 닫아도 AI 는 뒤에서 계속 일한다. 다 끄려면 아래 단추를 누른다.</p><button id="program-shutdown" type="button" class="danger">프로그램 끄기</button><button id="program-after-work" type="button">일이 끝나면 끄기</button><p id="program-update" role="status" hidden></p><button id="program-cancel" type="button" hidden>취소</button></section><section id="settings-tools-section" hidden><h3>외부 도구</h3><div id="settings-tools"></div><div id="tool-editor"></div><p id="tools-error" class="message" role="status"></p></section></div></dialog>
 <dialog id="custom-edit" aria-labelledby="custom-title"><div class="dialog-head"><h2 id="custom-title">Custom</h2><button id="custom-close" type="button">닫기</button></div><form id="custom-form" class="dialog-body form"><p id="custom-path" class="muted"></p><p>도구 이름 대신 할 일만 적는다 — 예: 배경음악은 Suno 로 · Claude · GPT 둘 다 알아듣게</p><label for="custom-text">추가할 글(20,000자까지)</label><textarea id="custom-text" maxlength="20000"></textarea><p class="muted">비우고 저장하면 Custom 파일을 지운다.</p><p id="custom-error" class="message" role="status"></p><div class="actions"><button id="custom-save" type="submit" class="primary">저장</button></div></form></dialog>
 <dialog id="projects" aria-labelledby="projects-title"><div class="dialog-head"><h2 id="projects-title">프로젝트</h2><button type="button" data-close="projects">닫기</button></div><div class="dialog-body"><p id="projects-error" class="message" role="status"></p><div id="project-list"></div><button id="project-new-open" type="button" hidden>+ 새 프로젝트</button><form id="project-new-form" class="form" hidden><h3>새 프로젝트</h3><label class="kind"><input id="project-new-existing" type="radio" name="project-new-kind" checked>이미 있는 게임 폴더</label><label class="kind"><input id="project-new-fresh" type="radio" name="project-new-kind">새 폴더로 시작</label><div id="project-new-name-box" class="form" hidden><label for="project-new-name">프로젝트 이름(폴더 이름이 된다)</label><input id="project-new-name" maxlength="60" autocomplete="off" placeholder="예: 내게임"></div><label id="project-new-path-label" for="project-new-path">게임 폴더</label><div class="pick-row"><input id="project-new-path" autocomplete="off" placeholder="예: C:\Games\내게임"><button id="project-new-pick" type="button">폴더 고르기</button></div><p class="muted">이 폴더 안에서 AI 가 파일을 읽고 고친다. gaf.json · team · wiki 가 생긴다(이미 준비된 폴더면 그대로 연다).</p><p id="project-new-error" class="message" role="status"></p><div class="actions"><button id="project-new-save" type="submit" class="primary">만들기</button></div></form></div></dialog>
-<dialog id="model-set" aria-labelledby="model-set-title"><div class="dialog-head"><h2 id="model-set-title">모델 · 세기</h2><button type="button" data-close="model-set">닫기</button></div><form id="model-set-form" class="dialog-body form"><label for="model-set-text">모델</label><input id="model-set-text" maxlength="80" autocomplete="off" placeholder="모델 이름(비우면 엔진 기본)"><label for="model-set-effort">세기(effort)</label><select id="model-set-effort"></select><p class="muted">다음 답부터 쓴다. 모델을 바꾸면 그 역할은 새 대화로 시작한다.</p><p id="model-set-error" class="message" role="status"></p><button id="model-set-save" type="submit" class="primary">저장</button></form></dialog><dialog id="role-new" aria-labelledby="role-new-title"><div class="dialog-head"><h2 id="role-new-title">새 역할</h2><button type="button" data-close="role-new">닫기</button></div><form id="role-new-form" class="dialog-body form"><label for="role-new-name">이름</label><input id="role-new-name" maxlength="40" autocomplete="off" placeholder="예: 레벨"><label id="role-new-template-label" for="role-new-template">서랍에서 고르기</label><select id="role-new-template"><option value="">직접 쓰기</option></select><label for="role-new-duty">하는 일</label><textarea id="role-new-duty" placeholder="예: 스테이지 배치와 난이도 곡선을 만든다"></textarea><details><summary>더 정하기(비워 두면 기본값)</summary><div><label for="role-new-engine">엔진</label><select id="role-new-engine"></select><label for="role-new-model">모델</label><input id="role-new-model" autocomplete="off"><label for="role-new-effort">세기</label><select id="role-new-effort"></select><label for="role-new-write">쓰기 범위(한 줄에 하나 · 예: docs/레벨/**)</label><textarea id="role-new-write"></textarea></div></details><p id="role-new-error" class="message" role="status"></p><div class="actions"><button class="primary" type="submit">만들기</button></div></form></dialog>
+<dialog id="model-set" aria-labelledby="model-set-title"><div class="dialog-head"><h2 id="model-set-title">모델 · 세기</h2><button type="button" data-close="model-set">닫기</button></div><form id="model-set-form" class="dialog-body form"><p id="model-set-fallback" class="muted" hidden></p><label for="model-set-text">모델</label><input id="model-set-text" maxlength="80" autocomplete="off" placeholder="모델 이름(비우면 엔진 기본)"><label for="model-set-effort">세기(effort)</label><select id="model-set-effort"></select><p class="muted">다음 답부터 쓴다. 모델을 바꾸면 그 역할은 새 대화로 시작한다.</p><p id="model-set-error" class="message" role="status"></p><button id="model-set-save" type="submit" class="primary">저장</button></form></dialog><dialog id="role-new" aria-labelledby="role-new-title"><div class="dialog-head"><h2 id="role-new-title">새 역할</h2><button type="button" data-close="role-new">닫기</button></div><form id="role-new-form" class="dialog-body form"><label for="role-new-name">이름</label><input id="role-new-name" maxlength="40" autocomplete="off" placeholder="예: 레벨"><label id="role-new-template-label" for="role-new-template">서랍에서 고르기</label><select id="role-new-template"><option value="">직접 쓰기</option></select><label for="role-new-duty">하는 일</label><textarea id="role-new-duty" placeholder="예: 스테이지 배치와 난이도 곡선을 만든다"></textarea><details><summary>더 정하기(비워 두면 기본값)</summary><div><label for="role-new-engine">엔진</label><select id="role-new-engine"></select><label for="role-new-model">모델</label><input id="role-new-model" autocomplete="off"><label for="role-new-effort">세기</label><select id="role-new-effort"></select><label for="role-new-write">쓰기 범위(한 줄에 하나 · 예: docs/레벨/**)</label><textarea id="role-new-write"></textarea></div></details><p id="role-new-error" class="message" role="status"></p><div class="actions"><button class="primary" type="submit">만들기</button></div></form></dialog>
 <dialog id="image-view" aria-label="그림 크게 보기"><div class="dialog-head"><span>그림</span><div class="zoom-bar" role="group" aria-label="그림 확대"><button type="button" id="zoom-out" aria-label="작게 보기">−</button><span id="zoom-label" aria-live="polite">맞춤</span><button type="button" id="zoom-in" aria-label="크게 보기">+</button><button type="button" id="zoom-fit">맞춤</button><button type="button" id="zoom-real">원래 크기</button></div><button type="button" data-close="image-view">닫기</button></div><div class="dialog-body" id="image-box"><img id="large-image" alt="크게 보는 그림" draggable="false"></div></dialog>
 <dialog id="role-info" aria-labelledby="role-info-title"><div class="dialog-head"><h2 id="role-info-title">역할 정보</h2><button type="button" data-close="role-info">닫기</button></div><div class="dialog-body"><p id="role-info-error" class="message" role="status"></p><div id="role-info-body" class="role-info"></div></div></dialog>
 <dialog id="job-output" aria-labelledby="job-title"><div class="dialog-head"><h2 id="job-title">배경 일 출력</h2><button type="button" data-close="job-output">닫기</button></div><div class="dialog-body"><pre id="job-text"></pre><button id="job-reload" type="button">새로 읽기</button><p id="job-error" class="message" role="status"></p></div></dialog>
@@ -343,7 +343,7 @@ function player(kind, path) {
   if (kind === 'video') view.setAttribute('playsinline', '');
   view.src = fileURL(path); return view;
 }
-// ── 모델 · 세기 바꾸기(11-24 사용자) — 목록은 그 역할의 엔진에서 읽는다(모델마다 되는 세기가 다르다) ──
+// ── 모델 · 세기 바꾸기 — 원래 설정과 이 PC 의 다른 엔진을 함께 고른다(1.25.1) ──
 // 1.11.0: 입력칸의 모델 줄이 단추다 — 누르면 그 자리에 고르는 메뉴가 뜬다(Claude 처럼 · 사용자 「바꾸기도 너무 별론데」).
 // 세기는 누르면 바로 바뀌고, 모델은 한 번 더 눌러야 바뀐다(그 역할이 새 대화로 시작한다). 목록을 못 읽은 엔진만 창에서 글로 적는다.
 let modelSet = null;
@@ -352,32 +352,43 @@ async function modelMenu() {
   if (menuAnchor === anchor) return closeMenu(true);
   closeMenu();
   let set; try { set = modelSet = await api('/api/models?role=' + encodeURIComponent(role.name)); } catch (error) { message(error.message); return; }
-  if (!set.models.length) {
+  const fallback = set.fallback ? `지금은 ${set.model || '엔진 기본'} 한도로 ${{codex:'GPT',claude:'Claude'}[set.fallback.engine] || set.fallback.engine} · ${set.fallback.model || '기본'}로 대신 돈다 — 여기서 고르는 것은 원래 설정이다` : '';
+  const manual = () => {
+    closeMenu();
+    $('model-set-fallback').textContent = fallback; $('model-set-fallback').hidden = !fallback;
     $('model-set-text').value = set.model;
     $('model-set-effort').replaceChildren(new Option('엔진 기본', ''), ...set.efforts.map(e => new Option(e, e)));
     $('model-set-effort').value = set.efforts.includes(set.effort) ? set.effort : '';
     $('model-set-error').textContent = ''; $('model-set-title').textContent = role.name + ' — 모델 · 세기'; $('model-set').showModal(); return;
-  }
+  };
+  if (!set.models.length && !(set.others || []).some(other => other.models.length)) return manual();
   const items = $('menu-items'), efforts = id => (set.models.find(m => m.id === id) || set).efforts;
-  const apply = async (model, effort) => {
+  const apply = async (model, effort, engine) => {
     closeMenu();
-    try { await api('/api/role', {action:'model', name:set.role, model, effort}); scheduleState(); } catch (error) { message(error.message); }
+    try { await api('/api/role', {action:'model', name:set.role, model, effort, ...(engine ? {engine} : {})}); scheduleState(); } catch (error) { message(error.message); }
   };
   const pick = (text, on, action, cls) => {
     const b = button(text, action, cls + (on ? ' on' : '')); b.setAttribute('role', 'menuitemradio'); b.setAttribute('aria-checked', on ? 'true' : 'false'); return b;
   };
   const list = node('div', null, 'menu-list');             // 모델이 많으면 이 칸만 내려 본다 — 세기 줄은 늘 보인다(1.11.1)
+  if (fallback) items.append(node('p', fallback, 'menu-head'));
   items.append(node('p', role.name + ' — 모델', 'menu-head'), list);
-  for (const m of set.models.some(m => m.id === set.model) ? set.models : [...set.models, {id:set.model, name:set.model || '엔진 기본'}]) {
-    const on = m.id === set.model;
-    const b = pick(m.name, on, () => {
-      if (on) return closeMenu(true);
-      if (b.armed) return apply(m.id, efforts(m.id).includes(set.effort) ? set.effort : '');
-      b.armed = true; b.textContent = '한 번 더 누르면 ' + m.name + ' 로 바꾼다 — 이 역할은 새 대화로 시작한다';
-    }, 'menu-item');
-    if (m.note) b.append(node('small', m.note));
-    list.append(b);
+  const own = set.models.some(m => m.id === set.model) ? set.models : [...set.models, {id:set.model, name:set.model || '엔진 기본'}];
+  for (const group of [{...set, models:own}, ...(set.others || [])]) {
+    const other = group.engine !== set.engine;
+    if (other) list.append(node('p', group.label + ' 로 바꾸기', 'menu-head'));
+    for (const m of group.models) {
+      const on = !other && m.id === set.model;
+      const b = pick(m.name, on, () => {
+        if (on) return closeMenu(true);
+        if (b.armed) return apply(m.id, (m.efforts || group.efforts).includes(set.effort) ? set.effort : '', other ? group.engine : undefined);
+        b.armed = true; b.textContent = '한 번 더 누르면 ' + m.name + ' 로 바꾼다 — ' + (other ? '엔진이 바뀌고 ' : '') + '이 역할은 새 대화로 시작한다';
+      }, 'menu-item');
+      if (m.note) b.append(node('small', m.note));
+      list.append(b);
+    }
   }
+  if (!set.models.length) list.append(button('모델 직접 적기', manual, 'menu-item'));
   items.append(node('p', '세기 — 다음 답부터 쓴다', 'menu-head'));
   const row = node('div', null, 'menu-row');
   for (const e of ['', ...efforts(set.model)]) row.append(pick(e || '기본', e === set.effort, () => e === set.effort ? closeMenu(true) : apply(set.model, e), 'menu-chip'));
@@ -830,6 +841,11 @@ function groupHead(group) {
   if (!head) { head = node('div', null, 'group'); head.append(node('span', null, 'ring ' + group), node('span', statusWords[group])); groupNodes.set(group, head); }
   return head;
 }
+function teamHead(group, lead) {
+  let head = groupNodes.get(group + '\n' + lead);
+  if (!head) { head = node('div', lead + ' 팀', 'team-head'); groupNodes.set(group + '\n' + lead, head); }
+  return head;
+}
 function updateRoles() {
   const pending = pendingNames(), box = $('roles'), wanted = [], grouped = new Map(groupOrder.map(group => [group, []]));
   const names = new Set(state.roles.map(r => r.name)); let elsewhere = 0;
@@ -852,13 +868,20 @@ function updateRoles() {
     if (status === 'need' && role.name !== selected) elsewhere++;
   }
   for (const group of groupOrder) {
-    const rows = grouped.get(group), children = new Map();
+    // 팀장이 다른 상태 묶음에 있는 팀원은 「<팀장> 팀」 머리 밑에 모은다 — 이름 차례로 흩어져 앞 역할의 팀원처럼 보였다(1.25.1 · 12-01 사용자 「야 이상하게 보이는데?」)
+    const rows = grouped.get(group), children = new Map(), apart = new Map();
     for (const role of state.roles) if (role.under) {
       const row = roleNodes.get(role.name).row, parent = roleNodes.get(role.under)?.row;
-      if (rows.includes(row) && rows.includes(parent)) { if (!children.has(parent)) children.set(parent, []); children.get(parent).push(row); }
+      if (!rows.includes(row)) continue;
+      const map = rows.includes(parent) ? children : apart, key = rows.includes(parent) ? parent : role.under;
+      if (!map.has(key)) map.set(key, []); map.get(key).push(row);
     }
-    const moved = new Set([...children.values()].flat());
-    if (rows.length) wanted.push(groupHead(group), ...rows.filter(r => !moved.has(r)).flatMap(r => [r, ...(children.get(r) || [])]));
+    const moved = new Set([...children.values(), ...apart.values()].flat());
+    if (rows.length) wanted.push(groupHead(group), ...rows.flatMap(r => {
+      if (!moved.has(r)) return [r, ...(children.get(r) || [])];
+      const team = [...apart].find(([, list]) => list[0] === r);
+      return team ? [teamHead(group, team[0]), ...team[1]] : [];
+    }));
   }
   const focused = document.activeElement;
   wanted.forEach((element, index) => { if (box.children[index] !== element) box.insertBefore(element, box.children[index] || null); });
@@ -944,7 +967,8 @@ function updateComposer() {
   $('image-add').hidden = !lead; $('image-add').disabled = sending; $('image-files').disabled = sending || !lead; $('attachments').hidden = !lead;
   $('attachments').querySelectorAll('button').forEach(b => { b.disabled = sending; });
   // 폰 폭에서는 엔진 이름을 뺀다(모델 이름에 드러난다) — 모델 줄 · 마이크 · 보내기가 한 줄에 들어오게(1.11.2)
-  $('model').textContent = role ? [phone.matches && role.model ? '' : role.engine, role.model, role.effort].filter(Boolean).join(' · ') : ''; $('model-edit').hidden = !role;
+  $('model').textContent = role ? (role.model_label ? [phone.matches ? '' : ({codex:'GPT',claude:'Claude'}[role.engine] || role.engine), role.model_label, role.effort].filter(Boolean).join(' · ')
+    : [phone.matches && role.model ? '' : role.engine, role.model, role.effort].filter(Boolean).join(' · ')) : ''; $('model-edit').hidden = !role;
   sendOrStop();
 }
 // 보내기와 멈춤은 한 자리의 단추다(Claude Code 와 같게 · 11-24): 일하는 중이고 보낼 것이 없으면 멈춤, 아니면 보내기.
@@ -1661,7 +1685,7 @@ function updateNow() {           // 「일」 맨 위의 지금 모습 — 받�
   if (role.status === 'working' && role.now) rows.push(['지금', role.now]);
   if (role.reason) rows.push(['까닭', role.reason]);
   if (role.slots) rows.push(['자리', role.slots]);          // 1.24.0: 자리를 기다릴 때 누가 쓰는 중인지
-  rows.push(['엔진', [role.engine, role.model].filter(Boolean).join(' · '), role.switched ? switchedText(role) : '']);
+  rows.push(['엔진', [role.model_label ? ({codex:'GPT',claude:'Claude'}[role.engine] || role.engine) : role.engine, role.model_label || role.model].filter(Boolean).join(' · '), role.switched ? switchedText(role) : '']);
   if (role.context_pct != null) rows.push(['문맥', role.context_pct + '%']);
   if (role.queue) rows.push(['줄', role.queue + '개']);
   rows.push(['쓰기', (role.write || []).join(', ') || '없음']);
@@ -1771,7 +1795,7 @@ async function refreshDetail() {
 function jobStatus(job) {
   const seconds = Math.max(0, Math.floor((job.seconds || 0) + (job.status === 'running' ? elapsedSeconds() : 0)));
   const word = job.reason || {running:'도는 중', done:'끝(종료 0)', failed:'실패(종료 ' + job.code + ')', stopped:'멈춤', timeout:'시간 넘김', interrupted:'중단'}[job.status] || job.status;
-  return word + ' · ' + seconds + (job.status === 'running' ? '초째' : '초');
+  return word + ' · ' + seconds + (job.status === 'running' ? '초째' : '초') + (job.watch ? ' · 감시' : '');
 }
 function jobCard(job) {
   const box = node('div', null, 'card job-card'); box.dataset.job = job.id;

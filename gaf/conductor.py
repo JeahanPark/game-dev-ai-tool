@@ -25,7 +25,7 @@ import sys
 import tempfile
 import time
 from collections import deque
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Sequence
@@ -632,6 +632,7 @@ class Conductor(rea_host.ReaHost):
         self._restore_decisions(previous.get("decisions"))
         kept = previous.get("artifacts")
         self._artifacts = [item for item in kept if isinstance(item, dict)][:50] if isinstance(kept, list) else []
+        self._restore_limits(previous.get("limit_seen"))
         self._reload_roles(announce=False)
         # 로그인 확인은 뜨는 것을 오래 붙잡지 않는다 — 보통 1초 안에 끝난다(이 PC 실측 0.07 · 0.25초). 확인 명령이 멈추면
         # (한 번의 기다림이 30초다) 뜨기를 기다리는 쪽이 「뜨지 않았다」고 끝내므로, 상한까지만 기다리고 나머지는 뒤에서 끝낸다.
@@ -647,8 +648,9 @@ class Conductor(rea_host.ReaHost):
         self._refresh_usage_cache()
         self._recover()
         self._program_updated(previous)
-        self._restore_jobs(previous.get("jobs"))
+        watches = self._restore_jobs(previous.get("jobs"))
         shutil.rmtree(self.paths.state_dir / "research" / "tmp", ignore_errors=True)     # 꺼지며 중단된 조사가 일하던 폴더
+        await self._restart_watches(watches)
         self._write_state()
         if self._tick_seconds:
             self._ticker = asyncio.get_running_loop().create_task(self._tick_loop(), name="gaf-ticker")
@@ -1570,35 +1572,42 @@ class Conductor(rea_host.ReaHost):
         self._touch()
         return {"ok": True, "role": name, "off": bool(off)}
 
-    def set_role_model(self, name, model, effort) -> dict:
+    def set_role_model(self, name, model, effort, engine=None) -> dict:
         """사람이 화면에서 역할의 모델 · 세기를 바꾼다 — 역할 글 머리말에 적는다(빈 글 = 엔진이 제 기본을 쓴다).
 
         도는 턴은 그대로 두고 다음 턴부터 쓴다. 모델이 바뀌면 다음 턴은 새 대화로 열린다(`_resume_decision` — 11-24 사용자).
         """
-        name, model, effort = str(name or "").strip(), str(model or "").strip(), str(effort or "").strip()
+        name = str(name or "").strip()
         w = self._workers.get(name)
         if w is None:
             return {"ok": False, "error": f"없는 역할이다: {name}"}
-        efforts = getattr(self.engines.get(w.role.engine), "efforts", EFFORTS)
+        primary = w.role_file or w.role
+        if engine is not None:
+            if not isinstance(engine, str):
+                return {"ok": False, "error": "engine 은 글이어야 한다"}
+            if engine.strip() != primary.engine:
+                # 사람의 화면 길은 by 를 주지 않는다 — 총괄 자신도 바꿀 수 있다.
+                return self.set_role(name, engine=engine, model=model, effort=effort)
+        model, effort = str(model or "").strip(), str(effort or "").strip()
+        efforts = getattr(self.engines.get(primary.engine), "efforts", EFFORTS)
         if effort and effort not in efforts:
             return {"ok": False, "error": f"모르는 세기다: {effort} ({' · '.join(efforts)})"}
-        model, error, note = self._resolve_model(w.role.engine, model)
+        model, error, note = self._resolve_model(primary.engine, model)
         if error:
             return {"ok": False, "error": error}
         # 엔진에서 읽은 목록에 있는 모델이면 그 모델이 되는 세기만 받는다(Luna 의 ultra · 세기가 없는 Haiku 4.5 — 조용히 내려가지 않게)
-        known = next((item for item in self.known_models(w.role.engine) if item["id"] == model), None)
+        known = next((item for item in self.known_models(primary.engine) if item["id"] == model), None)
         if known is not None and effort and effort not in known["efforts"]:
             return {"ok": False, "error": f"{known['name']} 은(는) 세기 {effort} 를 쓰지 못한다"
                                           f"({' · '.join(known['efforts']) or '세기를 받지 않는 모델이다'})"}
-        problem = self._save_header(w.role, {"model": model, "effort": effort})      # 총괄의 set_role 과 같은 확인(검수 M1)
+        problem = self._save_header(primary, {"model": model, "effort": effort})
         if problem:
             return {"ok": False, "error": problem}
-        w.role.model, w.role.effort = model, effort
-        w.role.meta.update(model=model, effort=effort)
-        self.store.emit("role.changed", role=name, engine=w.role.engine, model=model, effort=effort, off=w.role.off)
+        self._reload_roles(announce=False)          # 대체 중에도 원래 설정만 고친다. 도는 세션은 다음 글의 경계에서 바꾼다.
+        self.store.emit("role.changed", role=name, engine=primary.engine, model=model, effort=effort, off=primary.off)
         self._touch()
         return {"ok": True, "role": name, "model": model, "effort": effort,
-                "label": model_names.label(self.known_models(w.role.engine), model), **({"note": note} if note else {})}
+                "label": model_names.label(self.known_models(primary.engine), model), **({"note": note} if note else {})}
 
     def _save_header(self, role: Role, values: dict[str, str]) -> str:
         """역할 글 머리말의 engine · model · effort 를 고쳐 쓰고 그 역할을 다시 읽어 본다 → 됐으면 빈 글 · 아니면 까닭 한 줄.
@@ -1735,7 +1744,7 @@ class Conductor(rea_host.ReaHost):
                 "label": model_names.label(self.known_models(target), model), **({"warning": warning} if warning else {})}
 
     async def role_models(self, name) -> dict:
-        """그 역할의 엔진이 고를 수 있는 모델과 모델마다 되는 세기 — 엔진에 한 번 물어 기억한다(글을 보내지 않는다).
+        """원래 역할의 모델 · 세기와 이 PC 에서 고를 수 있는 다른 엔진의 모델 — 한 번 물어 기억한다(글을 보내지 않는다).
 
         못 읽으면 models 가 빈 목록이다 — 화면은 모델을 글로 적게 하고 세기는 엔진의 목록을 보인다.
         """
@@ -1743,20 +1752,30 @@ class Conductor(rea_host.ReaHost):
         w = self._workers.get(name)
         if w is None:
             return {"ok": False, "error": f"없는 역할이다: {name}"}
-        engine = self.engines.get(w.role.engine)
-        models = self._models.get(w.role.engine)
-        if models is None:
-            reader, models = getattr(engine, "list_models", None), []
-            if reader is not None:
-                try:
-                    models = list(await reader(SessionSpec(role=name, cwd=self.paths.root,
-                                                           env={**self.session_env, "GAF_ROLE": name})))
-                except Exception:  # noqa: BLE001 — 못 읽으면 글로 적게 한다
-                    models = []
-            if models:
-                self._models[w.role.engine] = models
-        return {"ok": True, "role": name, "engine": w.role.engine, "model": w.role.model, "effort": w.role.effort,
-                "efforts": list(getattr(engine, "efforts", EFFORTS)), "models": models}
+
+        async def menu(engine_name):
+            engine = self.engines.get(engine_name)
+            models = self.known_models(engine_name)
+            if not models and engine_name not in self._models:
+                reader = getattr(engine, "list_models", None)
+                if reader is not None:
+                    try:
+                        models = list(await reader(SessionSpec(role=name, cwd=self.paths.root,
+                                                               env={**self.session_env, "GAF_ROLE": name})))
+                    except Exception:  # noqa: BLE001 — 못 읽으면 빈 목록. 계정에서 나중에 받은 known_models 는 계속 쓴다.
+                        models = []
+                    self._models[engine_name] = models
+            return {"engine": engine_name, "efforts": list(getattr(engine, "efforts", EFFORTS)), "models": models}
+
+        primary = w.role_file or w.role
+        own = await menu(primary.engine)
+        others = [{**await menu(engine), "label": ENGINE_NAMES.get(engine, engine)}
+                  for engine in self.choosable_engines()
+                  if engine != primary.engine and self.engines[engine].available()[0]]
+        fallback = ({"fallback": {"engine": w.role.engine, "model": w.role.model}}
+                    if w.role.engine != primary.engine else {})
+        return {"ok": True, "role": name, **own, "model": primary.model, "effort": primary.effort,
+                "others": others, **fallback}
 
     async def reset_role(self, name) -> dict:
         """「새로 시작」: 인계를 지난-인계로 옮기고 세션을 비운다."""
@@ -2303,9 +2322,11 @@ class Conductor(rea_host.ReaHost):
                     continue
         return copied
 
-    async def job_start(self, command, *, sender, name="", cwd="", shell="", timeout_min=0) -> dict:
+    async def job_start(self, command, *, sender, name="", cwd="", shell="", timeout_min=0, watch=False) -> dict:
+        if type(watch) is not bool:
+            return {"ok": False, "error": "watch 는 참 · 거짓으로 준다"}
         w = self._lead()
-        if w is None or sender != w.name:
+        if w is None or w.role.off or sender != w.name:
             return {"ok": False, "error": "이 명령은 총괄 세션이 쓴다"}
         engine = self.engines.get(w.role.engine)
         if getattr(engine, "narrows", False):
@@ -2344,6 +2365,8 @@ class Conductor(rea_host.ReaHost):
         except (OSError, ValueError, TypeError):
             return {"ok": False, "error": "cwd 는 있는 폴더로 준다"}
         # 문을 다른 스레드에서 보는 사이 멈췄을 수 있다. 여기부터 기록까지는 기다림 없이 한다.
+        if self._lead() is not w or w.role.off:
+            return {"ok": False, "error": "총괄이 없거나 꺼져 있다 — 배경 일을 띄우지 않았다"}
         if w.busy and w.stop_requested and not self._closing:
             return {"ok": False, "error": "멈춘 턴이다 — 배경 일을 띄우지 않았다"}
         if self._closing or not self._started:
@@ -2365,7 +2388,7 @@ class Conductor(rea_host.ReaHost):
         self._job_n += 1
         self._jobs[job_id] = {"id": job_id, "role": sender, "name": _brief(name or command[:40], 80), "command": command,
             "shell": shell, "cwd": self._rel(folder), "status": "running", "pid": handle.pid, "code": None,
-            "started_at": self._iso(), "finished_at": None, "seconds": 0, "timeout_min": timeout_min,
+            "started_at": self._iso(), "finished_at": None, "seconds": 0, "timeout_min": timeout_min, "watch": watch,
             "stopped_by": None, "hops": self._hops(sender)[0], "noticed": False}
         self._job_handles[job_id] = handle
         self._job_since[job_id] = self.clock()
@@ -2555,6 +2578,7 @@ class Conductor(rea_host.ReaHost):
     def _restore_jobs(self, saved):
         self._jobs = {}
         interrupted = []
+        watches = {}
         statuses = {"running", "done", "failed", "stopped", "timeout", "interrupted"}
         fields = ("id", "role", "name", "command", "shell", "cwd", "status", "pid", "code", "started_at",
                   "finished_at", "seconds", "timeout_min", "stopped_by", "hops", "noticed")
@@ -2567,6 +2591,7 @@ class Conductor(rea_host.ReaHost):
                     or type(row.get("pid")) is not int or row["pid"] <= 0
                     or type(row.get("hops")) is not int or row["hops"] < 0
                     or type(row.get("noticed")) is not bool
+                    or type(row.get("watch", False)) is not bool
                     or any(type(row.get(key)) not in (int, float) or not 0 <= row[key] <= 1e308 or not math.isfinite(row[key])
                            for key in ("seconds", "timeout_min"))
                     or row.get("code") is not None and type(row["code"]) is not int
@@ -2580,13 +2605,21 @@ class Conductor(rea_host.ReaHost):
                     datetime.fromisoformat(row["finished_at"])
             except ValueError:
                 continue
-            row = {**{key: row[key] for key in fields}, "reason": row.get("reason") if isinstance(row.get("reason"), str) else ""}
+            row = {**{key: row[key] for key in fields}, "watch": row.get("watch", False),
+                   "reason": row.get("reason") if isinstance(row.get("reason"), str) else ""}
             was_running = row["status"] == "running"
+            # 정상 종료도 _stop_jobs 가 중단으로 적는다. 그때 막 끈 감시만 되살린다 — 실패한 복구 · 사람이 멈춘 것은 제외한다.
+            restart = row["watch"] and (was_running or (row["status"] == "interrupted"
+                       and row["stopped_by"] == "지휘자" and not row["noticed"]))
             if was_running:
                 row.update(status="interrupted", finished_at=self._iso(), stopped_by="지휘자", noticed=False)
             self._jobs[row["id"]] = row
             self._job_n = max(self._job_n, int(row["id"][2:]))
-            if row["status"] == "interrupted" and not row["noticed"]:
+            watches.pop(row["id"], None)
+            if restart:
+                watches[row["id"]] = row
+                row["noticed"] = True
+            elif row["status"] == "interrupted" and not row["noticed"]:
                 text = f"{row['id']}({row['name']})"
                 if was_running and os.name != "nt":
                     text += f" — 프로세스(pid {row['pid']})가 남아 있을 수 있다"
@@ -2597,7 +2630,24 @@ class Conductor(rea_host.ReaHost):
             names = ", ".join(interrupted)
             self._system_chat("지휘자가 다시 떴다. 중단된 배경 일: " + names)
             self._lead_memo.append("지휘자가 꺼졌다 켜지면서 이 배경 일들이 중단됐다: " + names +
-                                   ". 사람이 다시 하라고 하기 전에는 다시 띄우지 않는다.")
+                                   ". 사람이 다시 하라고 하기 전에는 다시 띄우지 않는다. "
+                                   "끝나지 않는 감시(무엇이 일어날 때까지 지켜보는 일)였으면 watch 를 켜서 다시 띄운다.")
+        return list(watches.values())
+
+    async def _restart_watches(self, watches):
+        """기동 때 모은 감시만 한 번 시도한다. 새 줄은 다음 기동 때에만 복구 대상이 된다."""
+        for row in watches:
+            w = self._lead()
+            if w is None or w.role.off:
+                result = {"ok": False, "error": "총괄이 없거나 꺼져 있다"}
+            else:
+                result = await self.job_start(row["command"], sender=w.name, name=row["name"], cwd=row["cwd"],
+                                              shell=row["shell"], timeout_min=row["timeout_min"], watch=True)
+            name = f"감시 {row['id']}({row['name']})"
+            text = (f"지휘자가 다시 켜지며 {name}을 같은 명령으로 다시 띄웠다 → {result['id']}" if result["ok"] else
+                    f"{name}을 다시 띄우지 못했다 — {result['error']}. 필요하면 다시 띄운다")
+            self._lead_memo.append(text)
+            self._system_chat(text)
 
     def _job_views(self, *, full=False):
         rows = sorted(self._jobs.values(), key=lambda row: (row["status"] == "running", row["finished_at"] or "", int(row["id"][2:])), reverse=True)
@@ -2995,7 +3045,7 @@ class Conductor(rea_host.ReaHost):
         self._jobs[job_id] = {"id": job_id, "role": sender, "name": _brief("조사: " + plan.topic, 80),
             "command": f"(지휘자가 띄운 레퍼런스 조사 {run_id} — 출처: {' · '.join(sources)})", "shell": "bash",
             "cwd": self._rel(work), "status": "running", "pid": handle.pid, "code": None, "started_at": stamp,
-            "finished_at": None, "seconds": 0, "timeout_min": RESEARCH_TIMEOUT_MIN, "stopped_by": None,
+            "finished_at": None, "seconds": 0, "timeout_min": RESEARCH_TIMEOUT_MIN, "watch": False, "stopped_by": None,
             "hops": self._hops(sender)[0], "noticed": False,
             "research": {"id": run_id, "topic": plan.topic, "work": str(work), **({"task": task} if task else {})}}
         self._job_handles[job_id] = handle
@@ -4060,10 +4110,11 @@ class Conductor(rea_host.ReaHost):
         turns = [{"role": w.name, "task": w.task_id, "title": w.task_title}
                  for w in self._workers.values() if w.busy and w.awaiting is None]
         queued = sum(len(w.queue) for w in self._workers.values() if not (not w.busy and w.wait_reason))
-        jobs = [{key: row[key] for key in ("id", "name", "seconds")}
-                for row in self._job_views() if row["status"] == "running"]
+        running = [row for row in self._job_views() if row["status"] == "running"]
+        jobs = [{key: row[key] for key in ("id", "name", "seconds")} for row in running if not row.get("watch", False)]
+        watching = [{key: row[key] for key in ("id", "name", "seconds")} for row in running if row.get("watch", False)]
         commits = len(self._commit_tasks)
-        return {"turns": turns, "queued": queued, "jobs": jobs, "commits": commits,
+        return {"turns": turns, "queued": queued, "jobs": jobs, "watching": watching, "commits": commits,
                 "idle": not (turns or queued or jobs or commits)}
 
     def _update_reason(self) -> str:
@@ -4124,14 +4175,16 @@ class Conductor(rea_host.ReaHost):
         self._expire_update()
         left = {"turns": [w.name for w in self._workers.values() if w.busy],
                 "awaiting": [w.name for w in self._workers.values() if w.awaiting is not None],
-                "jobs": [key for key, row in self._jobs.items() if row["status"] == "running"],
+                "jobs": [key for key, row in self._jobs.items() if row["status"] == "running" and not row.get("watch", False)],
                 "commits": len(self._commit_tasks),
                 "actions": [key for key, row in self._decisions.items() if "action" in row]}
         held = self._update or {}
+        watching = [key for key, row in self._jobs.items() if row["status"] == "running" and row.get("watch", False)]
         # install: 이 지휘자를 돌리는 설치 폴더 — 올림 명령이 같은 설치의 프로젝트만 다루게 한다(12-01 총괄 검수)
         return {"install": str(Path(__file__).resolve().parent.parent),
                 "holding": self._update is not None, "to": held.get("to", ""), "since": held.get("since"),
-                "then": held.get("then", ""), "ready": self._update is not None and not any(left.values()), "left": left}
+                "then": held.get("then", ""), "ready": self._update is not None and not any(left.values()), "left": left,
+                "watching": watching}
 
     def _check_update(self) -> None:
         if self._update_check is not None:
@@ -4141,9 +4194,10 @@ class Conductor(rea_host.ReaHost):
         if not view["holding"] or self._closing:
             return
         left = view["left"]
+        watching = f" · 감시 {len(view['watching'])} 은 기다리지 않는다(다시 켜면 다시 띄운다)" if view["watching"] else ""
         self._notice("update", "info", self._update_reason() + "\n끝나기를 기다리는 것: "
                      f"일하는 역할 {len(left['turns'])} · 배경 일 {len(left['jobs'])} · "
-                     f"답을 기다리는 카드 {len(left['actions'])} · 커밋 {left['commits']}")
+                     f"답을 기다리는 카드 {len(left['actions'])} · 커밋 {left['commits']}{watching}")
         if view["ready"] and view["then"] == "shutdown" and not self._update_shutdown_sent and self.update_shutdown is not None:
             self._update_shutdown_sent = True
             self.update_shutdown()
@@ -4806,7 +4860,7 @@ class Conductor(rea_host.ReaHost):
             text = (f"프로그램이 {label} → {__version__} 로 내려갔다 — {label} 에서 생긴 기능은 없다. "
                     "쓰던 도구가 없으면 사람에게 알린다.")
         else:
-            notes = release_notes.between(old or None, __version__)
+            notes = release_notes.between(old or "1.23.1", __version__)
             text = (f"프로그램이 {label} → {__version__} 로 올랐다(사람이 올렸다). 바뀐 것:\n{notes}\n"
                     "— 읽고 지금 하는 일에 걸리는 것만 챙긴다. 사람에게 따로 알리지 않아도 된다(사람은 화면에서 본다). "
                     "맡겨 둔 일 · 줄에 선 일은 그대로 이어 간다.")
@@ -7294,6 +7348,49 @@ class Conductor(rea_host.ReaHost):
         except Exception:  # noqa: BLE001 — 못 읽으면 세션을 연 뒤의 조회에 맡긴다.
             pass
 
+    def _restore_limits(self, saved) -> None:
+        """모델마다의 창도 첫 턴 전에 잇는다. 관찰 시각은 그대로 두어 새 캐시 · 이벤트가 이기게 한다."""
+        if not isinstance(saved, dict):
+            return
+        now = self.clock()
+
+        def number(value):
+            try:
+                return type(value) in (int, float) and math.isfinite(value)
+            except OverflowError:
+                return False
+
+        for engine, windows in saved.items():
+            if not isinstance(engine, str) or not engine or not isinstance(windows, dict):
+                continue
+            for window, row in windows.items():
+                if not isinstance(window, str) or not window or not isinstance(row, dict):
+                    continue
+                if row.get("window") != window or row.get("engine", engine) != engine:
+                    continue
+                try:
+                    limit = limits_mod.Limit(engine=engine, **{key: row[key] for key in
+                        ("window", "pct", "status", "resets_at", "observed_at", "source")},
+                        raw_status=row.get("raw_status"))
+                except (KeyError, TypeError):
+                    continue
+                if (limit.status not in ("ok", "unknown", "hold", "stop")
+                        or not isinstance(limit.source, str)
+                        or (limit.raw_status is not None and not isinstance(limit.raw_status, str))
+                        or (limit.pct is not None and (not number(limit.pct) or limit.pct < 0))
+                        or not number(limit.observed_at) or not 0 <= limit.observed_at <= now
+                        or (limit.resets_at is not None and (not number(limit.resets_at) or limit.resets_at <= 0))):
+                    continue
+                resets = self._reset_time(limit.resets_at)
+                if resets is not None:
+                    if resets <= now:
+                        continue
+                elif now - limit.observed_at >= 7 * 86400:
+                    continue
+                self._observe(limit)
+            if engine in self._limits:
+                self._limit_changed(engine)
+
     def _refresh_usage_cache(self) -> None:
         """다른 Claude Code 세션의 훅이 적어 둔 주간 사용률을 읽는다(읽기만 · 없으면 넘어간다)."""
         raw = self.config.claude.get("usage_cache", DEFAULT_USAGE_CACHE)
@@ -7587,6 +7684,9 @@ class Conductor(rea_host.ReaHost):
 
     def _role_view(self, w: _Worker) -> dict[str, Any]:
         role = w.role
+        models = self.known_models(role.engine)
+        model_label = (next((m.get("name") or role.model for m in models if m["id"] == role.model), role.model)
+                       if role.model else model_names.label(models, "").replace("엔진 기본", "기본", 1).replace("「", "(").replace("」", ")"))
         status, reason = self._status_stamp(w)
         live = {}
         if w.turn_started is not None and (w.turning or w.checking or w.busy and w.wait_reason):
@@ -7607,7 +7707,7 @@ class Conductor(rea_host.ReaHost):
             # 역할 글에 모델이 없으면(엔진 기본) 세션이 알려 준 모델을 보인다
             "name": role.name, "lead": role.lead, "off": role.off, "engine": role.engine,
             "under": self.team_under(role.name), "members": self.team_members(role.name),
-            "model": role.model or w.session_model or "", "effort": role.effort,
+            "model": role.model or w.session_model or "", "model_label": model_label, "effort": role.effort,
             "switched": {"from": w.role_file.engine, "reason": w.switch_reason}
                         if w.role_file and role.engine != w.role_file.engine else None,
             "status": status, "status_since": w.status_since, **live,
@@ -7663,6 +7763,8 @@ class Conductor(rea_host.ReaHost):
             state["notices"] = [{key: row[key] for key in ("level", "text", "since")}
                                 for row in self._notices if row["key"] not in ("update", "followthrough")]
             state["program_version"] = __version__
+            state["limit_seen"] = {engine: {window: asdict(limit) for window, limit in windows.items()}
+                                   for engine, windows in self._limits.items()}
             state["split_pending"] = {name: dict(row) for name, row in self._split_pending.items()}
             state["role_hints"] = dict(self._role_hints)
             state["jobs"] = self._job_views(full=True)       # 화면은 300자, 복구 기록은 명령 전문이다.
