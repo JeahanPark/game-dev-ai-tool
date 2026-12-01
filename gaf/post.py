@@ -127,6 +127,18 @@ class PostOffice:
             self._record("retried", retried)
             return retried
 
+    def requeue(self, letter_id) -> Letter:
+        """미수신 글을 복구 줄에 다시 넣는다. 전달 실패가 아니므로 재시도 수는 그대로 둔다."""
+        with self._lock:
+            letter = self._get(letter_id)
+            if letter.acked_at is not None or letter.error is not None:
+                raise PostError(f"이미 받았거나 실패한 글이다: {letter_id}")
+            if letter.to not in self.known():
+                raise UnknownRecipient(f"받는 역할이 없거나 꺼져 있다: {letter.to}")
+            # 옛 판도 op로 분기하지 않고 편지 전체 상태를 읽으므로 이 줄을 그대로 복원한다.
+            self._record("requeued", letter)
+            return letter
+
     def pending(self, to: str | None = None) -> list[Letter]:
         with self._lock:
             return sorted((letter for letter in self._letters.values()

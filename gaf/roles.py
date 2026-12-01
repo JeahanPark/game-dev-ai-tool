@@ -20,7 +20,7 @@ _TEMPLATES = Path(__file__).parent / "templates"
 # model=…, effort=…, write=…)` 로 바로 채우거나 총괄 틀을 그대로 베껴 쓴다 — 자리가 늘면 그쪽이 깨진다(11-17 진짜 세션 탐침이 잡음).
 HANDOFF_ITEMS = ("지금 일", "다음 일", "검증", "사람이 정한 것", "기다리는 것", "남은 배경 작업")
 LEAD_TEMPLATE_NAME = "총괄"            # 총괄 틀에 적힌 이름 — 총괄 틀은 자리표시 없이 그대로도 역할 글이다
-LEAD_MODELS = {"claude": ("claude-opus-5-5", "max"), "codex": ("gpt-6-astra", "ultra")}
+LEAD_MODELS = {"claude": ("claude-opus-5-5", "max"), "codex": ("gpt-6.2-astra", "ultra")}
 FALLBACK_ERROR = 'fallback: {"engine": …} 꼴의 객체여야 한다'
 
 
@@ -401,6 +401,35 @@ def write_header(role: Role, values: dict[str, str]) -> None:
     wrong = [key for key, value in values.items() if type(meta.get(key)) is not str or meta[key] != value]
     if wrong or rest != body:
         raise RoleError(f"고친 역할 글에서 {' · '.join(wrong) or '본문'} 이(가) 청한 대로 다시 읽히지 않아 적지 않았다")
+    _atomic_text(role.role_path, text)
+
+
+def write_fallback_model(role: Role, model: str, effort: str) -> None:
+    """fallback JSON 한 줄의 model · effort 만 고친다 — 다른 키 · 다른 줄 · 줄 끝 · BOM 은 남긴다.
+
+    role 은 부르는 쪽이 다시 읽는다. 읽어 둔 대체 엔진과 파일의 엔진이 다르면 오래된 메뉴이므로 적지 않는다.
+    """
+    values = {"model": model, "effort": effort}
+    for key, value in values.items():
+        why = header_value_error(key, value)
+        if why:
+            raise RoleError(why)
+    text = role.role_path.read_bytes().decode("utf-8")
+    meta, body = parse_role_text(text)
+    fallback = meta.get("fallback")
+    if not fallback or fallback["engine"] != (role.fallback or {}).get("engine"):
+        raise RoleError("대체 엔진 설정이 달라졌다 — 모델 메뉴를 다시 연다")
+    lines = text.splitlines(keepends=True)
+    for index in range(1, _header_end(lines)):
+        match = re.match(r"^([ \t]*fallback[ \t]*:[ \t]*)", lines[index])
+        if match:
+            # 중복된 키가 있어도 각 줄에 있던 다른 JSON 키를 보존한다.
+            value = {**json.loads(lines[index][len(match[1]):]), **values}
+            lines[index] = match[1] + json.dumps(value, ensure_ascii=False) + _line_end(lines[index])
+    text = "".join(lines)
+    expected = {**meta, "fallback": {**fallback, **values}}
+    if parse_role_text(text) != (expected, body):
+        raise RoleError("고친 대체 설정이 청한 대로 다시 읽히지 않아 적지 않았다")
     _atomic_text(role.role_path, text)
 
 

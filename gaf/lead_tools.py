@@ -822,6 +822,9 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
         return f"역할 「{outcome['role']}」을 {'껐다' if off else '켰다'}" if outcome.get("ok") else _fail(outcome)
 
     async def set_role(args: dict[str, Any]) -> str:
+        name = args.get("name")
+        previous = conductor.roles.get(name.strip()) if isinstance(name, str) else None
+        previous_under = previous.under if previous is not None else None
         outcome = conductor.set_role(args.get("name"), engine=args.get("engine"), model=args.get("model"),
                                      effort=args.get("effort"), by=sender, **({"under": args["under"]} if "under" in args else {}))
         if not outcome.get("ok"):                 # 값이 틀렸으면 고를 수 있는 것을 같이 보인다(엔진마다 모델 · 세기)
@@ -829,7 +832,7 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
             return _fail(outcome) + ("\n고를 수 있는 것:\n" + "\n".join(choices) if choices else "")
         text = (f"역할 「{outcome['role']}」: 엔진 {outcome['engine']} · 모델 {outcome.get('label') or outcome['model'] or '엔진 기본'} · "
                 f"세기 {outcome['effort'] or '엔진 기본'} — 다음 일부터 쓴다")
-        if args.get("under"):
+        if args.get("under") and previous_under != conductor.roles[outcome["role"]].under:
             conductor.split_handled(sender, role=outcome["role"], under=args["under"])
         if outcome.get("note"):
             text += f"({outcome['note']})"

@@ -43,14 +43,14 @@ pre{font-size:calc(13px*var(--u));white-space:pre-wrap;overflow-wrap:anywhere;ba
 .side-nav{padding:2px 8px 10px;border-bottom:1px solid var(--line);display:grid;gap:2px}
 .nav-row{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border-color:transparent;background:none;padding:6px 10px;color:var(--soft)}
 .side-list{flex:1;overflow:auto;padding:8px 8px 12px;min-height:0}
-.group{display:flex;align-items:center;gap:10px;padding:14px 10px 6px;font-size:calc(13px*var(--u))}.group span:last-child{color:var(--muted)}.team-head{padding:6px 10px 2px 26px;font-size:calc(12px*var(--u));color:var(--muted)}
-.row{display:flex;align-items:center;border-radius:10px;margin:1px 0}.row:hover{background:var(--hover)}.row.current{background:var(--pick)}
-.pick{flex:1;min-width:0;display:flex;align-items:center;gap:10px;text-align:left;border:0;background:none;padding:7px 4px 7px 10px;border-radius:10px;min-height:44px}.pick:hover:not(:disabled){background:none}
-.avatar{position:relative;width:calc(26px*var(--u));height:calc(26px*var(--u));border-radius:7px;display:grid;place-items:center;font-size:calc(13px*var(--u));font-weight:700;color:#111;flex:none}
-.dot{position:absolute;right:-4px;bottom:-4px;width:11px;height:11px;border-radius:50%;background:currentColor;border:2px solid var(--side)}.row.current .dot{border-color:var(--pick)}
-.dot.waiting{background:var(--side);box-shadow:inset 0 0 0 2px currentColor}.row.current .dot.waiting{background:var(--pick)}
-.row-text{min-width:0;display:grid}.role-name,.line{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.line{font-size:calc(12.5px*var(--u));color:var(--muted)}
-.more{margin-right:4px}
+.group{display:flex;align-items:center;gap:6px;padding:12px 10px 4px;font-size:calc(12px*var(--u));color:var(--muted)}button.group{width:100%;border:0;background:none;text-align:left}
+.row{display:flex;align-items:center;border-radius:6px;margin:1px 0}.row:hover{background:var(--hover)}.row.current,.attention.current{background:var(--pick);box-shadow:inset 2px 0 var(--focus)}
+.row .pick{flex:1;min-width:0;display:flex;align-items:flex-start;gap:8px;text-align:left;border:0;background:none;padding:5px 4px 5px 10px;border-radius:6px;min-height:32px}.pick:hover:not(:disabled){background:none}
+.dot{width:9px;height:9px;margin-top:6px;border-radius:50%;background:currentColor;flex:none}.dot.working{box-shadow:0 0 0 3px #4A9EFF20}.dot.waiting{color:#E8C65A}.dot.idle{color:var(--off)}.dot.off{background:none;border:1px solid currentColor}
+.row-text{flex:1;min-width:0;display:grid}.row-top{display:flex;align-items:center;gap:5px;min-width:0}.role-name{flex:1;min-width:0}.role-name,.line,.team-summary{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.line{font-size:calc(12px*var(--u));color:var(--muted)}
+.row-status,.row-top .age,.row-tag{flex:none;white-space:nowrap;font-size:calc(11px*var(--u));color:var(--muted)}.row-tag{padding:0 3px;border-radius:3px;background:var(--hover)}.row-status.blocked{color:var(--bad);background:#E5484D18;padding:0 3px;border-radius:3px}.row-status.need{color:var(--need)}
+.team-lead .role-name{font-weight:700}.team-summary{min-width:0;max-width:60%;font-size:calc(11px*var(--u));color:var(--muted)}.row .team-toggle{width:22px;min-width:22px;height:32px;min-height:32px;padding:0;border:0;background:none;color:var(--muted);flex:none}.team-lead .pick{padding-left:2px}
+.row .more{margin-right:2px;width:28px;min-width:28px;height:32px;min-height:32px}.attention{display:flex;align-items:center;gap:8px;width:100%;min-height:32px;padding:5px 10px;border:0;background:none;text-align:left;font-size:calc(12px*var(--u))}.attention .dot{margin-top:0}.attention .role-name{font-weight:400}
 #side-message{padding:0 18px 8px}
 .side-foot{display:flex;align-items:center;gap:8px;padding:8px 10px calc(10px + env(safe-area-inset-bottom)) 18px;border-top:1px solid var(--line)}
 .side-foot span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -129,13 +129,14 @@ video,audio{display:block;width:100%;max-width:100%;min-width:0}video{max-height
 .menu{position:fixed;z-index:20;width:calc(240px*var(--u));max-width:calc(100vw - 16px);background:var(--card);border:1px solid var(--edge);border-radius:10px;padding:4px;display:grid;box-shadow:0 8px 24px #0008;max-height:calc(100dvh - 16px);overflow-y:auto}
 .menu-item{border:0;background:none;text-align:left;padding:8px 12px;border-radius:6px}.menu-item.danger{color:#FF9A9E}
 .menu-item small{display:block;color:var(--muted);font-size:calc(12px*var(--u))}
-.menu-item.on::before{content:'✓ '}
+.menu-item.on::before,.menu-chip.on::before{content:'✓ '}
 .menu-list{max-height:min(46dvh,340px);overflow-y:auto}
 .menu-list .menu-item{display:block;width:100%}
 .menu-head{margin:0;padding:6px 12px 2px;font-size:calc(12px*var(--u));color:var(--muted)}
 .menu-row{display:flex;flex-wrap:wrap;gap:4px;padding:4px 8px 6px}
 .menu-chip{border-radius:999px;padding:2px 10px;min-height:calc(30px*var(--u));font-size:calc(13px*var(--u))}
 .menu-chip.on{background:var(--text);border-color:var(--text);color:#111}
+.menu-chip small{margin-left:4px;font-size:.8em}
 .model-slot{flex:1 1 0;min-width:0;display:flex}
 .model-pill{flex:0 1 auto;min-width:0;display:inline-flex;align-items:center;gap:4px;border-radius:999px;padding:2px 10px;min-height:calc(30px*var(--u));font-size:calc(12px*var(--u));color:var(--muted);background:none}
 .model-pill::after{content:'▾';flex:none}
@@ -162,6 +163,7 @@ dialog[open]{display:flex;flex-direction:column}.dialog-head{display:flex;align-
 .app[data-view=list] .side,.app[data-view=chat] .main,.app[data-view=panel] .panel{display:flex}
 .phone-only{display:inline-grid}.tabs{gap:2px}.tabs button{padding:6px 7px}.tabs .wide{display:none}.column{padding:0 14px}.bar-title{display:grid;gap:0}.bar-title h2{max-width:100%}.side-list{padding-bottom:20px}}
 @media(max-width:899px),(pointer:coarse){button,.link,.tools>summary,input,select,.model-pill,.menu-chip{min-height:44px}button{min-width:44px}.icon-button,.round{width:44px;height:44px}.tools>summary{padding:0}#text{min-height:44px;padding:10px 4px}.change>summary{min-height:44px}}
+@media(max-width:899px),(pointer:coarse){.row .pick,.attention{min-height:44px}.row .more,.row .team-toggle{width:44px;min-width:44px;height:44px;min-height:44px}}  /* 1.25.3 시안 A 의 32px 줄도 폰 · 터치에서는 44px(탐침 「폰: 단추가 44px 이상」) */
 </style>
 </head>
 <body>
@@ -282,8 +284,7 @@ const talks = new Map();
 const TALK_PAGE = {rowHeight:28, overscan:1.5, min:30, max:120, olderMax:200, fillMax:5, slack:10};
 const drafts = new Map(), roleNodes = new Map(), groupNodes = new Map(), decisionNodes = new Map(), taskNodes = new Map(), changeNodes = new Map();
 const HUMAN = '사용자';
-const statusWords = {need:'내 확인 필요',blocked:'막힘',working:'일하는 중',waiting:'기다림',idle:'쉼',off:'꺼짐'};
-const groupOrder = ['need','blocked','working','idle','off'];
+const statusWords = {need:'내 확인 필요',blocked:'앞 일 막힘',working:'일하는 중',waiting:'기다림',idle:'쉼',off:'꺼짐'};
 const taskWords = {queued:'줄에 있음',running:'하는 중',done:'끝',problem:'문제 있음',blocked:'막힘',stopped:'멈춤',interrupted:'중단'};
 const toolWords = {read:'읽기',edit:'고침',shell:'명령',team:'팀 명령',other:'도구'};
 const toolIcons = {read:'eye',edit:'pencil',shell:'terminal',team:'arrow',other:'diamond'};
@@ -343,7 +344,7 @@ function player(kind, path) {
   if (kind === 'video') view.setAttribute('playsinline', '');
   view.src = fileURL(path); return view;
 }
-// ── 모델 · 세기 바꾸기 — 원래 설정과 이 PC 의 다른 엔진을 함께 고른다(1.25.1) ──
+// ── 모델 · 세기 바꾸기 — 1.25.3: 대체 중 메뉴는 지금 도는 것부터, 원래 설정은 따로 고른다 ──
 // 1.11.0: 입력칸의 모델 줄이 단추다 — 누르면 그 자리에 고르는 메뉴가 뜬다(Claude 처럼 · 사용자 「바꾸기도 너무 별론데」).
 // 세기는 누르면 바로 바뀌고, 모델은 한 번 더 눌러야 바뀐다(그 역할이 새 대화로 시작한다). 목록을 못 읽은 엔진만 창에서 글로 적는다.
 let modelSet = null;
@@ -352,47 +353,66 @@ async function modelMenu() {
   if (menuAnchor === anchor) return closeMenu(true);
   closeMenu();
   let set; try { set = modelSet = await api('/api/models?role=' + encodeURIComponent(role.name)); } catch (error) { message(error.message); return; }
-  const fallback = set.fallback ? `지금은 ${set.model || '엔진 기본'} 한도로 ${{codex:'GPT',claude:'Claude'}[set.fallback.engine] || set.fallback.engine} · ${set.fallback.model || '기본'}로 대신 돈다 — 여기서 고르는 것은 원래 설정이다` : '';
-  const manual = () => {
+  const label = group => (group.models.find(m => m.id === group.model) || {}).name || group.model || '엔진 기본';
+  const fallback = set.running_fallback ? `지금은 ${label(set.main)} 한도로 ${{codex:'GPT',claude:'Claude'}[set.engine] || set.engine} · ${label(set)}로 돈다 — 아래 맨 위가 지금 도는 것 · 「원래 설정」은 한도가 풀리면 쓴다` : '';
+  const target = set.running_fallback ? 'fallback' : undefined;
+  const manual = (group = set, target = set.running_fallback ? 'fallback' : undefined) => {
     closeMenu();
+    modelSet = {...group, role:set.role, target};
     $('model-set-fallback').textContent = fallback; $('model-set-fallback').hidden = !fallback;
-    $('model-set-text').value = set.model;
-    $('model-set-effort').replaceChildren(new Option('엔진 기본', ''), ...set.efforts.map(e => new Option(e, e)));
-    $('model-set-effort').value = set.efforts.includes(set.effort) ? set.effort : '';
+    $('model-set-text').value = group.model;
+    $('model-set-effort').replaceChildren(new Option('엔진 기본', ''), ...group.efforts.map(e => new Option(e, e)));
+    $('model-set-effort').value = group.efforts.includes(group.effort) ? group.effort : '';
     $('model-set-error').textContent = ''; $('model-set-title').textContent = role.name + ' — 모델 · 세기'; $('model-set').showModal(); return;
   };
-  if (!set.models.length && !(set.others || []).some(other => other.models.length)) return manual();
-  const items = $('menu-items'), efforts = id => (set.models.find(m => m.id === id) || set).efforts;
-  const apply = async (model, effort, engine) => {
+  if (!set.models.length && !set.main && !(set.others || []).some(other => other.models.length)) return manual();
+  const items = $('menu-items');
+  const apply = async (model, effort, engine, target) => {
     closeMenu();
-    try { await api('/api/role', {action:'model', name:set.role, model, effort, ...(engine ? {engine} : {})}); scheduleState(); } catch (error) { message(error.message); }
+    try { await api('/api/role', {action:'model', name:set.role, model, effort, ...(engine ? {engine} : {}), ...(target ? {target} : {})}); scheduleState(); } catch (error) { message(error.message); }
   };
   const pick = (text, on, action, cls) => {
     const b = button(text, action, cls + (on ? ' on' : '')); b.setAttribute('role', 'menuitemradio'); b.setAttribute('aria-checked', on ? 'true' : 'false'); return b;
   };
-  const list = node('div', null, 'menu-list');             // 모델이 많으면 이 칸만 내려 본다 — 세기 줄은 늘 보인다(1.11.1)
-  if (fallback) items.append(node('p', fallback, 'menu-head'));
-  items.append(node('p', role.name + ' — 모델', 'menu-head'), list);
-  const own = set.models.some(m => m.id === set.model) ? set.models : [...set.models, {id:set.model, name:set.model || '엔진 기본'}];
-  for (const group of [{...set, models:own}, ...(set.others || [])]) {
-    const other = group.engine !== set.engine;
+  const models = (group, list, original = false, other = false) => {
     if (other) list.append(node('p', group.label + ' 로 바꾸기', 'menu-head'));
-    for (const m of group.models) {
-      const on = !other && m.id === set.model;
-      const b = pick(m.name, on, () => {
-        if (on) return closeMenu(true);
-        if (b.armed) return apply(m.id, (m.efforts || group.efforts).includes(set.effort) ? set.effort : '', other ? group.engine : undefined);
+    const own = other || group.models.some(m => m.id === group.model) ? group.models : [...group.models, {id:group.model, name:group.model || '엔진 기본'}];
+    for (const m of own) {
+      const chosen = !other && m.id === group.model, effort = original ? group.effort : set.effort;
+      const b = pick(m.name, chosen && !original, () => {
+        if (chosen) return closeMenu(true);
+        if (b.armed) return apply(m.id, (m.efforts || group.efforts).includes(effort) ? effort : '', other ? group.engine : undefined, !original && !other ? target : undefined);
         b.armed = true; b.textContent = '한 번 더 누르면 ' + m.name + ' 로 바꾼다 — ' + (other ? '엔진이 바뀌고 ' : '') + '이 역할은 새 대화로 시작한다';
       }, 'menu-item');
+      if (chosen && original) b.append(node('small', '원래'));
       if (m.note) b.append(node('small', m.note));
       list.append(b);
     }
+    if (!other && !group.models.length) list.append(button('모델 직접 적기', () => manual(group, original ? null : target), 'menu-item'));
+  };
+  const strengths = (group, original = false) => {
+    items.append(node('p', '세기 — ' + (original ? '한도가 풀리면 쓴다' : '다음 답부터 쓴다'), 'menu-head'));
+    const row = node('div', null, 'menu-row'), efforts = (group.models.find(m => m.id === group.model) || group).efforts;
+    for (const e of ['', ...efforts]) {
+      const chosen = e === group.effort;
+      const b = pick(e || '기본', chosen && !original, () => chosen ? closeMenu(true) : apply(group.model, e, undefined, original ? undefined : target), 'menu-chip');
+      if (chosen && original) b.append(node('small', '원래'));
+      row.append(b);
+    }
+    items.append(row);
+  };
+  const list = node('div', null, 'menu-list');             // 모델 목록만 내려 본다 — 세기 줄은 늘 보인다(1.11.1)
+  if (fallback) items.append(node('p', fallback, 'menu-head'));
+  items.append(node('p', role.name + ' — 모델', 'menu-head'), list);
+  models(set, list);
+  if (!set.running_fallback) for (const group of set.others || []) models(group, list, false, true);
+  strengths(set);
+  if (set.running_fallback) {
+    const main = node('div', null, 'menu-list');
+    items.append(node('p', '원래 설정(' + set.main.label + ') — 한도가 풀리면 쓴다', 'menu-head'), main);
+    models(set.main, main, true); strengths(set.main, true);
+    for (const group of set.others || []) models(group, main, false, true);
   }
-  if (!set.models.length) list.append(button('모델 직접 적기', manual, 'menu-item'));
-  items.append(node('p', '세기 — 다음 답부터 쓴다', 'menu-head'));
-  const row = node('div', null, 'menu-row');
-  for (const e of ['', ...efforts(set.model)]) row.append(pick(e || '기본', e === set.effort, () => e === set.effort ? closeMenu(true) : apply(set.model, e), 'menu-chip'));
-  items.append(row);
   menuAnchor = anchor; anchor.setAttribute('aria-expanded', 'true'); $('menu').hidden = false; placeMenu(anchor);
   (items.querySelector('.on') || items.querySelector('button')).focus();
 }
@@ -400,7 +420,7 @@ $('model-edit').addEventListener('click', modelMenu);
 $('model-set-form').addEventListener('submit', async event => {
   event.preventDefault();
   $('model-set-save').disabled = true;
-  try { await api('/api/role', {action:'model', name:modelSet.role, model:$('model-set-text').value.trim(), effort:$('model-set-effort').value}); $('model-set').close(); scheduleState(); }
+  try { await api('/api/role', {action:'model', name:modelSet.role, model:$('model-set-text').value.trim(), effort:$('model-set-effort').value, ...(modelSet.target ? {target:modelSet.target} : {})}); $('model-set').close(); scheduleState(); }
   catch (error) { $('model-set-error').textContent = error.message; }
   $('model-set-save').disabled = false;
 });
@@ -821,67 +841,109 @@ function rowLine(role, status) {
   if (role.reason) return role.reason;
   return role.last && role.last.title ? role.last.title : role.lead ? '맡길 일을 기다린다' : '맡은 일이 없다';
 }
-function avatarColor(name) { let hue = 0; for (const letter of name) hue = (hue * 31 + letter.codePointAt(0)) % 360; return 'hsl(' + hue + ' 45% 68%)'; }
 function makeRow(role) {
   const row = node('div', null, 'row'), pick = button('', () => select(role.name), 'pick');
-  const avatar = node('span', [...role.name][0] || '?', 'avatar'), dot = node('span', null, 'dot');
-  avatar.style.background = role.lead ? '#ECEDEE' : avatarColor(role.name); avatar.append(dot);
-  const text = node('span', null, 'row-text'), line = node('span', '', 'line'); text.append(node('span', role.name, 'role-name'), line); pick.append(avatar, text);
+  const dot = node('span', null, 'dot'); dot.setAttribute('aria-hidden','true');
+  const text = node('span', null, 'row-text'), top = node('span', null, 'row-top'), line = node('span', '', 'line');
+  const team = node('small', '', 'team-summary'), status = node('small', '', 'row-status'), age = node('small', '', 'age');
+  const crowded = node('small', '', 'row-tag'), switched = node('small', '', 'row-tag'), background = node('small', '', 'row-tag background-count');
+  top.append(node('span', role.name, 'role-name'), team, status, age, crowded, switched, background); text.append(top, line); pick.append(dot, text);
+  const toggle = button('', () => {
+    view.folded = view.open;
+    try { localStorage.setItem('gaf-team:' + role.name, String(view.folded)); } catch (_) {}
+    updateRoles();
+  }, 'team-toggle'); toggle.hidden = true;
   const more = button('', () => toggleMenu(more, role.name), 'icon-button more'); more.append(icon('dots'));
-  more.setAttribute('aria-label', role.name + ' 메뉴'); more.setAttribute('aria-haspopup','menu'); row.append(pick, more);
-  const background = node('small', '', 'background-count'); background.hidden = true; text.append(background);
-  const switched = node('small', '', 'muted'); text.append(switched);
-  const crowded = node('small', '', 'muted'); text.append(crowded);
-  const team = node('small', '', 'muted'); text.append(team);
-  const age = node('small', '', 'age'); text.append(age);
-  const view = {row, pick, dot, line, background, switched, crowded, team, age}; roleNodes.set(role.name, view); return view;
+  more.setAttribute('aria-label', role.name + ' 메뉴'); more.setAttribute('aria-haspopup','menu'); row.append(toggle, pick, more);
+  let folded = null;
+  try { const saved = localStorage.getItem('gaf-team:' + role.name); if (saved === 'true' || saved === 'false') folded = saved === 'true'; } catch (_) {}
+  const view = {row, pick, dot, line, background, switched, crowded, team, age, status, toggle, folded}; roleNodes.set(role.name, view); return view;
 }
-function groupHead(group) {
-  let head = groupNodes.get(group);
-  if (!head) { head = node('div', null, 'group'); head.append(node('span', null, 'ring ' + group), node('span', statusWords[group])); groupNodes.set(group, head); }
-  return head;
-}
-function teamHead(group, lead) {
-  let head = groupNodes.get(group + '\n' + lead);
-  if (!head) { head = node('div', lead + ' 팀', 'team-head'); groupNodes.set(group + '\n' + lead, head); }
+function sectionHead(label) {
+  let head = groupNodes.get(label);
+  if (!head) {
+    head = label === '꺼진 역할' ? button('', () => { head.open = !head.open; updateRoles(); }, 'group') : node('div', label, 'group');
+    head.open = false; groupNodes.set(label, head);
+  }
+  if (label === '꺼진 역할') {
+    head.textContent = (head.open ? '▾ ' : '▸ ') + label;
+    head.setAttribute('aria-expanded', String(head.open)); head.setAttribute('aria-label', label + (head.open ? ' 접기' : ' 펼치기'));
+  }
   return head;
 }
 function updateRoles() {
-  const pending = pendingNames(), box = $('roles'), wanted = [], grouped = new Map(groupOrder.map(group => [group, []]));
+  const pending = pendingNames(), box = $('roles'), wanted = [], ranks = ['need','blocked','working','waiting','idle','off'];
+  const statuses = new Map(state.roles.map(r => [r.name, statusOf(r, pending)]));
+  const compare = (a, b) => ranks.indexOf(statuses.get(a.name)) - ranks.indexOf(statuses.get(b.name)) || a.name.localeCompare(b.name, 'ko');
+  const isOff = r => r.off || r.status === 'off', active = state.roles.filter(r => !r.lead && !isOff(r));
+  const teams = state.roles.filter(r => r.members?.length && (r.lead || !isOff(r))), children = new Map(), owners = new Map();
+  for (const lead of teams) {
+    const members = active.filter(r => r.name !== lead.name && (r.under === lead.name || !r.under && lead.members.includes(r.name))).sort(compare);
+    children.set(lead.name, members); for (const member of members) owners.set(member.name, lead.name);
+  }
+  const working = lead => children.get(lead.name).some(r => statuses.get(r.name) === 'working');
+  teams.sort((a, b) => Number(working(b)) - Number(working(a)) || a.name.localeCompare(b.name, 'ko'));
   const names = new Set(state.roles.map(r => r.name)); let elsewhere = 0;
   for (const [name, view] of roleNodes) if (!names.has(name)) { view.row.remove(); roleNodes.delete(name); }
   for (const role of state.roles) {
     const view = roleNodes.get(role.name) || makeRow(role), status = statusOf(role, pending), line = rowLine(role, status);
-    view.dot.className = 'dot ' + status; view.line.textContent = line;
+    view.row.hidden = false; view.dot.className = 'dot ' + status; view.line.textContent = line;
+    view.line.hidden = status !== 'working' && status !== 'waiting'; view.age.hidden = status !== 'working';
+    view.status.hidden = status === 'working'; view.status.textContent = statusWords[status]; view.status.className = 'row-status ' + status;
     const count = (state.jobs || []).filter(job => job.role === role.name && job.status === 'running').length;
     view.background.hidden = count === 0; view.background.textContent = count ? '배경 일 ' + count : '';
-    view.switched.hidden = !(view.switched.textContent = switchedText(role));
-    view.crowded.hidden = !role.compactions?.crowded; view.crowded.textContent = view.crowded.hidden ? '' : '압축 잦음';
+    view.switched.title = switchedText(role); view.switched.hidden = !role.switched; view.switched.textContent = role.switched ? '대체' : '';
+    view.crowded.hidden = !role.compactions?.crowded; view.crowded.textContent = view.crowded.hidden ? '' : '압축';
     view.crowded.title = view.crowded.hidden ? '' : '4시간 안에 ' + role.compactions.recent + '번 압축했다 — 총괄에게 알렸다';
     view.pick.title = role.name + ' · ' + statusWords[status] + (line ? ' · ' + line : '');
-    view.team.hidden = !role.members?.length; view.team.textContent = view.team.hidden ? '' : '팀장 · 팀원 ' + role.members.length;
-    view.row.style.marginLeft = role.under ? '16px' : '';
+    const members = children.get(role.name), team = !!members;
+    view.team.hidden = !team; view.toggle.hidden = !team; view.row.classList.toggle('team-lead', team);
+    view.team.textContent = team ? '팀원 ' + role.members.length + ' · 일하는 중 ' + members.filter(r => statuses.get(r.name) === 'working').length : '';
+    view.team.title = view.team.textContent;
+    if (team) {
+      view.open = view.folded === null ? members.some(r => ['need','blocked','working','waiting'].includes(statuses.get(r.name))) : !view.folded;
+      view.toggle.textContent = view.open ? '▾' : '▸'; view.toggle.setAttribute('aria-expanded', String(view.open));
+      view.toggle.setAttribute('aria-label', role.name + ' 팀 ' + (view.open ? '접기' : '펼치기'));
+    }
+    view.row.style.marginLeft = owners.has(role.name) ? '16px' : '';
     if (role.under) view.pick.title += ' · ' + role.under + '의 팀원';
+    view.pick.setAttribute('aria-label', [view.pick.title, view.team.textContent, view.crowded.title, view.switched.title, view.background.textContent].filter(Boolean).join(' · '));
     view.row.classList.toggle('current', role.name === selected);
     if (role.name === selected) view.pick.setAttribute('aria-current','true'); else view.pick.removeAttribute('aria-current');
-    if (role.lead) wanted.push(view.row); else grouped.get(status === 'waiting' ? 'working' : status).push(view.row);       // 총괄은 늘 맨 위
     if (status === 'need' && role.name !== selected) elsewhere++;
   }
-  for (const group of groupOrder) {
-    // 팀장이 다른 상태 묶음에 있는 팀원은 「<팀장> 팀」 머리 밑에 모은다 — 이름 차례로 흩어져 앞 역할의 팀원처럼 보였다(1.25.1 · 12-01 사용자 「야 이상하게 보이는데?」)
-    const rows = grouped.get(group), children = new Map(), apart = new Map();
-    for (const role of state.roles) if (role.under) {
-      const row = roleNodes.get(role.name).row, parent = roleNodes.get(role.under)?.row;
-      if (!rows.includes(row)) continue;
-      const map = rows.includes(parent) ? children : apart, key = rows.includes(parent) ? parent : role.under;
-      if (!map.has(key)) map.set(key, []); map.get(key).push(row);
+  const addTeam = lead => {
+    const view = roleNodes.get(lead.name); wanted.push(view.row);
+    for (const member of children.get(lead.name) || []) {
+      const child = roleNodes.get(member.name); child.row.hidden = !view.open; wanted.push(child.row);
     }
-    const moved = new Set([...children.values(), ...apart.values()].flat());
-    if (rows.length) wanted.push(groupHead(group), ...rows.flatMap(r => {
-      if (!moved.has(r)) return [r, ...(children.get(r) || [])];
-      const team = [...apart].find(([, list]) => list[0] === r);
-      return team ? [teamHead(group, team[0]), ...team[1]] : [];
-    }));
+  };
+  for (const lead of state.roles.filter(r => r.lead)) addTeam(lead);       // 총괄은 늘 맨 위
+  const attention = state.roles.filter(r => ['need','blocked'].includes(statuses.get(r.name))).sort(compare);
+  if (attention.length) wanted.push(sectionHead('봐야 할 것'));
+  for (const role of attention) {
+    const view = roleNodes.get(role.name), status = statuses.get(role.name);
+    if (!view.attention) {
+      view.attention = button('', () => select(role.name), 'attention');
+      view.attentionDot = node('span', '', 'dot'); view.attentionDot.setAttribute('aria-hidden','true');
+      view.attentionStatus = node('small', '', 'row-status');
+      view.attention.append(view.attentionDot, node('span', role.name, 'role-name'), view.attentionStatus);
+    }
+    view.attentionDot.className = 'dot ' + status; view.attentionStatus.className = 'row-status ' + status; view.attentionStatus.textContent = statusWords[status];
+    view.attention.title = view.pick.title; view.attention.setAttribute('aria-label', view.pick.title);
+    view.attention.classList.toggle('current', role.name === selected);
+    if (role.name === selected) view.attention.setAttribute('aria-current','true'); else view.attention.removeAttribute('aria-current');
+    wanted.push(view.attention);
+  }
+  const ordinaryTeams = teams.filter(r => !r.lead);
+  if (ordinaryTeams.length) wanted.push(sectionHead('팀'));
+  for (const lead of ordinaryTeams) addTeam(lead);
+  const solo = active.filter(r => !children.has(r.name) && !owners.has(r.name)).sort(compare);
+  if (solo.length) wanted.push(sectionHead('단독 역할'), ...solo.map(r => roleNodes.get(r.name).row));
+  const off = state.roles.filter(r => !r.lead && isOff(r)).sort(compare);
+  if (off.length) {
+    const head = sectionHead('꺼진 역할'); wanted.push(head);
+    for (const role of off) { const view = roleNodes.get(role.name); view.row.hidden = !head.open; wanted.push(view.row); }
   }
   const focused = document.activeElement;
   wanted.forEach((element, index) => { if (box.children[index] !== element) box.insertBefore(element, box.children[index] || null); });
@@ -967,7 +1029,8 @@ function updateComposer() {
   $('image-add').hidden = !lead; $('image-add').disabled = sending; $('image-files').disabled = sending || !lead; $('attachments').hidden = !lead;
   $('attachments').querySelectorAll('button').forEach(b => { b.disabled = sending; });
   // 폰 폭에서는 엔진 이름을 뺀다(모델 이름에 드러난다) — 모델 줄 · 마이크 · 보내기가 한 줄에 들어오게(1.11.2)
-  $('model').textContent = role ? (role.model_label ? [phone.matches ? '' : ({codex:'GPT',claude:'Claude'}[role.engine] || role.engine), role.model_label, role.effort].filter(Boolean).join(' · ')
+  const engine = role && ({codex:'GPT',claude:'Claude'}[role.engine] || role.engine || '');
+  $('model').textContent = role ? (role.model_label ? [phone.matches || role.model_label.toLowerCase().startsWith(engine.toLowerCase()) ? '' : engine, role.model_label, role.effort].filter(Boolean).join(' · ')
     : [phone.matches && role.model ? '' : role.engine, role.model, role.effort].filter(Boolean).join(' · ')) : ''; $('model-edit').hidden = !role;
   sendOrStop();
 }
@@ -1685,7 +1748,8 @@ function updateNow() {           // 「일」 맨 위의 지금 모습 — 받�
   if (role.status === 'working' && role.now) rows.push(['지금', role.now]);
   if (role.reason) rows.push(['까닭', role.reason]);
   if (role.slots) rows.push(['자리', role.slots]);          // 1.24.0: 자리를 기다릴 때 누가 쓰는 중인지
-  rows.push(['엔진', [role.model_label ? ({codex:'GPT',claude:'Claude'}[role.engine] || role.engine) : role.engine, role.model_label || role.model].filter(Boolean).join(' · '), role.switched ? switchedText(role) : '']);
+  const engine = {codex:'GPT',claude:'Claude'}[role.engine] || role.engine || '';
+  rows.push(['엔진', [role.model_label ? (role.model_label.toLowerCase().startsWith(engine.toLowerCase()) ? '' : engine) : role.engine, role.model_label || role.model].filter(Boolean).join(' · '), role.switched ? switchedText(role) : '']);
   if (role.context_pct != null) rows.push(['문맥', role.context_pct + '%']);
   if (role.queue) rows.push(['줄', role.queue + '개']);
   rows.push(['쓰기', (role.write || []).join(', ') || '없음']);

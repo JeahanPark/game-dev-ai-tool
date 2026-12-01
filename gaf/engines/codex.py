@@ -888,7 +888,10 @@ class CodexSession(EngineSession):
             info = await self._request(self._codex, "account/read", {"refreshToken": False})
         except Exception:  # noqa: BLE001
             return None
-        return account_data(info)
+        # 남은 한도도 같이 싣는다(모델을 부르지 않는다) — 보류 · 멈춤인 채 열린 세션만 있으면 새 한도를 받을 길이 없었다
+        # (12-01 사용자 「gpt초기화권을 썻는데 CTC는 갱신이 안되」 · 1.25.3 `_account_loop` 가 이 값을 `_on_limit` 으로 넘긴다).
+        limit = await self._read_limit()
+        return {**account_data(info), **({"limit": limit} if limit else {})}
 
     @staticmethod
     async def _quiet_close(codex: Any) -> None:
