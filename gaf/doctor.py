@@ -18,7 +18,7 @@ from pathlib import Path
 
 from . import hooks, preferences
 from .config import ConfigError, load_config
-from .engines.codex import find_codex
+from .engines.codex import CODEX_NOT_RUNNABLE, resolve_codex
 from .paths import Paths, run_dir
 from .roles import RoleError, has_roles, load_roles
 
@@ -106,14 +106,15 @@ def real_login_run(*args, **kwargs):
     return subprocess.run(*args, **kwargs)
 
 
-def login_cli(engine, paths=None, *, which=None, find_spec=None):
+def login_cli(engine, paths=None, *, which=None, find_spec=None, run=None):
     """설치 · 점검과 같은 자리에서 찾는다. (CLI, 없는 부품의 이름)만 돌려준다."""
     if engine not in preferences.ENGINES:
         raise ValueError("모르는 AI다")
     which = which or shutil.which
     find_spec = find_spec or importlib.util.find_spec
     spec = find_spec("claude_agent_sdk" if engine == "claude" else "openai_codex")
-    cli = _claude_cli(spec, which) if engine == "claude" else _codex_cli(paths, which)
+    cli = (_claude_cli(spec, which) if engine == "claude"
+           else _codex_cli(paths, which, run=run, verify_version=False))
     missing = [name for name, found in (("SDK", spec is not None), ("CLI", bool(cli))) if not found]
     return cli, " · ".join(missing)
 
@@ -122,7 +123,7 @@ def login_status(engine, paths=None, *, run=None, which=None, find_spec=None):
     """계정 원문 없이 네 상태와 Claude 구독만. 호출자는 이벤트 루프 밖에서 돌린다."""
     run = run or real_login_run
     try:
-        cli, missing = login_cli(engine, paths, which=which, find_spec=find_spec)
+        cli, missing = login_cli(engine, paths, which=which, find_spec=find_spec, run=run)
     except (OSError, ImportError, ValueError, RuntimeError):
         return {"status": "unknown"}
     if missing:
@@ -156,29 +157,21 @@ def _claude_used(paths: Paths | None) -> bool:
         return False
 
 
-def _codex_cli(paths: Paths | None, which) -> str | None:
+def _codex_resolution(paths: Paths | None, which, *, bundled=None, run=None,
+                      refresh_path=False, read_registry_path=None, verify_version=True):
     configured = ""
     if paths is not None:
         try:
             configured = str(load_config(paths).codex.get("bin") or "")
         except (ConfigError, OSError, ValueError):
             configured = ""
-    if configured:
-        return configured if Path(configured).is_file() else None
-    cli = find_codex(which)
-    if cli:
-        return cli
-    # 방금 winget으로 깔았으면 이 콘솔의 PATH에는 아직 없을 수 있다.
-    local = os.environ.get("LOCALAPPDATA")
-    if local:
-        winget = Path(local) / "Microsoft/WinGet"
-        link = winget / "Links/codex.exe"
-        if link.is_file():
-            return str(link)
-        for binary in sorted((winget / "Packages").glob("OpenAI.Codex_*/**/codex.exe")):
-            if binary.is_file():
-                return str(binary)
-    return None
+    return resolve_codex(configured=configured, which=which, bundled=bundled,
+                         run=run or real_login_run, install_root=Path(__file__).resolve().parent.parent,
+                         refresh_path=refresh_path, read_registry_path=read_registry_path, verify_version=verify_version)
+
+
+def _codex_cli(paths: Paths | None, which, *, bundled=None, run=None, verify_version=True) -> str | None:
+    return _codex_resolution(paths, which, bundled=bundled, run=run, verify_version=verify_version).path
 
 
 def _obsidian_installed(run, which) -> bool:
@@ -201,7 +194,7 @@ def _obsidian_installed(run, which) -> bool:
                 and "obsidian.obsidian" in (done.stdout or "").lower())
 
 
-def _codex_engine(paths, which, find_spec, version) -> tuple[Check, str | None]:
+def _codex_engine(paths, which, find_spec, version, run) -> tuple[Check, str | None]:
     name = "Codex 엔진"
     if paths is not None:
         try:
@@ -211,9 +204,13 @@ def _codex_engine(paths, which, find_spec, version) -> tuple[Check, str | None]:
         except (ConfigError, OSError, ValueError):
             pass
     sdk = find_spec("openai_codex") is not None
-    cli = _codex_cli(paths, which)
+    resolved = _codex_resolution(paths, which, run=run)
+    cli = resolved.path
     if sdk and cli:
-        return Check(name, "ok", _version(version, "openai-codex", "있음") + " · CLI 있음"), cli
+        detail = (f" · 딸린 CLI {resolved.version}" if resolved.source == "부품에 딸림" else " · CLI 있음")
+        return Check(name, "ok", _version(version, "openai-codex", "있음") + detail + " · " + resolved.detail), cli
+    if resolved.reason == CODEX_NOT_RUNNABLE:
+        return Check(name, "fail", resolved.reason + " · " + resolved.detail), None
     if not _codex_used(paths):
         return Check(name, "skip", "쓰는 역할이 없고 깔려 있지 않다"), None
     missing = " · ".join(part for part, there in (("SDK(openai-codex)", sdk), ("CLI", bool(cli))) if not there)
@@ -326,7 +323,7 @@ def checks(paths: Paths | None = None, *, run=subprocess.run, which=shutil.which
     else:
         results.append(Check("Claude", "ok", "고르지 않음"))
     if not selected or _codex_used(paths):
-        engine, cli = _codex_engine(paths, which, find_spec, version)
+        engine, cli = _codex_engine(paths, which, find_spec, version, run)
         results += [engine, _codex_login(run, cli)]
     else:
         results.append(Check("Codex", "ok", "고르지 않음"))

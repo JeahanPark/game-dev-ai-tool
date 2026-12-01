@@ -25,8 +25,12 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import shlex
 import shutil
+import subprocess
+import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -62,7 +66,7 @@ GATE_DOWN_REASON = GATE_DOWN + ": gate hook program did not run"
 
 @dataclass
 class CodexEngineOptions:
-    codex_bin: str | None = None           # None · 빈 글이면 PATH 의 codex 에서 진짜 실행 파일을 찾는다
+    codex_bin: str | None = None           # None · 빈 글이면 PATH 다음 딸린 실행 파일을 찾는다
     sandbox: str = "workspace-write"       # read-only · workspace-write · danger-full-access
     windows_sandbox: str = "unelevated"    # Windows 샌드박스 방식 — 이 PC에서 돌려 본 값(없으면 명령이 모두 막힌다)
     connect_timeout: float = 60.0
@@ -152,21 +156,249 @@ def _compaction_turn(notes: list[tuple[str, Any]]) -> bool:
 
 
 # ---------------------------------------------------------------- 순수 함수(SDK 없이 시험한다)
-def find_codex(which=shutil.which) -> str | None:
-    """PATH 의 codex 에서 진짜 실행 파일을 찾는다.
+def find_bundled_codex(bundled=None) -> str | None:
+    """파이썬 부품에 딸린 실행 파일. 부품이 없거나 파일이 빠졌으면 조용히 넘긴다."""
+    try:
+        if bundled is None:
+            from codex_cli_bin import bundled_codex_path
 
-    Windows 의 npm 판은 PATH 에 .cmd 껍데기가 있고 진짜 codex.exe 는 그 옆 node_modules 안에 있다.
-    껍데기로 띄우면 cmd.exe 가 인자의 `&` · `<` · `>` 를 제 뜻으로 읽어 설정 값이 깨진다 — 그래서 .exe 를 찾는다.
-    """
-    shim = which("codex")
-    if not shim:
+            bundled = bundled_codex_path
+        path = bundled()
+        return str(path) if path and Path(path).is_file() else None
+    except (ImportError, OSError):
         return None
-    path = Path(shim).resolve()
+
+
+CODEX_VERSION_TIMEOUT = 30
+CODEX_INSTALL_FAILED = "Codex 부품 설치 실패(인터넷 · 보안 프로그램을 본다)"
+CODEX_NOT_FOUND = "Codex 를 깔았지만 실행 파일을 못 찾음"
+CODEX_NOT_RUNNABLE = "Codex 가 실행되지 않음(--version 실패)"
+_version_cache: dict[str, tuple[int, int, str]] = {}
+_version_lock = threading.Lock()
+# 설치에서 갱신한 자리만 같은 프로세스의 점검·로그인·엔진에도 넘긴다. OS PATH는 쓰지 않는다.
+_refreshed_paths: dict[tuple[str, ...], str] = {}
+
+
+def required_codex_version() -> str:
+    """SDK와 자동 npm 설치의 기준은 배포에 든 같은 핀이다."""
+    requirements = Path(__file__).resolve().parents[2] / "requirements-codex.txt"
+    match = re.search(r"(?m)^openai-codex\s*==\s*(\d+\.\d+\.\d+)\s*$", requirements.read_text(encoding="utf-8"))
+    if not match:
+        raise ValueError("Codex SDK 판 고정이 없다")
+    return match.group(1)
+
+
+def _version_key(version: str) -> tuple:
+    base = version.split("+", 1)[0]
+    return (*map(int, base.split("-", 1)[0].split(".")), "-" not in base)
+
+
+@dataclass(frozen=True)
+class CodexResolution:
+    path: str | None = None
+    source: str = ""
+    version: str = ""
+    minimum: str = ""
+    reason: str = ""
+
+    @property
+    def detail(self) -> str:
+        """점검·설치용 표시에는 실행 출력·사용자 경로를 옮기지 않는다."""
+        text = f"출처 {self.source or '없음'} · 판 {self.version or '확인 못함'}"
+        if self.version and self.minimum and _version_key(self.version) < _version_key(self.minimum):
+            text += f" · 판이 낮다({self.version} < {self.minimum})"
+        return text
+
+
+def real_codex_run(*args, **kwargs):
+    """판 확인은 창을 띄우지 않는다. 시험에서는 run을 주입한다."""
+    if os.name == "nt":
+        kwargs.setdefault("creationflags", subprocess.CREATE_NO_WINDOW)
+    return subprocess.run(*args, **kwargs)
+
+
+def _codex_version(path: Path, run) -> str:
+    try:
+        stat = path.stat()
+        key = os.path.normcase(str(path))
+        stamp = (stat.st_mtime_ns, stat.st_size)
+        # 로그인 상태 조회와 점검이 겹쳐도 같은 파일은 한 번만 실행한다.
+        with _version_lock:
+            cached = _version_cache.get(key)
+            if cached is not None and cached[:2] == stamp:
+                return cached[2]
+            version = ""
+            try:
+                done = run([str(path), "--version"], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=CODEX_VERSION_TIMEOUT)
+                if done is not None and done.returncode == 0:
+                    match = re.search(r"(?m)^\s*(?:codex(?:-cli)?\s+)?(\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?)\s*$",
+                                      (done.stdout or "") + "\n" + (done.stderr or ""))
+                    if match:
+                        version = match.group(1)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            _version_cache[key] = (*stamp, version)
+            return version
+    except OSError:
+        return ""
+
+
+def registry_path() -> str:
+    """설치 직후 새 PATH만 읽는다. 레지스트리·프로세스 환경은 바꾸지 않는다."""
+    if sys.platform != "win32":
+        return ""
+    import winreg
+
+    paths = []
+    for hive, subkey in ((winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+                         (winreg.HKEY_CURRENT_USER, "Environment")):
+        try:
+            with winreg.OpenKey(hive, subkey, 0, winreg.KEY_READ) as key:
+                value, _ = winreg.QueryValueEx(key, "Path")
+                if isinstance(value, str):
+                    paths.append(value)
+        except OSError:
+            continue
+    return ";".join(paths)
+
+
+def _npm_binaries(base: Path):
+    yield from sorted(base.glob("node_modules/@openai/codex-*/vendor/*/bin/codex.exe"))
+    yield from sorted(base.glob("vendor/*/bin/codex.exe"))
+
+
+def _native_codex(candidate):
+    path = Path(candidate)
     if os.name != "nt" or path.suffix.lower() == ".exe":
-        return str(path)
-    base = path.parent / "node_modules" / "@openai" / "codex"
-    found = sorted(base.glob("node_modules/@openai/codex-*/vendor/*/bin/codex.exe")) + sorted(base.glob("vendor/*/bin/codex.exe"))
-    return str(found[0]) if found else None
+        yield path
+    else:
+        # cmd.exe가 설정 값의 &, <, >를 해석하지 않게 npm 껍데기 옆의 exe만 쓴다.
+        yield from _npm_binaries(path.parent / "node_modules/@openai/codex")
+
+
+def _venv_codex(root: Path):
+    venv = root / ".venv"
+    if sys.platform == "win32":
+        yield venv / "Lib/site-packages/codex_cli_bin/bin/codex.exe"
+    else:
+        yield from sorted(venv.glob("lib/python*/site-packages/codex_cli_bin/bin/codex"))
+
+
+def _winget_codex(environ):
+    local = environ.get("LOCALAPPDATA")
+    if local:
+        winget = Path(local) / "Microsoft/WinGet"
+        yield winget / "Links/codex.exe"
+        yield from sorted((winget / "Packages").glob("OpenAI.Codex_*/**/codex.exe"))
+
+
+def _global_npm_codex(environ):
+    appdata = environ.get("APPDATA")
+    if appdata:
+        yield from _npm_binaries(Path(appdata) / "npm/node_modules/@openai/codex")
+
+
+def resolve_codex(*, configured=None, which=None, bundled=None, run=None, install_root=None,
+                  environ=None, refresh_path=False, read_registry_path=None, verify_version=True,
+                  use_default_sources=True, venv=None, winget=None, npm=None) -> CodexResolution:
+    """설정 → PATH → SDK 동반 → 설치 venv → WinGet → npm의 공통 후보 순서.
+
+    설치·점검만 판을 확인하고 낮은 외부 판을 동반 사본으로 대체한다. 실행 탐색은 파일 존재만 본다.
+    명시 설정은 실패해도 다른 설치로 바꾸지 않는다. venv·winget·npm 찾기는 경로 목록을 돌려주는 함수다.
+    """
+    which = which or shutil.which
+    run = run or real_codex_run
+    environ = os.environ if environ is None else environ
+    root = Path(install_root) if install_root is not None else Path(__file__).resolve().parents[2]
+    minimum = required_codex_version() if verify_version else ""
+    environment_key = tuple(environ.get(key, "") for key in ("PATH", "LOCALAPPDATA", "APPDATA"))
+    fresh = _refreshed_paths.get(environment_key, "") if use_default_sources else ""
+    if refresh_path and (use_default_sources or read_registry_path is not None):
+        fresh = (read_registry_path or registry_path)()
+        if use_default_sources:
+            _refreshed_paths[environment_key] = fresh
+
+    def from_source(finder, default, source):
+        if finder is not None:
+            paths = finder()
+        elif use_default_sources:
+            paths = default()
+        else:
+            return
+        for path in paths or ():
+            yield Path(path), source
+
+    def candidates():
+        if configured:
+            yield from ((path, "설정") for path in _native_codex(configured))
+            return
+        shim = which("codex")
+        if shim:
+            yield from ((path, "PATH") for path in _native_codex(shim))
+        if fresh:
+            env = {key.upper(): value for key, value in environ.items()}
+            # Windows 환경변수는 대소문자를 가리지 않는다. 아직 모르는 변수·상대 폴더는 쓰지 않는다.
+            for folder in fresh.split(";"):
+                folder = re.sub(r"%([^%]+)%", lambda m: env.get(m[1].upper(), m[0]), folder).strip().strip('"')
+                if not folder or "%" in folder or not Path(folder).is_absolute():
+                    continue
+                for name in ("codex.exe", "codex.cmd", "codex.bat"):
+                    candidate = Path(folder) / name
+                    if candidate.is_file():
+                        yield from ((path, "PATH") for path in _native_codex(candidate))
+        if use_default_sources or bundled is not None:
+            cli = find_bundled_codex(bundled)
+            if cli:
+                yield Path(cli), "부품에 딸림"
+        yield from from_source(venv, lambda: _venv_codex(root), "부품에 딸림")
+        yield from from_source(winget, lambda: _winget_codex(environ), "winget")
+        yield from from_source(npm, lambda: _global_npm_codex(environ), "npm")
+
+    failed = None
+    old = None
+    seen = set()
+    for path, source in candidates():
+        if old is not None and source in {"winget", "npm"}:
+            return old
+        try:
+            path = path.resolve()
+            key = os.path.normcase(str(path))
+            if key in seen or not path.is_file():
+                continue
+            seen.add(key)
+        except OSError:
+            continue
+        if not verify_version:
+            return CodexResolution(str(path), source)
+        version = _codex_version(path, run)
+        if not version:
+            failed = failed or CodexResolution(source=source, minimum=minimum, reason=CODEX_NOT_RUNNABLE)
+            continue
+        result = CodexResolution(str(path), source, version, minimum)
+        if source in {"설정", "부품에 딸림"}:
+            return result
+        if old is None:
+            if _version_key(version) >= _version_key(minimum):
+                return result
+            old = result
+        # 낮은 PATH 판 뒤에는 동반 사본까지만 본다. 외부 설치끼리 순서를 뒤집지 않는다.
+        if source in {"winget", "npm"}:
+            return old
+    return old or failed or CodexResolution(source="설정" if configured else "", minimum=minimum, reason=CODEX_NOT_FOUND)
+
+
+def find_codex(which=None, bundled=None, *, run=None, configured=None,
+               venv=None, winget=None, npm=None, read_registry_path=None) -> str | None:
+    """실행용 탐색: 판을 묻지 않고 PATH → 딸린 것 순서로 파일 존재만 본다.
+
+    기본 which를 바꿔 넘겼으면 바깥 자리도 명시적으로 주입해야 한다.
+    bundled는 파일 하나, venv·winget·npm은 파일 목록, read_registry_path는 PATH 문자열을 돌려준다.
+    """
+    return resolve_codex(which=which, bundled=bundled, run=run, configured=configured,
+                         verify_version=False, use_default_sources=which is None or which is shutil.which,
+                         venv=venv, winget=winget, npm=npm, read_registry_path=read_registry_path,
+                         refresh_path=read_registry_path is not None).path
 
 
 def _ps(value: str) -> str:
@@ -973,14 +1205,15 @@ class CodexEngine(Engine):
             import openai_codex  # noqa: F401
         except Exception as exc:  # noqa: BLE001
             return False, f"openai_codex(Codex SDK)를 불러오지 못했다: {exc}"
-        if not (self.options.codex_bin or find_codex()):
-            return False, "Codex CLI 실행 파일을 찾지 못했다 — Codex CLI 를 깔거나 gaf.json 의 codex.bin 에 경로를 적는다"
-        if self.options.codex_bin and not Path(self.options.codex_bin).is_file():
-            return False, f"codex.bin 의 실행 파일이 없다: {self.options.codex_bin}"
         home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
         for name in ("AGENTS.override.md", "AGENTS.md"):
             if (home / name).is_file():
                 # project_doc_max_bytes=0 은 프로젝트의 AGENTS.md 만 뺀다 — 전역 것은 그래도 실린다(11-12 실측)
                 return False, (f"Codex 전역 지시 파일이 있다({(home / name).as_posix()}) — 이 프레임워크는 엔진 전용 지시 파일을 "
                                "싣지 않는다. 그 파일의 이름을 바꾸면 쓸 수 있다")
+        if self.options.codex_bin:
+            if not Path(self.options.codex_bin).is_file():
+                return False, "codex.bin 의 실행 파일이 없다"
+        elif not find_codex():
+            return False, "Codex CLI 실행 파일을 찾지 못했다"
         return True, ""

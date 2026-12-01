@@ -5,12 +5,14 @@ import contextlib
 import importlib.util
 import io
 import os
+import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 from . import doctor, launch, newproject, preferences, projects
+from .engines.codex import CODEX_INSTALL_FAILED, CODEX_NOT_FOUND, CODEX_NOT_RUNNABLE, required_codex_version
 from .paths import Paths
 
 
@@ -98,31 +100,83 @@ def _skip(name, reason, fix):
     return f"건너뜀({reason})"
 
 
-def _install(run, command, *, interactive=False) -> bool:
-    # 실패한 명령의 원문에는 계정·경로가 섞일 수 있어 고정된 안내만 보여 준다.
+def _install_failure_line(stdout, stderr) -> str:
+    """설치 결과의 마지막 빈 줄 아닌 한 줄만, 사람 경로 · 계정을 가려 돌려준다."""
+    outputs = [value.decode("utf-8", "replace") if isinstance(value, bytes) else (value or "")
+               for value in (stdout, stderr)]
+    lines = [line.strip() for line in "\n".join(outputs).splitlines() if line.strip()]
+    if not lines:
+        return ""
+    line = lines[-1]
+    for key in ("USERPROFILE", "HOME"):
+        profile = os.environ.get(key, "").rstrip("/\\")
+        if profile:
+            pattern = r"[\\/]".join(re.escape(part) for part in re.split(r"[\\/]", profile))
+            line = re.sub(pattern, lambda _: "%USERPROFILE%", line, flags=re.IGNORECASE)
+    # 현재 사용자 외의 흔한 사용자 폴더도 숨긴다(폴더 안의 로그 파일 이름은 남긴다).
+    line = re.sub(r"[a-zA-Z]:[\\/]Users[\\/][^\\/\r\n\"']+|/(?:home|Users)/[^/\s\"']+",
+                  lambda _: "%USERPROFILE%", line, flags=re.IGNORECASE)
+    for key in ("USERNAME", "USER", "LOGNAME"):
+        account = os.environ.get(key)
+        if account:
+            line = re.sub(r"(?<!\w)" + re.escape(account) + r"(?!\w)", lambda _: "<계정>", line, flags=re.IGNORECASE)
+    line = re.sub(r"[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}", "<계정>", line)
+    return line
+
+
+def _install(run, command, *, interactive=False, show_failure=False) -> bool:
+    # 실패한 명령의 원문에는 계정·경로가 섞일 수 있어 기본은 숨긴다.
     try:
         done = run(command, capture_output=not interactive, text=True, encoding="utf-8", errors="replace", timeout=3600)
+        if show_failure and done.returncode != 0:
+            line = _install_failure_line(done.stdout, done.stderr)
+            if line:
+                print(line)
         return done.returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired as error:
+        if show_failure:
+            line = _install_failure_line(error.stdout, error.stderr)
+            if line:
+                print(line)
+        return False
+    except OSError:
         return False
 
 
-def _codex(*, run, which):
+def _codex(*, run, which, read_registry_path=None):
     """SDK를 넣은 뒤 CLI만 준비한다. 로그인은 프로그램 화면에서 한다."""
-    cli = doctor._codex_cli(None, which)
-    if cli is not None:
-        return cli
+    resolved = doctor._codex_resolution(None, which, run=run)
+    if resolved.path is not None:
+        return resolved.path
+    installed = False
+    broken = resolved if resolved.reason == CODEX_NOT_RUNNABLE else None
+
+    def install(command):
+        nonlocal installed, resolved, broken
+        installed = _install(run, command) or installed
+        # 실패한 설치도 일부 파일·PATH를 남길 수 있다. 새 PATH는 이 자리에서 한 번만 읽는다.
+        resolved = doctor._codex_resolution(None, which, run=run, refresh_path=True,
+                                            read_registry_path=read_registry_path)
+        if resolved.reason == CODEX_NOT_RUNNABLE:
+            broken = resolved
+        return resolved.path
+
     winget = which("winget")
-    if not winget:
-        print("Codex를 찾지 못했다 — https://github.com/openai/codex 에서 설치하고 설치.cmd를 다시 연다")
-        return None
-    print("GPT를 연결하는 Codex를 설치한다. 잠시 기다린다")
-    if _install(run, [winget, "install", "-e", "--id", "OpenAI.Codex",
-                      "--accept-package-agreements", "--accept-source-agreements"]):
-        cli = doctor._codex_cli(None, which)
-    if cli is None:
-        print("Codex 설치를 마치지 못했다 — 설치.cmd를 닫았다가 다시 연다")
-    return cli
+    if winget:
+        print("GPT를 연결하는 Codex를 설치한다. 잠시 기다린다")
+        cli = install([winget, "install", "-e", "--id", "OpenAI.Codex",
+                       "--accept-package-agreements", "--accept-source-agreements"])
+        if cli:
+            return cli
+    npm = which("npm")
+    if npm:
+        print("Codex 부품을 설치한다. 잠시 기다린다")
+        cli = install([npm, "install", "-g", "@openai/codex@" + required_codex_version()])
+        if cli:
+            return cli
+    reason = CODEX_NOT_RUNNABLE if broken else CODEX_NOT_FOUND if installed else CODEX_INSTALL_FAILED
+    print(reason + " · " + (broken or resolved).detail)
+    return None
 
 
 def _obsidian(*, run, which):
@@ -172,7 +226,7 @@ def _select(saved, *, engine, codex, ask, interactive, input, run, which):
             return [], interactive
     # 고른 적이 없을 때만 이미 로그인된 CLI를 살핀다. SDK를 찾거나 로그인시키지 않는다.
     if not saved["engines"]:
-        cli = doctor._codex_cli(None, which)
+        cli = doctor._codex_cli(None, which, run=run)
         if cli and doctor._codex_login(run, cli).status == "ok":
             selected.append("codex")
         cli = which("claude")
@@ -288,14 +342,17 @@ def setup(root=None, *, engine=None, non_interactive=False, no_login=False,
             name, size = ("GPT", 190) if chosen == "codex" else ("Claude", 150)
             print(f"{name} 부품을 받는다(약 {size}MB) — 몇 분 걸릴 수 있다", flush=True)
             ok = _install(run, [sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
-                                "-r", str(requirements)], interactive=interactive)
+                                "-r", str(requirements)], interactive=interactive and chosen != "codex")
+            if not ok and chosen == "codex":
+                print(CODEX_INSTALL_FAILED + " · 출처 부품에 딸림 · 판 확인 못함")
             if ok:
                 importlib.invalidate_caches()
                 if chosen == "codex":
                     clients[chosen] = _codex(run=run, which=which)
                     ok = clients[chosen] is not None
             if not ok:
-                print(f"{chosen} 부품 설치에 실패했다 — 인터넷 연결을 확인하고 설치.cmd를 다시 연다")
+                if chosen != "codex":
+                    print(f"{chosen} 부품 설치에 실패했다 — 인터넷 연결을 확인하고 설치.cmd를 다시 연다")
                 if chosen == default:
                     summary["앱"] = f"실패({chosen} 부품 설치)"
                     return 1
@@ -441,7 +498,7 @@ def login(engine, *, hold=False, run=None, console=None, wait_key=None) -> int:
     run = run or doctor.real_login_run
     code = 1
     try:
-        cli, missing = doctor.login_cli(engine)
+        cli, missing = doctor.login_cli(engine, run=run)
         if missing:
             print(f"{missing} 없음 — 설치.cmd 를 다시 돌린다")
         else:
