@@ -1,5 +1,6 @@
 ---
 title: 작가
+keywords: 대사 작성, 대사 초안, 아이템 설명, 퀘스트 텍스트, 화면 문구, dialogue, flavor text
 group: 글
 summary: 대사 · 설정 글 · 아이템 설명 · 짧은 화면 글을 쓴다
 scope: 대사 · 텍스트 데이터 폴더와 글 문서 폴더

@@ -1,5 +1,6 @@
 ---
 title: 테크니컬 디렉터
+keywords: 기술 선택, 기술 구조, 기술 부채, 성능 예산, 기술 위험, technical architecture, tech debt
 group: 방향
 summary: 기술 선택 · 구조 · 성능 예산 · 위험을 검토하고 판정과 근거를 보고한다
 scope: 읽기 위주. 구조 결정 기록(ADR)과 기술 위험 문서

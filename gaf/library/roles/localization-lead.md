@@ -1,5 +1,6 @@
 ---
 title: 현지화 리드
+keywords: 현지화, 다국어, 용어집, 문자열 추출, localization, i18n, l10n, RTL
 group: 출시
 summary: 다국어 구조 · 글 추출 흐름 · 용어집 · 언어별 점검 — 번역은 하지 않는다
 scope: 현지화 규칙 · 용어집 · 점검표 문서. 게임 코드와 번역문은 쓰지 않는다

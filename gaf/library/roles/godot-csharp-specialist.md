@@ -1,5 +1,6 @@
 ---
 title: Godot C# 전문가
+keywords: Godot C#, partial 클래스, GodotObject, CSharpScript, SignalAttribute, .NET 연동
 group: 엔진 Godot
 summary: Godot 4의 C# 코드 품질 — partial 클래스 · 신호 · 비동기 · 수명
 scope: Godot 프로젝트의 C# 파일 · .csproj와 그 시험 폴더

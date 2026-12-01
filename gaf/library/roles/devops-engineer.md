@@ -1,5 +1,6 @@
 ---
 title: 데브옵스 엔지니어
+keywords: CI/CD, 빌드 파이프라인, 빌드 자동화, 지속적 통합, 빌드 산출물, GitHub Actions, DevOps
 group: 출시
 summary: 재현되는 빌드 · 자동 점검 파이프라인 · 빌드 산출물 · 환경 설정
 scope: 빌드 스크립트 · 자동 점검 설정 · 빌드 문서. 게임 코드와 에셋은 건드리지 않는다

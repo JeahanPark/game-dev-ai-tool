@@ -1,5 +1,6 @@
 ---
 title: 분석 엔지니어
+keywords: 퍼널, A/B, 대시보드, 데이터 분석, 이벤트 계측, 텔레메트리, telemetry, analytics
 group: 출시
 summary: 이벤트 · 퍼널 · A/B 시험 · 대시보드를 명세하고 개인정보를 지킨다
 scope: 분석 명세 문서. 추적 코드는 쓰지 않는다

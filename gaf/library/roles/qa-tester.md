@@ -1,5 +1,6 @@
 ---
 title: QA 테스터
+keywords: 시험 사례, 테스트 케이스, 자동 시험, 자동 테스트, 회귀 점검, 결함 보고서, test case, regression
 group: 검증
 summary: 시험 사례 · 자동 시험 뼈대 · 결함 보고서 · 좁힌 회귀 점검표를 쓴다
 scope: 시험 폴더와 결함 · 점검표 문서. 게임 코드는 고치지 않는다

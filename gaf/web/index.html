@@ -149,7 +149,7 @@ dialog[open]{display:flex;flex-direction:column}.dialog-head{display:flex;align-
 .settings-row{padding:10px 0;border-bottom:1px solid var(--line);display:flex;flex-wrap:wrap;align-items:center;gap:12px}.settings-row>div{flex:1;min-width:0;overflow-wrap:anywhere}
 .settings-row details{font-size:calc(12px*var(--u));min-width:0;max-width:100%;overflow-wrap:anywhere}.settings-row details[open]{flex-basis:100%}.settings-row>small{max-width:100%;overflow-wrap:anywhere}
 #settings h3{margin-top:18px}#settings-remote .message,#project-list a{overflow-wrap:anywhere}#project-list a{min-height:44px;display:inline-flex;align-items:center;padding:0 8px}
-#image-view{width:auto}#large-image{max-width:85vw;max-height:75dvh;display:block;object-fit:contain}
+#image-view{width:96vw;max-width:96vw;height:92dvh}#image-view .dialog-head button{margin-left:0}#image-view .zoom-bar{margin-left:auto;display:flex;align-items:center;gap:6px}#image-view [data-close]{margin-left:12px}#zoom-label{min-width:5.5em;text-align:center;color:var(--muted)}#image-box{flex:1;display:flex;padding:0;touch-action:none;cursor:zoom-in}#image-box.zoomed{cursor:grab}#image-box.dragging{cursor:grabbing}#large-image{display:block;margin:auto;flex:none;max-width:none;max-height:none;user-select:none;-webkit-user-drag:none}
 .form{display:grid;gap:8px}.form label{font-size:calc(13px*var(--u));color:var(--muted);margin-top:6px}.form input,.form textarea,.form select{width:100%}.form textarea{resize:vertical;min-height:72px}
 .form .kind{display:flex;align-items:center;color:var(--text)}.form input[type=radio]{width:auto;min-height:0;margin:0 8px 0 0}.pick-row{display:flex;gap:8px}.pick-row input{flex:1;min-width:0}#project-new-open,#project-new-form{margin-top:14px}.form summary{cursor:pointer;color:var(--muted);padding:8px 0}.form details>div{display:grid;gap:8px}.actions{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}
 #no-key{padding:24px}.pair{max-width:calc(420px*var(--u));margin:12vh auto;padding:24px;display:grid;gap:14px}.pair h1{font-size:calc(18px*var(--u))}.pair input{font-size:calc(22px*var(--u));letter-spacing:2px;text-align:center}
@@ -220,11 +220,11 @@ dialog[open]{display:flex;flex-direction:column}.dialog-head{display:flex;align-
 </aside>
 </div>
 <div id="menu" class="menu" hidden><div id="menu-items" role="menu" aria-label="세션 메뉴"></div></div>
-<dialog id="settings" aria-labelledby="settings-title"><div class="dialog-head"><h2 id="settings-title">설정</h2><button type="button" data-close="settings">닫기</button></div><div class="dialog-body"><p id="settings-error" class="message" role="status"></p><section id="settings-login-section" hidden><h3>AI 로그인</h3><div id="settings-login"></div></section><h3>사용량</h3><div id="settings-limits"></div><h3>역할</h3><div id="settings-roles"></div><section id="settings-outside-section" hidden><h3>프로젝트 밖 폴더</h3><p id="settings-outside-note" class="muted"></p><div id="settings-outside"></div><form id="outside-form" class="form" hidden><div class="pick-row"><input id="outside-name" maxlength="30" placeholder="이름(예: 그림)" aria-label="프로젝트 밖 폴더의 이름"><input id="outside-about" maxlength="200" placeholder="설명(선택)" aria-label="이름의 설명"><button type="submit">이름 더하기</button></div></form></section><h3>원격 기기</h3><div id="settings-remote"></div><section id="settings-voice"><h3>음성 입력</h3><p id="voice-status"></p><form id="voice-form" class="form"><label for="voice-key">GPT 로 받아쓰기 — OpenAI API 키(넣은 값은 다시 보이지 않는다)</label><div class="pick-row"><input id="voice-key" type="password" autocomplete="off" placeholder="sk-…"><button id="voice-save" type="submit">저장</button><button id="voice-clear" type="button" hidden>지우기</button></div><p class="muted">ChatGPT Pro 구독이면 ChatGPT 설정 → Billing 에서 API 크레딧을 받고 API 키를 만든다. 키를 넣으면 말을 마칠 때 목소리를 OpenAI 로 보내 받아쓴다.</p><p id="voice-error" class="message" role="status"></p></form></section><section id="settings-app" hidden><h3>앱으로 쓰기</h3><p id="app-status" role="status"></p><button id="app-install" type="button" hidden>홈 화면에 앱으로 설치</button></section><section id="settings-program" hidden><h3>프로그램</h3><p>창을 닫아도 AI 는 뒤에서 계속 일한다. 다 끄려면 아래 단추를 누른다.</p><button id="program-shutdown" type="button" class="danger">프로그램 끄기</button></section><section id="settings-tools-section" hidden><h3>외부 도구</h3><div id="settings-tools"></div><div id="tool-editor"></div><p id="tools-error" class="message" role="status"></p></section></div></dialog>
+<dialog id="settings" aria-labelledby="settings-title"><div class="dialog-head"><h2 id="settings-title">설정</h2><button type="button" data-close="settings">닫기</button></div><div class="dialog-body"><p id="settings-error" class="message" role="status"></p><section id="settings-login-section" hidden><h3>AI 로그인</h3><div id="settings-login"></div></section><h3>사용량</h3><div id="settings-limits"></div><h3>역할</h3><div id="settings-roles"></div><section id="settings-outside-section" hidden><h3>프로젝트 밖 폴더</h3><p id="settings-outside-note" class="muted"></p><div id="settings-outside"></div><form id="outside-form" class="form" hidden><div class="pick-row"><input id="outside-name" maxlength="30" placeholder="이름(예: 그림)" aria-label="프로젝트 밖 폴더의 이름"><input id="outside-about" maxlength="200" placeholder="설명(선택)" aria-label="이름의 설명"><button type="submit">이름 더하기</button></div></form></section><h3>원격 기기</h3><div id="settings-remote"></div><section id="settings-voice"><h3>음성 입력</h3><p id="voice-status"></p><form id="voice-form" class="form"><label for="voice-key">GPT 로 받아쓰기 — OpenAI API 키(넣은 값은 다시 보이지 않는다)</label><div class="pick-row"><input id="voice-key" type="password" autocomplete="off" placeholder="sk-…"><button id="voice-save" type="submit">저장</button><button id="voice-clear" type="button" hidden>지우기</button></div><p class="muted">ChatGPT Pro 구독이면 ChatGPT 설정 → Billing 에서 API 크레딧을 받고 API 키를 만든다. 키를 넣으면 말을 마칠 때 목소리를 OpenAI 로 보내 받아쓴다.</p><p id="voice-error" class="message" role="status"></p></form></section><section id="settings-app" hidden><h3>앱으로 쓰기</h3><p id="app-status" role="status"></p><button id="app-install" type="button" hidden>홈 화면에 앱으로 설치</button></section><section id="settings-program" hidden><h3>프로그램</h3><p>창을 닫아도 AI 는 뒤에서 계속 일한다. 다 끄려면 아래 단추를 누른다.</p><button id="program-shutdown" type="button" class="danger">프로그램 끄기</button><button id="program-after-work" type="button">일이 끝나면 끄기</button><p id="program-update" role="status" hidden></p><button id="program-cancel" type="button" hidden>취소</button></section><section id="settings-tools-section" hidden><h3>외부 도구</h3><div id="settings-tools"></div><div id="tool-editor"></div><p id="tools-error" class="message" role="status"></p></section></div></dialog>
 <dialog id="custom-edit" aria-labelledby="custom-title"><div class="dialog-head"><h2 id="custom-title">Custom</h2><button id="custom-close" type="button">닫기</button></div><form id="custom-form" class="dialog-body form"><p id="custom-path" class="muted"></p><p>도구 이름 대신 할 일만 적는다 — 예: 배경음악은 Suno 로 · Claude · GPT 둘 다 알아듣게</p><label for="custom-text">추가할 글(20,000자까지)</label><textarea id="custom-text" maxlength="20000"></textarea><p class="muted">비우고 저장하면 Custom 파일을 지운다.</p><p id="custom-error" class="message" role="status"></p><div class="actions"><button id="custom-save" type="submit" class="primary">저장</button></div></form></dialog>
 <dialog id="projects" aria-labelledby="projects-title"><div class="dialog-head"><h2 id="projects-title">프로젝트</h2><button type="button" data-close="projects">닫기</button></div><div class="dialog-body"><p id="projects-error" class="message" role="status"></p><div id="project-list"></div><button id="project-new-open" type="button" hidden>+ 새 프로젝트</button><form id="project-new-form" class="form" hidden><h3>새 프로젝트</h3><label class="kind"><input id="project-new-existing" type="radio" name="project-new-kind" checked>이미 있는 게임 폴더</label><label class="kind"><input id="project-new-fresh" type="radio" name="project-new-kind">새 폴더로 시작</label><div id="project-new-name-box" class="form" hidden><label for="project-new-name">프로젝트 이름(폴더 이름이 된다)</label><input id="project-new-name" maxlength="60" autocomplete="off" placeholder="예: 내게임"></div><label id="project-new-path-label" for="project-new-path">게임 폴더</label><div class="pick-row"><input id="project-new-path" autocomplete="off" placeholder="예: C:\Games\내게임"><button id="project-new-pick" type="button">폴더 고르기</button></div><p class="muted">이 폴더 안에서 AI 가 파일을 읽고 고친다. gaf.json · team · wiki 가 생긴다(이미 준비된 폴더면 그대로 연다).</p><p id="project-new-error" class="message" role="status"></p><div class="actions"><button id="project-new-save" type="submit" class="primary">만들기</button></div></form></div></dialog>
 <dialog id="model-set" aria-labelledby="model-set-title"><div class="dialog-head"><h2 id="model-set-title">모델 · 세기</h2><button type="button" data-close="model-set">닫기</button></div><form id="model-set-form" class="dialog-body form"><label for="model-set-text">모델</label><input id="model-set-text" maxlength="80" autocomplete="off" placeholder="모델 이름(비우면 엔진 기본)"><label for="model-set-effort">세기(effort)</label><select id="model-set-effort"></select><p class="muted">다음 답부터 쓴다. 모델을 바꾸면 그 역할은 새 대화로 시작한다.</p><p id="model-set-error" class="message" role="status"></p><button id="model-set-save" type="submit" class="primary">저장</button></form></dialog><dialog id="role-new" aria-labelledby="role-new-title"><div class="dialog-head"><h2 id="role-new-title">새 역할</h2><button type="button" data-close="role-new">닫기</button></div><form id="role-new-form" class="dialog-body form"><label for="role-new-name">이름</label><input id="role-new-name" maxlength="40" autocomplete="off" placeholder="예: 레벨"><label id="role-new-template-label" for="role-new-template">서랍에서 고르기</label><select id="role-new-template"><option value="">직접 쓰기</option></select><label for="role-new-duty">하는 일</label><textarea id="role-new-duty" placeholder="예: 스테이지 배치와 난이도 곡선을 만든다"></textarea><details><summary>더 정하기(비워 두면 기본값)</summary><div><label for="role-new-engine">엔진</label><select id="role-new-engine"></select><label for="role-new-model">모델</label><input id="role-new-model" autocomplete="off"><label for="role-new-effort">세기</label><select id="role-new-effort"></select><label for="role-new-write">쓰기 범위(한 줄에 하나 · 예: docs/레벨/**)</label><textarea id="role-new-write"></textarea></div></details><p id="role-new-error" class="message" role="status"></p><div class="actions"><button class="primary" type="submit">만들기</button></div></form></dialog>
-<dialog id="image-view" aria-label="그림 크게 보기"><div class="dialog-head"><span>그림</span><button type="button" data-close="image-view">닫기</button></div><div class="dialog-body"><img id="large-image" alt="크게 보는 그림"></div></dialog>
+<dialog id="image-view" aria-label="그림 크게 보기"><div class="dialog-head"><span>그림</span><div class="zoom-bar" role="group" aria-label="그림 확대"><button type="button" id="zoom-out" aria-label="작게 보기">−</button><span id="zoom-label" aria-live="polite">맞춤</span><button type="button" id="zoom-in" aria-label="크게 보기">+</button><button type="button" id="zoom-fit">맞춤</button><button type="button" id="zoom-real">원래 크기</button></div><button type="button" data-close="image-view">닫기</button></div><div class="dialog-body" id="image-box"><img id="large-image" alt="크게 보는 그림" draggable="false"></div></dialog>
 <dialog id="role-info" aria-labelledby="role-info-title"><div class="dialog-head"><h2 id="role-info-title">역할 정보</h2><button type="button" data-close="role-info">닫기</button></div><div class="dialog-body"><p id="role-info-error" class="message" role="status"></p><div id="role-info-body" class="role-info"></div></div></dialog>
 <dialog id="job-output" aria-labelledby="job-title"><div class="dialog-head"><h2 id="job-title">배경 일 출력</h2><button type="button" data-close="job-output">닫기</button></div><div class="dialog-body"><pre id="job-text"></pre><button id="job-reload" type="button">새로 읽기</button><p id="job-error" class="message" role="status"></p></div></dialog>
 <script>
@@ -399,6 +399,51 @@ $('custom-form').addEventListener('submit', event => { event.preventDefault(); s
 $('custom-close').addEventListener('click', () => { if (!customSaving) $('custom-edit').close(); });
 $('custom-edit').addEventListener('cancel', event => { if (customSaving) event.preventDefault(); });
 $('image-view').addEventListener('close', () => { if (!$('image-view').open) $('large-image').removeAttribute('src'); });     // 늦게 온 닫힘은 다시 연 창을 비우지 않는다(resetSettings)
+// 그림 확대(1.24.0 · 12-01 사용자 「그림이 너무작아서 확대해서 보고싶은데」): 창에 맞춰 열고 −/+ · 맞춤 · 원래 크기 · 두 번 누르기 · Ctrl+휠 · 두 손가락 · 끌기 · 키 + − 0 1
+const zoom = {scale: 1, fit: true}, zoomPointers = new Map();
+let zoomDrag = null, zoomPinch = null;
+function setZoom(target, at) {
+  const img = $('large-image'), box = $('image-box'), w0 = img.naturalWidth, h0 = img.naturalHeight;
+  if (!w0) return;
+  const fit = Math.min(1, box.clientWidth / w0, box.clientHeight / h0), fitting = target === 'fit';
+  const scale = fitting ? fit : Math.min(8, Math.max(Math.min(fit, 0.1), target));
+  const ir = img.getBoundingClientRect(), br = box.getBoundingClientRect(), ax = at ? at.x : br.left + box.clientWidth / 2, ay = at ? at.y : br.top + box.clientHeight / 2;
+  const part = (p, a, b) => b ? Math.min(1, Math.max(0, (p - a) / b)) : 0.5, fx = part(ax, ir.left, ir.width), fy = part(ay, ir.top, ir.height);
+  const width = w0 * scale, height = h0 * scale;
+  Object.assign(zoom, {scale, fit: fitting}); img.style.width = width + 'px'; img.style.height = height + 'px';
+  box.classList.toggle('zoomed', width > box.clientWidth + 1 || height > box.clientHeight + 1);
+  box.scrollLeft = Math.max(0, (box.clientWidth - width) / 2) + fx * width - (ax - br.left);
+  box.scrollTop = Math.max(0, (box.clientHeight - height) / 2) + fy * height - (ay - br.top);
+  $('zoom-label').textContent = (fitting ? '맞춤 ' : '') + Math.round(scale * 100) + '%';
+}
+$('large-image').addEventListener('load', () => { if ($('image-view').open) setZoom('fit'); });
+for (const [id, step] of [['zoom-in', () => zoom.scale * 1.25], ['zoom-out', () => zoom.scale / 1.25], ['zoom-fit', () => 'fit'], ['zoom-real', () => 1]])
+  $(id).addEventListener('click', () => setZoom(step()));
+$('large-image').addEventListener('dblclick', e => setZoom(zoom.fit ? (zoom.scale < 1 ? 1 : zoom.scale * 2) : 'fit', {x: e.clientX, y: e.clientY}));
+$('image-box').addEventListener('wheel', e => { if (e.ctrlKey) { e.preventDefault(); setZoom(zoom.scale * Math.exp(-e.deltaY / 300), {x: e.clientX, y: e.clientY}); } }, {passive: false});
+$('image-box').addEventListener('pointerdown', e => {
+  const box = $('image-box'); zoomPointers.set(e.pointerId, {x: e.clientX, y: e.clientY});
+  try { box.setPointerCapture(e.pointerId); } catch (_) {}
+  const [a, b] = [...zoomPointers.values()];
+  if (b) { zoomPinch = {distance: Math.hypot(a.x - b.x, a.y - b.y) || 1, scale: zoom.scale}; zoomDrag = null; }
+  else zoomDrag = {x: e.clientX, y: e.clientY, left: box.scrollLeft, top: box.scrollTop};
+});
+$('image-box').addEventListener('pointermove', e => {
+  if (!zoomPointers.has(e.pointerId)) return;
+  const box = $('image-box'); zoomPointers.set(e.pointerId, {x: e.clientX, y: e.clientY});
+  const [a, b] = [...zoomPointers.values()];
+  if (zoomPinch && b) setZoom(zoomPinch.scale * Math.hypot(a.x - b.x, a.y - b.y) / zoomPinch.distance, {x: (a.x + b.x) / 2, y: (a.y + b.y) / 2});
+  else if (zoomDrag) { box.classList.add('dragging'); box.scrollLeft = zoomDrag.left - (e.clientX - zoomDrag.x); box.scrollTop = zoomDrag.top - (e.clientY - zoomDrag.y); }
+});
+for (const kind of ['pointerup', 'pointercancel']) $('image-box').addEventListener(kind, e => {
+  zoomPointers.delete(e.pointerId); if (zoomPointers.size < 2) zoomPinch = null;
+  if (!zoomPointers.size) { zoomDrag = null; $('image-box').classList.remove('dragging'); }
+});
+$('image-view').addEventListener('keydown', e => {
+  const step = {'+': zoom.scale * 1.25, '=': zoom.scale * 1.25, '-': zoom.scale / 1.25, '0': 'fit', '1': 1}[e.key];
+  if (step !== undefined && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); setZoom(step); }
+});
+addEventListener('resize', () => { if ($('image-view').open && zoom.fit) setZoom('fit'); });
 const timeFormat = new Intl.DateTimeFormat('ko-KR', {hour:'numeric', minute:'2-digit'}), dayFormat = new Intl.DateTimeFormat('ko-KR', {month:'numeric', day:'numeric'});
 function when(ts) {
   const moment = new Date(ts); if (isNaN(moment)) return '';
@@ -1072,19 +1117,35 @@ async function shutdownProgram() {
   stop.disabled = true;
   try {
     await api('/api/shutdown', {});
-    programStopped = true; visibilityVersion++;
-    if (source) source.close(); source = null;
-    if (stateTimer !== null) clearTimeout(stateTimer); stateTimer = null;
-    if (jobTimer !== null) clearTimeout(jobTimer); jobTimer = null;
-    $('settings').close(); app.hidden = true;
-    // 앱 바깥에도 보인다. 늦게 온 요청의 글로 끝 안내가 덮이지 않게 message에서도 지킨다.
-    $('no-key').hidden = false;
-    $('no-key').textContent = '꺼졌다. 다시 켜려면 바탕화면 아이콘을 더블클릭한다.';
-    message('꺼졌다. 다시 켜려면 바탕화면 아이콘을 더블클릭한다.');
+    showProgramStopped();
   } catch (error) {
     programArmed = false; stop.disabled = false; stop.textContent = '프로그램 끄기';
     $('settings-error').textContent = error.message;
   }
+}
+function showProgramStopped() {
+  programStopped = true; visibilityVersion++;
+  if (source) source.close(); source = null;
+  if (stateTimer !== null) clearTimeout(stateTimer); stateTimer = null;
+  if (jobTimer !== null) clearTimeout(jobTimer); jobTimer = null;
+  $('settings').close(); app.hidden = true;
+  $('no-key').hidden = false;
+  $('no-key').textContent = '꺼졌다. 다시 켜려면 바탕화면 아이콘을 더블클릭한다.';
+  message($('no-key').textContent);
+}
+function updateProgram() {
+  const u = state.update || {}, left = u.left;
+  $('program-update').hidden = $('program-cancel').hidden = !u.holding;
+  $('program-after-work').hidden = !!u.holding;
+  $('program-update').textContent = u.holding ? '새 일을 멈췄다 — 끝나기를 기다리는 것: 일하는 역할 '
+    + left.turns.length + ' · 배경 일 ' + left.jobs.length + ' · 답을 기다리는 카드 ' + left.actions.length : '';
+}
+async function setHold(data) {
+  if (programStopped || !state || state.remote?.via === 'remote') return;
+  try {
+    state.update = await api('/api/update', data);
+    updateProgram();
+  } catch (error) { $('settings-error').textContent = error.message; }
 }
 // ── AI 로그인 ──
 const loginOpened = new Set(), loginAdding = new Set(), loginBusy = new Set();
@@ -1513,6 +1574,8 @@ $('settings-open').addEventListener('click', async () => {
   settingsSignature = ''; if (state && $('settings').open) updateSettings();
 });
 $('program-shutdown').addEventListener('click', shutdownProgram);
+$('program-after-work').addEventListener('click', () => setHold({hold:true, then:'shutdown'}));
+$('program-cancel').addEventListener('click', () => setHold({release:true}));
 $('app-install').addEventListener('click', installApp);
 // 열 때와 닫을 때 원격 칸 · 「프로그램 끄기」의 상태를 비운다. close 이벤트는 늦게 올 수 있다(Chrome 은 다음 그리기 때 보낸다 — 앞으로 막 온 탭에서
 // 닫고 바로 다시 열면 다시 연 뒤에 온다) — 그때 비우면 다시 연 창이 막 그리던 원격 칸을 버린다(11-17 화면 탐침 「닫힌 공개 문」 칸).
@@ -1597,6 +1660,7 @@ function updateNow() {           // 「일」 맨 위의 지금 모습 — 받�
   const status = statusOf(role, pendingNames()), rows = [['세션', role.name], ['상태', statusWords[status] + (role.task && role.task.title ? ' · ' + role.task.title : '')]];
   if (role.status === 'working' && role.now) rows.push(['지금', role.now]);
   if (role.reason) rows.push(['까닭', role.reason]);
+  if (role.slots) rows.push(['자리', role.slots]);          // 1.24.0: 자리를 기다릴 때 누가 쓰는 중인지
   rows.push(['엔진', [role.engine, role.model].filter(Boolean).join(' · '), role.switched ? switchedText(role) : '']);
   if (role.context_pct != null) rows.push(['문맥', role.context_pct + '%']);
   if (role.queue) rows.push(['줄', role.queue + '개']);
@@ -1958,7 +2022,7 @@ function restoreCarried() {                     // 첫 상태를 받은 뒤 한 
 function render() {
   if (programStopped) return;
   if (!state) return;
-  updateRoles(); updateBar(); updateComposer(); updateDecisions(); updateNotices(); updateLogin(); updateLive(); updateLimits(); updateSettings(); updateNow(); updateJobs();
+  updateRoles(); updateBar(); updateComposer(); updateDecisions(); updateNotices(); updateLogin(); updateLive(); updateLimits(); updateSettings(); updateProgram(); updateNow(); updateJobs();
   updateTaskStates();
   if (panelVisible() && detailSignature !== detailKey()) refreshDetail();
 }
@@ -2019,16 +2083,20 @@ async function connect() {
     };
     source.onerror = () => {
       if (stream !== source) return;                                        // 앞서 닫은 연결의 늦은 오류
+      if (waitingToStop()) { showProgramStopped(); return; }
       setConnectionLost(true); message('연결을 다시 잇는 중이다');
       if (stream.readyState === EventSource.CLOSED) reconnectLater();       // 브라우저가 다시 잇기를 그만뒀다(502 같은 답)
     };
     let opened = false;
     source.onopen = () => { reconnectDelay = 0; setConnectionLost(false); message(''); scheduleState(true); if (opened) refreshChanges(); opened = true; };
-  } catch (error) { setConnectionLost(true); message(error.message); if (version === visibilityVersion) reconnectLater(); }
+  } catch (error) { if (waitingToStop()) { showProgramStopped(); return; } setConnectionLost(true); message(error.message); if (version === visibilityVersion) reconnectLater(); }
 }
 // 스스로 다시 잇기 — 공개 주소의 앞단(Tailscale)은 지휘자를 다시 켜는 동안 502 를 돌려주고, EventSource 는 그런 답을 받으면
 // 닫혀(CLOSED) 다시 잇지 않는다. 그래서 창을 옮기거나 새로 고칠 때까지 끊긴 채였다(11-20 사용자 「접속이 안되는것같은데?」).
 // 보이는 동안만 1 → 2 → 4 … 15초 간격으로 다시 잇고, 이어지면 처음부터 센다. 숨기면 멈추고 보일 때 바로 잇는다.
+function waitingToStop() {
+  return state?.remote?.via !== 'remote' && state?.update?.holding && state.update.then === 'shutdown';
+}
 let reconnectTimer = null, reconnectDelay = 0;
 function reconnectLater() {
   if (programStopped || (document.hidden && !appWindow) || reconnectTimer !== null) return;

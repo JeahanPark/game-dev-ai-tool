@@ -1,5 +1,6 @@
 ---
 title: Godot 전문가
+keywords: Godot, 고도 엔진, 고닷, SceneTree, PackedScene, 장면 트리, NodePath
 group: 엔진 Godot
 summary: Godot 방식 전반(장면 · 노드 · 자원 · 신호 · 언어 선택)을 판단해 권한다
 scope: Godot 프로젝트의 장면 · 스크립트 · 프로젝트 설정 폴더와 그 시험 폴더

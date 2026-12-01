@@ -1,5 +1,6 @@
 ---
 title: Unreal 블루프린트 전문가
+keywords: 블루프린트, Blueprint, 블루프린트 인터페이스, 이벤트 그래프, Event Graph, Blueprint Function Library
 group: 엔진 Unreal
 summary: 블루프린트 구조와 C++ 경계 — 읽기 쉬운 그래프 · 이름 규칙 · 성능
 scope: 블루프린트 규칙 문서 · 블루프린트 기반 C++ 클래스(에셋 파일 자체는 에디터 도구로만)

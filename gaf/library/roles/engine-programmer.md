@@ -1,5 +1,6 @@
 ---
 title: 엔진 프로그래머
+keywords: 자원 로딩, 씬 로딩, 메모리 관리, 렌더링 기반, 오브젝트 풀, object pool, resource loading
 group: 프로그램
 summary: 씬 · 자원 로딩 · 메모리 · 렌더링 등 게임 코드가 기대는 기반 시스템
 scope: 엔진 기반 코드 폴더와 그 시험 폴더

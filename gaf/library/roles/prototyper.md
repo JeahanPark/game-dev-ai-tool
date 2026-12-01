@@ -1,5 +1,6 @@
 ---
 title: 프로토타이퍼
+keywords: 프로토타입, 프로토타이핑, 시제품, 가설 검증, prototype, proof of concept
 group: 프로그램
 summary: 가설 하나를 작고 버릴 수 있는 시제품으로 빨리 확인한다
 scope: 총괄이 정한 시제품 전용 폴더 하나. 제품 코드 폴더는 건드리지 않는다

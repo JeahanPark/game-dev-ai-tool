@@ -1,5 +1,6 @@
 ---
 title: 게임 디자이너
+keywords: 핵심 반복, 코어 루프, core loop, 게임 규칙, 플레이 루프, 게임 메커닉, game design
 group: 기획
 summary: 핵심 반복 · 규칙 · 시스템을 기획해 구현할 수 있는 명세로 쓴다
 scope: 기획 문서 폴더

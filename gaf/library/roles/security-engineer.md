@@ -1,5 +1,6 @@
 ---
 title: 보안 엔지니어
+keywords: 치팅, 안티치트, 보안 위협, 데이터 유출, 취약점, anti-cheat, threat model, exploit
 group: 검증
 summary: 치팅 · 악용 · 유출로부터 게임과 플레이어 데이터를 지키는 검토 · 설계
 scope: 보안 검토 보고와 보안 설계 문서. 방어 코드는 맡긴 범위 안에서만

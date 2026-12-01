@@ -224,6 +224,7 @@ _USAGE = """[명령 쓰는 법 — 지휘자가 붙인 글]
 | 명령 | 하는 일 |
 |---|---|
 | `gaf team` | 역할마다 상태 · 들고 있는 일 · 줄 길이 · 마지막 결과 · 쓰기 범위 |
+| `gaf parallel <수> --why "<까닭>"` | PC 상태를 보고 상한 안에서 동시 자리를 조절한다(도는 일은 끝까지 둔다) |
 | `gaf assign <역할> "<제목>" "<내용>" [--done-when "<끝 기준>"] [--check "<검사 명령>"] [--check-rounds N] [--check-timeout-min N] [--check-shell bash\\|powershell] [--expect "<결과물 경로,…>"] [--review <검토 역할,…>] [--tools "<도구 이름,…>"]` | 일을 맡긴다. 끝나면 「일 끝」 글이 온다 |
 | `gaf check list` · `gaf check add "<이름>" "<명령>" [--when "<글롭,…>"] [--shell bash\\|powershell] [--timeout-min N] --why "<막을 실수>"` · `gaf check remove "<이름>"` | 기본 검사 목록 · 추가/제거 승인 청 |
 | `gaf review list` · `gaf review add "<이름>" --when "<글롭,…>" --reviewers "<검토 역할,…>" [--files "<볼 그림 · 레퍼런스 글롭,…>"] [--brief "<기준>"] [--small-area N] [--small-lines N] [--small-chars N] [--no-keep-going] --why "<왜 늘 검토하나>"` · `gaf review remove "<이름>"` | 기본 검토 목록 · 추가/제거 승인 청 |
@@ -248,7 +249,10 @@ _USAGE = """[명령 쓰는 법 — 지휘자가 붙인 글]
 | `gaf role set <이름> [--engine …] [--model …] [--effort …] [--under "<팀장>"]` | 역할의 엔진 · 모델 · 세기 · 팀장을 바꾼다(under 빈 글이면 뗀다 · 주지 않은 것은 그대로 · 다음 일부터 · 지금 값과 고를 수 있는 모델은 `gaf team` 에 나온다 · 총괄 자신은 못 바꾼다 · 모델은 id 나 이름표(「Opus 5.5」)로 적는다) |
 
 {long_text}
-- 지휘자 알림 「…의 압축이 잦다」를 받으면 서랍의 절차 `procedures/role-split` 을 읽고 나눌지 판단한다 — 일하는 역할을 멈추거나 꺼서 나누지 않는다.
+- 동시 자리는 네가 PC 상태(team 의 「PC 상태」 줄)를 보고 상한 안에서 `set_parallel` 로 조절한다 — 메모리 여유가 적거나(전체의 15% 아래) CPU 가 계속 높으면(90% 넘음) 줄이고, 여유가 있고 줄에서 기다리는 역할이 있으면 늘린다. 바꿀 때 까닭을 적는다 — 사람에게 묻지 않는다.
+- 지휘자 알림 「…의 압축이 잦다」를 받으면 사람에게 묻지 않고 곧바로 서랍의 절차 `procedures/role-split` 을 `library_show` 로 읽고 그 차례대로 한다(사람이 정해 두었다) — 일하는 역할을 멈추거나 꺼서 나누지 않는다.
+- 일을 맡기기 전에, 그 일의 전문 영역(셰이더 · 사운드 · 레벨 · 네트워크 …)을 맡을 역할이 팀에 없으면 서랍의 역할 틀부터 찾는다 — 한 역할에 여러 전문 영역을 묶지 않는다. 사람이 「누가 하나」 · 「그런 역할 없나」를 물으면 팀과 서랍의 역할 틀을 같이 보고 답한다.
+- 권장(「~하는 게 맞겠다」)을 말했으면 그 턴에 끝을 낸다 — 네가 정할 일(역할 만들기 · 맡기기 · 나누기 · 자리 수)이면 바로 하고 결과로 알리고, 사람이 정할 일(돈 · 되돌리기 어려운 일 · 게임 내용)이면 그 자리에서 묻기(ask)로 올린다. 「아직 하지 않았다」로 끝내 두지 않는다 — 사람의 물음 끝에 나온 권장도 같다(물음을 승인으로 읽지 않는 것과 별개로, 네 권장을 할지는 네가 그 자리에서 정한다).
 - 팀장이 있는 업무의 일은 팀장에게 맡긴다(팀원의 결과는 팀장이 받고, 팀장이 묶음 끝에 보고한다).
 - 팀원은 `new_role` 의 `under`(쉬는 역할은 `set_role` 의 `under`)로 팀장 밑에 둔다 — 팀장은 서랍의 역할 틀 `team-lead` 로 만든다.
 - 같은 실수가 되풀이되면 역할 글 · 공통 글에 줄을 더하기 전에 그 실수를 잡는 시험 · lint · 검증 스크립트를 만들게 하고 `gaf check add` 로 기본 검사에 올린다(사람이 승인해야 들어간다). 그 뒤 모든 일에서 바뀐 파일에 맞춰 스스로 돈다.
@@ -311,6 +315,7 @@ _TOOLS_USAGE = """[도구 쓰는 법 — 지휘자가 붙인 글]
 | 도구 | 하는 일 |
 |---|---|
 | `mcp__gaf__team` | 역할마다 상태 · 들고 있는 일 · 줄 길이 · 마지막 결과 · 쓰기 범위 |
+| `mcp__gaf__set_parallel`(count · why) | PC 상태를 보고 상한 안에서 동시 자리를 조절한다(도는 일은 끝까지 둔다) |
 | `mcp__gaf__assign`(role · title · brief · done_when · check · check_rounds · check_timeout_min · check_shell · expect · review · review_files · review_brief · review_keep_going · tools) | 일을 맡긴다. 끝나면 「일 끝」 글이 온다 |
 | `mcp__gaf__check_list`() · `mcp__gaf__check_add`(name · command · when · shell · timeout_min · why) · `mcp__gaf__check_remove`(name) | 기본 검사 목록 · 추가/제거 승인 청 |
 | `mcp__gaf__review_list`() · `mcp__gaf__review_add`(name · when · reviewers · files · brief · small · keep_going · why) · `mcp__gaf__review_remove`(name) | 기본 검토 목록 · 추가/제거 승인 청 |
@@ -334,7 +339,10 @@ _TOOLS_USAGE = """[도구 쓰는 법 — 지휘자가 붙인 글]
 | `mcp__gaf__reset_role`(name) | 역할을 새로 시작하게 한다(인계를 지난-인계로 옮기고 세션을 비운다) |
 | `mcp__gaf__set_role`(name · engine · model · effort · under) | 역할의 엔진 · 모델 · 세기 · 팀장을 바꾼다(under 빈 글이면 뗀다 · 주지 않은 것은 그대로 · 다음 일부터 · 지금 값과 고를 수 있는 모델은 `mcp__gaf__team` 에 나온다 · 총괄 자신은 못 바꾼다 · 모델은 id 나 이름표(「Opus 5.5」)로 적는다) |
 
-- 지휘자 알림 「…의 압축이 잦다」를 받으면 서랍의 절차 `procedures/role-split` 을 읽고 나눌지 판단한다 — 일하는 역할을 멈추거나 꺼서 나누지 않는다.
+- 동시 자리는 네가 PC 상태(team 의 「PC 상태」 줄)를 보고 상한 안에서 `set_parallel` 로 조절한다 — 메모리 여유가 적거나(전체의 15% 아래) CPU 가 계속 높으면(90% 넘음) 줄이고, 여유가 있고 줄에서 기다리는 역할이 있으면 늘린다. 바꿀 때 까닭을 적는다 — 사람에게 묻지 않는다.
+- 지휘자 알림 「…의 압축이 잦다」를 받으면 사람에게 묻지 않고 곧바로 서랍의 절차 `procedures/role-split` 을 `library_show` 로 읽고 그 차례대로 한다(사람이 정해 두었다) — 일하는 역할을 멈추거나 꺼서 나누지 않는다.
+- 일을 맡기기 전에, 그 일의 전문 영역(셰이더 · 사운드 · 레벨 · 네트워크 …)을 맡을 역할이 팀에 없으면 서랍의 역할 틀부터 찾는다 — 한 역할에 여러 전문 영역을 묶지 않는다. 사람이 「누가 하나」 · 「그런 역할 없나」를 물으면 팀과 서랍의 역할 틀을 같이 보고 답한다.
+- 권장(「~하는 게 맞겠다」)을 말했으면 그 턴에 끝을 낸다 — 네가 정할 일(역할 만들기 · 맡기기 · 나누기 · 자리 수)이면 바로 하고 결과로 알리고, 사람이 정할 일(돈 · 되돌리기 어려운 일 · 게임 내용)이면 그 자리에서 묻기(ask)로 올린다. 「아직 하지 않았다」로 끝내 두지 않는다 — 사람의 물음 끝에 나온 권장도 같다(물음을 승인으로 읽지 않는 것과 별개로, 네 권장을 할지는 네가 그 자리에서 정한다).
 - 팀장이 있는 업무의 일은 팀장에게 맡긴다(팀원의 결과는 팀장이 받고, 팀장이 묶음 끝에 보고한다).
 - 팀원은 `new_role` 의 `under`(쉬는 역할은 `set_role` 의 `under`)로 팀장 밑에 둔다 — 팀장은 서랍의 역할 틀 `team-lead` 로 만든다.
 
@@ -542,6 +550,8 @@ def _team_line(conductor, view) -> str:
     parts = [f"- {view['name']}{relation}: {STATUS_WORDS.get(view['status'], view['status'])}"]
     if view.get("reason"):
         parts.append(f"({view['reason']})")
+    if view.get("slots"):
+        parts.append(view["slots"])
     task = view.get("task")
     if task:
         parts.append(f"· 일 {task['id']} 「{task.get('title') or ''}」")
@@ -577,6 +587,46 @@ def _team_line(conductor, view) -> str:
     return " ".join(parts)
 
 
+def _role_shelf_text(roles, *, game_engine: str | None = None) -> str:
+    """없는 전문 역할을 한 줄로 보인다. 길면 각 묶음의 뒷부분을 개수로 줄인다."""
+    present = {library.role_template_id(getattr(role, "body", "")) for role in roles if not getattr(role, "off", False)}
+    engine = (game_engine or "").strip().casefold()
+    engine = library.FIND_ALIASES.get(engine, engine)
+    groups: dict[str, list[str]] = {}
+    engine_count = 0
+    for row in library.items("roles"):
+        if row["id"] in present:
+            continue
+        required = row.get("game_engine", "")
+        if required:
+            if not engine:
+                engine_count += 1
+                continue
+            if required != engine:
+                continue
+        groups.setdefault(row["group"], []).append(row["title"])
+    prefix = ("서랍의 역할 틀(지금 팀에 없는 것 — 맞는 전문 역할이 팀에 없으면 여기서 고른다 · "
+              "id 는 `library_list` kind roles · 만들기는 `new_role` 의 template): ")
+    shown = {group: len(titles) for group, titles in groups.items()}
+
+    def group_text(group):
+        count, titles = shown[group], groups[group]
+        rest = len(titles) - count
+        return group + " — " + " · ".join(titles[:count] + ([f"외 {rest}"] if rest else []))
+
+    def render():
+        parts = [group_text(group) for group in groups]
+        if engine_count:
+            parts.append(f"엔진 Unity · Godot · Unreal 전용 {engine_count}개")
+        return prefix + (" / ".join(parts) or "없음")
+
+    while len(render()) > 600 and any(shown.values()):
+        # 먼저 모든 묶음의 첫 제목은 살린다. 아주 긴 제목 때문에 그래도 넘을 때만 개수로 바꾼다.
+        choices = [group for group in groups if shown[group] > 1] or [group for group in groups if shown[group]]
+        shown[max(choices, key=lambda group: len(group_text(group)))] -= 1
+    return render()
+
+
 def team_text(conductor, sender: str | None) -> str:
     """역할마다 한 줄 + 켜 둔 외부 도구. 총괄 자신은 빼고 보여 준다(맡길 수 있는 곳만). 총괄이 아닌 역할이 치면 peer_team_text."""
     asker = conductor.roles.get(sender) if sender else None
@@ -593,7 +643,15 @@ def team_text(conductor, sender: str | None) -> str:
         lines.append("(맡긴 일은 줄에 서고 차례가 되면 스스로 시작한다 — 깨우거나 확인할 필요가 없다. 끝나면 「일 끝」 글이 온다.)")
     if any(view.get("members") for view in conductor.team()):
         lines.append("팀장이 있는 업무의 일은 팀장에게 맡긴다 — 팀원의 결과는 팀장이 받는다.")
+    pc = conductor.machine_view()
+    free = f"{pc['free_mb'] / 1024:.1f}GB" if pc["free_mb"] is not None else "모름"
+    total = f"{pc['total_mb'] / 1024:.1f}GB" if pc["total_mb"] is not None else "모름"
+    cpu = f"{pc['cpu_pct']:.0f}%" if pc["cpu_pct"] is not None else "모름"
+    lines.append(f"PC 상태: 메모리 여유 {free} / {total} · CPU {cpu}(최근) · "
+                 f"동시 자리 {pc['running']}/{pc['parallel']}(상한 {pc['ceiling']} · 바꾸기: set_parallel)")
     lines += models_text(conductor)
+    # 프로젝트의 게임 엔진 선택값은 아직 없다(AI 엔진과 구분한다).
+    lines.append(_role_shelf_text(conductor.roles.values(), game_engine=None))
     lines += ["", external_tools.tools_text(*conductor.tools_view())]
     return "\n".join(lines)
 
@@ -604,6 +662,13 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
     async def team(args: dict[str, Any]) -> str:
         return team_text(conductor, sender)
 
+    async def set_parallel(args: dict[str, Any]) -> str:
+        outcome = conductor.set_parallel(args.get("count"), why=args.get("why"), by=sender)
+        if not outcome.get("ok"):
+            return _fail(outcome)
+        return (f"동시 자리 {outcome['before']} → {outcome['value']}(상한 {outcome['ceiling']}) — "
+                f"기다리던 역할 {outcome['waiting']}이 이어서 시작한다")
+
     async def assign(args: dict[str, Any]) -> str:
         result = await conductor.assign(args.get("role"), args.get("title"), args.get("brief"),
                                         done_when=str(args.get("done_when") or ""), sender=sender,
@@ -612,8 +677,9 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
                                            if key in args})
         if not result.get("ok"):
             return _fail(result)
-        return (f"{result['task']} 맡김 — {args.get('role')} · 줄 {result['position']}번째. "
+        text = (f"{result['task']} 맡김 — {args.get('role')} · 줄 {result['position']}번째. "
                 "끝나면 「일 끝」 글이 따로 온다 — 지금은 답을 마친다(잠자거나 되풀이해 보며 기다리지 않는다).")
+        return "\n".join([text, *result.get("hints", [])])
 
     async def tell(args: dict[str, Any]) -> str:
         result = await conductor.tell(args.get("role"), args.get("text"), sender=sender)
@@ -733,6 +799,8 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
         outcome = conductor.new_role(args.get("name"), duty=args.get("duty"), engine=args.get("engine"),
                                      model=args.get("model"), effort=args.get("effort"), write=args.get("write"),
                                      template=args.get("template"), **({"under": args["under"]} if "under" in args else {}))
+        if outcome.get("ok") and args.get("under") is not None:
+            conductor.split_handled(sender)
         return ((f"역할 「{outcome['role']}」을 만들었다 — 이제 `assign` 도구로 맡길 수 있다"
                  + (f"({outcome['note']})" if outcome.get("note") else "")
                  + ("\n" + outcome["warning"] if outcome.get("warning") else "")) if outcome.get("ok") else _fail(outcome))
@@ -741,7 +809,10 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
         return library.list_text(args.get("kind"), engine=args.get("engine", ""), find=args.get("find", ""), tools=sender is not None)
 
     async def library_show(args: dict[str, Any]) -> str:
-        return library.show_text(args.get("item"))
+        text = library.show_text(args.get("item"))
+        if library.split_item(args.get("item")) == ("procedures", "role-split"):
+            conductor.split_handled(sender)
+        return text
 
     async def library_take(args: dict[str, Any]) -> str:
         return conductor.library_take(args.get("items"), to=args.get("to"), sender=sender)["text"]
@@ -761,6 +832,8 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
             return _fail(outcome) + ("\n고를 수 있는 것:\n" + "\n".join(choices) if choices else "")
         text = (f"역할 「{outcome['role']}」: 엔진 {outcome['engine']} · 모델 {outcome.get('label') or outcome['model'] or '엔진 기본'} · "
                 f"세기 {outcome['effort'] or '엔진 기본'} — 다음 일부터 쓴다")
+        if args.get("under") is not None:
+            conductor.split_handled(sender)
         if outcome.get("note"):
             text += f"({outcome['note']})"
         return (text + (" · 지금 도는 턴은 앞 설정 그대로 끝난다" if outcome.get("busy") else "")
@@ -979,6 +1052,11 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
                         ["name", "off"]), _safe(role_off)),
         ToolDef("reset_role", "역할을 「새로 시작」하게 한다: 인계를 지난-인계로 옮기고 세션을 비운다. 일하는 중이면 안 된다.",
                 _schema({"name": role_name}, ["name"]), _safe(reset_role)),
+        ToolDef("set_parallel", "PC 상태(team)를 보고 상한 안에서 동시 자리를 조절한다. 까닭을 적고 사람에게 묻지 않는다. "
+                "줄여도 도는 일은 끝까지 둔다. 상한은 사람이 gaf.json 의 limits.max_parallel 로 정한다.",
+                _schema({"count": {"type": "integer", "minimum": 1, "description": "쓰는 자리 수(team 의 상한 이하)"},
+                         "why": {"type": "string", "minLength": 1, "maxLength": 200, "description": "바꾸는 까닭(한 줄)"}},
+                        ["count", "why"]), _safe(set_parallel)),
         ToolDef("set_role", "역할의 엔진 · 모델 · 세기를 바꾼다(지휘자가 역할 글 머리말을 고친다 · 주지 않은 것은 그대로). 도는 턴은 그대로 두고 "
                 "다음 일부터 쓴다. 지금 값과 고를 수 있는 모델은 team 에 나온다. 총괄 자신 · 쓰기 범위는 바꾸지 못한다(사람이 화면에서).",
                 _schema({"name": role_name,

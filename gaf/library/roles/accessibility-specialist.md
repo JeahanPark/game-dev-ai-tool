@@ -1,5 +1,6 @@
 ---
 title: 접근성 전문가
+keywords: 접근성, 색각, 색맹, 자막 접근성, 스크린 리더, accessibility, WCAG
 group: 검증
 summary: 시각 · 청각 · 운동 · 인지 접근성을 점검하고 요구사항으로 정리한다
 scope: 읽기 위주. 접근성 점검 보고와 요구사항 문서만 쓴다

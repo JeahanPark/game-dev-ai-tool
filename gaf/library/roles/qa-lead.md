@@ -1,5 +1,6 @@
 ---
 title: QA 리드
+keywords: 시험 전략, 테스트 전략, 결함 등급, 출시 품질, 품질 게이트, test strategy, quality gate
 group: 검증
 summary: 시험 전략 · 결함 등급 · 일의 종류별 증거 기준 · 출시 품질 판정
 scope: 읽기 위주. QA 계획 · 시험 기준 · 판정 보고만 쓴다

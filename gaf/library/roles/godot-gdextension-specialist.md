@@ -1,5 +1,6 @@
 ---
 title: Godot GDExtension 전문가
+keywords: GDExtension, godot-cpp, godot-rust, 네이티브 바인딩, ClassDB, GDNative
 group: 엔진 Godot
 summary: Godot와 네이티브 코드(C++ · Rust)를 잇는 경계 · 바인딩 · 빌드
 scope: Godot 프로젝트의 네이티브 확장 폴더와 .gdextension 파일

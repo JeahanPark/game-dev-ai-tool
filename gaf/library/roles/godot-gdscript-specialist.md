@@ -1,5 +1,6 @@
 ---
 title: Godot GDScript 전문가
+keywords: GDScript, class_name, typed array, 타입 지정 배열, @export, @onready, await signal
 group: 엔진 Godot
 summary: GDScript 코드의 품질 — 정적 타입 · 신호 · 코루틴 · 자원 · 성능
 scope: Godot 프로젝트의 GDScript 파일과 그 시험 폴더

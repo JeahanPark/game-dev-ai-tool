@@ -1,5 +1,6 @@
 ---
 title: 역분석가
+keywords: 역분석, 리버스 엔지니어링, 게임 뜯어보기, 디컴파일, 디스어셈블, Ghidra, reverse engineering
 group: 기획
 summary: 사람이 깐 게임 빌드를 REA 로 뜯어보고 구조 · 원리를 증거 번호를 단 분석 보고로 쓴다
 scope: 분석 보고를 두는 문서 폴더(꺼낸 파일과 증거 묶음은 REA 도구가 작업 폴더에 쓴다)

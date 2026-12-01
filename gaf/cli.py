@@ -8,9 +8,11 @@ import contextlib
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -71,6 +73,11 @@ def _parser():
     serve = command("serve", "지휘자와 뷰어를 띄운다")
     serve.add_argument("--port", type=int, default=None, metavar="번호")
     command("status", "저장된 상태를 본다")
+    update = command("update", "도는 일이 끝나면 새 판으로 올리고 다시 켠다(사람만)")
+    update_choice = update.add_mutually_exclusive_group(required=True)
+    update_choice.add_argument("--tag", help="이미 받은 git 태그")
+    update_choice.add_argument("--cancel", action="store_true", help="모든 프로젝트의 올림 대기를 푼다")
+    update.add_argument("--wait", type=float, default=120, metavar="분", help="끝나기를 기다릴 분(기본 120)")
     initializer = command("init", "프로젝트의 첫 파일을 만든다")
     initializer.add_argument("--engine", choices=("claude", "codex"), help="새 프로젝트에서 쓸 AI")
     wiki = commands.add_parser("wiki", help="위키 · 옵시디언 볼트를 준비한다")
@@ -80,6 +87,9 @@ def _parser():
     say.add_argument("text", metavar="글")
     say.add_argument("--image", type=Path, action="append", default=[], metavar="파일")
     command("team", "역할마다 상태 · 들고 있는 일 · 마지막 결과를 본다(총괄이 맡기기 전에 보는 것)")
+    parallel = command("parallel", "상한 안에서 동시에 일하는 자리 수를 바꾼다(총괄 · 사람)")
+    parallel.add_argument("count", type=int, metavar="수")
+    parallel.add_argument("--why", required=True, metavar="까닭")
     show = command("show", "파일을 화면의 대화에 올려 사람에게 보인다(총괄 세션)")
     show.add_argument("path", type=Path, metavar="파일")
     show.add_argument("--caption", default="", metavar="글")
@@ -1031,6 +1041,8 @@ def _tool_request(args):
         return "job_stop", {"job": args.job}
     if command == "team":
         return "team", {}
+    if command == "parallel":
+        return "set_parallel", {"count": args.count, "why": args.why}
     if command == "assign":
         return "assign", {"role": args.role, "title": args.title, "brief": _body(args.brief, args.file),
                           "done_when": args.done_when,
@@ -1252,6 +1264,222 @@ def _shutdown(record, minutes):
     return 1
 
 
+def _same_install(reported, install) -> bool:
+    """지휘자가 알린 설치 폴더가 이 명령의 설치 폴더인가(대소문자 · 연결 경로를 맞춰 본다)."""
+    try:
+        return os.path.normcase(os.path.realpath(str(reported))) == os.path.normcase(os.path.realpath(str(install)))
+    except (OSError, ValueError):
+        return False
+
+
+def _update_left(view):
+    left = view.get("left", {})
+    turns = left.get("turns", [])
+    text = (f"일하는 역할 {len(turns)}" + ("(" + ", ".join(turns) + ")" if turns else "")
+            + f" · 배경 일 {len(left.get('jobs', []))} · 답을 기다리는 카드 {len(left.get('actions', []))}")
+    if left.get("awaiting"):
+        text += " · 사람 답을 기다리는 역할 " + ", ".join(left["awaiting"])
+    if left.get("commits"):
+        text += f" · 커밋 {left['commits']}"
+    return text
+
+
+def _update_install(tag, *, install, current, entries, read_server, api, git, start, sleep, clock, read_version,
+                    wait=120, cancel=False):
+    """올림 순서. 바깥 호출과 시계는 모두 주입해 실제 설치를 건드리지 않고 시험한다."""
+    if "GAF_SESSION" in os.environ:
+        print("이 명령은 사람만 쓴다", file=sys.stderr)
+        return 1
+    if not math.isfinite(wait * 60) or wait <= 0:
+        print("--wait는 0보다 큰 유한한 분이어야 한다", file=sys.stderr)
+        return 1
+    target = current
+    if not cancel:
+        if not isinstance(tag, str) or not tag or tag.startswith("-") or re.search(r"[\s~^:?*\[\\]|\.\.|@\{", tag):
+            print("올릴 git 태그 이름을 적는다", file=sys.stderr)
+            return 1
+        ref = "refs/tags/" + tag
+        try:
+            inside = git(["rev-parse", "--is-inside-work-tree"])
+            if inside.returncode or inside.stdout.strip() != "true":
+                raise InputError("git으로 받은 설치 폴더가 아니다")
+            status = git(["status", "--porcelain", "--untracked-files=no"])
+            if status.returncode or status.stdout.strip():
+                raise InputError("추적 파일에 고친 것이 있거나 상태를 읽지 못했다 — 올리지 않았다")
+            commit = git(["rev-parse", "--verify", ref + "^{commit}"])
+            if commit.returncode:
+                raise InputError("설치 폴더에 그 태그가 없다")
+            source = git(["show", ref + ":gaf/__init__.py"])
+            version = re.search(r'''(?m)^__version__\s*=\s*["'](\d+\.\d+\.\d+)["']''', source.stdout)
+            if source.returncode or version is None:
+                raise InputError("태그의 판 번호를 읽지 못했다")
+            target = version[1]
+            if target == current:
+                print("이미 그 판이다")
+                return 0
+        except (OSError, subprocess.SubprocessError, InputError) as exc:
+            print(str(exc) if isinstance(exc, InputError) else "git 설치 상태를 확인하지 못했다", file=sys.stderr)
+            return 1
+
+    live, held, stopped = [], [], []
+    shown, views = {}, {}
+    code = 0
+    checkout_started = False
+    running_version = current
+    shutdown_deadline = None
+
+    def release():
+        for row in held:
+            if row in stopped:
+                continue
+            try:
+                result = api(row["record"], "/api/update", {"release": True})
+                if result.get("ok") is False:
+                    raise OSError()
+            except (OSError, ValueError):
+                print(f"{row['name']}: 대기 해제를 전하지 못했다 — 120초 임대가 끝나면 풀린다", file=sys.stderr)
+
+    try:
+        for entry in entries():
+            record = read_server(Paths(Path(entry["root"])))
+            if record is not None:
+                live.append({**entry, "record": record})
+        # 이 설치에서 도는 지휘자만 다룬다(12-01 총괄 검수 — 버릴 설치에서 돌린 탐침의 이 명령이 이 PC 목록의 다른 설치 프로젝트까지
+        # 붙잡으려 했다). 이 기능이 없는 옛 판이 떠 있으면 어느 설치인지 모른다 — 올리기는 아무것도 붙잡기 전에 멈춘다.
+        mine = []
+        for row in live:
+            try:
+                view = api(row["record"], "/api/update")
+            except (OSError, ValueError):
+                view = None
+            where = view.get("install") if isinstance(view, dict) and view.get("ok") is not False else None
+            if not isinstance(where, str):
+                if cancel:
+                    print(f"{row['name']}: 올림 대기를 모르는 옛 판이라 건너뛴다", file=sys.stderr)
+                    continue
+                print(f"{row['name']}: 이 프로젝트를 돌리는 프로그램은 「일하는 중에 올리기」가 없는 옛 판이다 — 아무것도 붙잡지 않았다"
+                      "(이번 한 번은 그 프로젝트가 쉴 때 끄고 올린다)", file=sys.stderr)
+                return 1
+            if not _same_install(where, install):
+                print(f"{row['name']}: 다른 설치에서 도는 프로젝트라 건드리지 않는다", flush=True)
+                continue
+            mine.append(row)
+        live = mine
+        if cancel:
+            failed = False
+            for row in live:
+                try:
+                    result = api(row["record"], "/api/update", {"release": True})
+                    if result.get("ok") is False:
+                        raise OSError()
+                    print(f"{row['name']}: 올림 대기를 풀었다")
+                except (OSError, ValueError):
+                    failed = True
+                    print(f"{row['name']}: 대기를 풀지 못했다", file=sys.stderr)
+            return int(failed)
+        deadline = clock() + wait * 60
+        while True:
+            remaining = [row for row in live if row not in stopped]
+            for row in remaining:
+                if row not in held:
+                    held.append(row)    # 응답이 끊겨도 이미 건 대기는 마지막에 푼다.
+                view = api(row["record"], "/api/update", {"hold": True, "to": target, "lease": 120})
+                if view.get("ok") is False or view.get("holding") is not True or type(view.get("ready")) is not bool:
+                    raise InputError(f"{row['name']}: 올림 대기를 걸지 못했다")
+                views[row["root"]] = view
+                line = _update_left(view)
+                if shown.get(row["root"]) != line:
+                    print(f"{row['name']}: {line}", flush=True)
+                    shown[row["root"]] = line
+            if all(views[row["root"]]["ready"] for row in remaining):
+                for row in remaining:
+                    result = api(row["record"], "/api/shutdown", {"if_ready": True})
+                    if result.get("ok") is False:
+                        raise InputError(f"{row['name']}: 끄기를 청하지 못했다")
+                    if result.get("stopped") is True:
+                        stopped.append(row)
+                    else:
+                        if "update" in result:
+                            views[row["root"]] = result["update"]
+                        break
+                if len(stopped) == len(live):
+                    break
+            if clock() >= deadline:
+                left = " / ".join(f"{row['name']}: {_update_left(views[row['root']])}"
+                                  for row in live if row not in stopped)
+                print(f"올리지 않았다 — {wait:g}분 안에 끝나지 않은 것: {left}", file=sys.stderr)
+                code = 2
+                break
+            sleep(min(10, max(0, deadline - clock())))
+
+        if not code:
+            end = shutdown_deadline = clock() + 60
+            while any(read_server(Paths(Path(row["root"]))) is not None for row in stopped):
+                if clock() >= end:
+                    raise InputError("올리지 않았다 — 60초 안에 지휘자가 꺼지지 않았다")
+                sleep(min(1, end - clock()))
+            checkout_started = True
+            result = git(["checkout", "-q", ref])
+            if result.returncode:
+                print("태그로 바꾸지 못했다 — 옛 판으로 다시 켠다", file=sys.stderr)
+                code = 4
+            else:
+                running_version = None
+                running_version = read_version().strip()
+                if running_version != target:
+                    print("올린 뒤 판 번호가 태그와 다르다 — 설치를 확인한다", file=sys.stderr)
+                    code = 4
+    except KeyboardInterrupt:
+        print("올림을 취소했다", file=sys.stderr)
+        code = 2
+    except (OSError, ValueError, subprocess.SubprocessError, InputError) as exc:
+        print(str(exc) if isinstance(exc, InputError) else "올림 중 명령이나 연결이 실패했다", file=sys.stderr)
+        code = 4 if checkout_started else 3
+    finally:
+        release()
+        # 일부만 꺼진 뒤 기다림이 끝나거나 checkout이 실패해도 꺼 둔 프로젝트를 다시 켠다.
+        if shutdown_deadline is None:
+            shutdown_deadline = clock() + 60
+        for row in stopped:
+            try:
+                # 아직 꺼지는 프로세스를 launch.start가 「이미 켜짐」으로 돌려주면 곧 꺼진 채 남는다.
+                while read_server(Paths(Path(row["root"]))) is not None:
+                    if clock() >= shutdown_deadline:
+                        raise OSError()
+                    sleep(min(1, shutdown_deadline - clock()))
+                record, error, _ = start(Path(row["root"]))
+                if record is None or error:
+                    raise OSError()
+                ending = f"{running_version} 으로 켰다" if running_version else "다시 켰다(판 번호 확인 실패)"
+                print(f"{row['name']}: {ending}", flush=True)
+            except (OSError, ValueError):
+                print(f"{row['name']}: 다시 켜지 못했다 — 직접 켠다", file=sys.stderr)
+                code = code or 3
+    return code
+
+
+def _update(args):
+    # checkout 뒤에는 이 프로세스에서 새 gaf 모듈을 들이지 않는다. 의존 모듈은 파일 머리에서 모두 읽었다.
+    install = Path(sys.modules[__package__].__file__).resolve().parent.parent
+
+    def git(arguments):
+        return subprocess.run(["git", "-C", str(install), *arguments], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=60, **_update_process_options())
+
+    def read_version():
+        return subprocess.run([sys.executable, "-B", "-X", "utf8", "-c", "import gaf; print(gaf.__version__)"],
+                              cwd=install, capture_output=True, text=True, encoding="utf-8", timeout=30,
+                              check=True, **_update_process_options()).stdout
+
+    return _update_install(args.tag, install=install, current=__version__, entries=projects.entries,
+                           read_server=read_server, api=_call, git=git, start=launch.start, sleep=time.sleep,
+                           clock=time.monotonic, read_version=read_version, wait=args.wait, cancel=args.cancel)
+
+
+def _update_process_options():
+    return {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+
+
 def _remote(args, paths):
     if args.command == "job" and args.action == "run":
         print("오류: 이 명령은 총괄 세션이 쓴다", file=sys.stderr)
@@ -1271,7 +1499,7 @@ def _remote(args, paths):
         return _shutdown(record, args.wait)
     if command == "inbox":
         return _inbox(record, paths, args)
-    if command in ("team", "tell", "send", "result", "job", "commit", "push", "custom") or (command == "role" and args.action == "set"):
+    if command in ("team", "parallel", "tell", "send", "result", "job", "commit", "push", "custom") or (command == "role" and args.action == "set"):
         # 사람이 친 총괄 명령(보낸 이 없음) — `role set` 은 총괄의 set_role 과 같은 길이다(1.18.0 · 사람은 총괄도 바꾼다)
         if command == "result" and args.wait is not None:
             waited = _wait_task(record, args.task, args.wait)
@@ -1626,6 +1854,8 @@ def main(argv: list[str] | None = None) -> int:
             return _limits(paths, args)
         if args.command == "tools":
             return _tools(paths, args)
+        if args.command == "update":
+            return _update(args)
         if args.command == "setup":
             return firstrun.setup(args.root, no_shortcut=args.no_shortcut, no_open=args.no_open, codex=args.codex,
                                  ask=args.ask, engine=args.engine, non_interactive=args.non_interactive, no_login=args.no_login,

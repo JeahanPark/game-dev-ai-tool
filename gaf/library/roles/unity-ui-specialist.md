@@ -1,5 +1,6 @@
 ---
 title: Unity UI 전문가
+keywords: UI Toolkit, UGUI, UXML, USS, UIDocument, RectTransform, 캔버스 리빌드
 group: 엔진 Unity
 summary: UI Toolkit · UGUI 로 화면을 구현하고 입력 · 포커스 · 목록 성능을 맡는다
 scope: UI 코드 · UXML/USS · UI 프리팹 폴더와 그 시험 폴더

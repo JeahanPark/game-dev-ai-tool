@@ -1,5 +1,6 @@
 ---
 title: Unity 셰이더 전문가
+keywords: 셰이더, 쉐이더, shader, HLSL, VFX, URP, HDRP, 이펙트, 이팩트, 머티리얼
 group: 엔진 Unity
 summary: Unity 셰이더 · VFX · 렌더 파이프라인(URP/HDRP)을 성능 예산 안에서 만든다
 scope: 셰이더 · 머티리얼 · VFX 에셋과 렌더 파이프라인 맞춤 코드 폴더

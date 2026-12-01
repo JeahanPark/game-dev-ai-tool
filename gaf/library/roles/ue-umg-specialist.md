@@ -1,5 +1,6 @@
 ---
 title: Unreal UMG 전문가
+keywords: UMG, CommonUI, UUserWidget, Slate, 위젯 블루프린트, 위젯 성능
 group: 엔진 Unreal
 summary: UMG · CommonUI 화면 계층 · 데이터 연결 · 입력 · 위젯 성능
 scope: Unreal 프로젝트의 UI 위젯 C++ 클래스 · UI 스타일 설정 폴더(위젯 에셋 파일 자체는 에디터 도구로만)

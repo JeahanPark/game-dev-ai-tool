@@ -30,9 +30,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Sequence
 
-from . import commits, default_review, hooks, outside, outside_run, external_tools, model_names
+from . import __version__, commits, default_review, hooks, outside, outside_run, external_tools, model_names, release_notes
 from . import limits as limits_mod
+from . import machine
 from . import roles as roles_mod
+from . import library
 from . import scope
 from .config import (Config, ConfigError, JOB_COMMAND_MAX, VersionError, load_config, validate_checks, change_check,
                      validate_reviews, change_review)
@@ -59,6 +61,8 @@ COMPACT_TIMEOUT = 900.0                # 대화 압축을 기다리는 시간(�
 COMPACT_REGROW = 0.2                    # 압축한 뒤에도 기준 위면, 기준의 이만큼 더 자란 뒤에 다시 압축한다(턴마다 되풀이하지 않게)
 COMPACTION_WINDOW = 4 * 3600            # 잦은 압축을 세는 창(초 · 경계 포함)
 CROWDED_COUNT = 3                       # 마지막 알림 뒤 이만큼 모이면 다시 알린다
+ROLE_HINT_SECONDS = 24 * 3600           # 같은 역할 틀의 알림은 하루에 한 번만 한다.
+SPLIT_IGNORED = '총괄이 「{name}」의 압축 잦음을 두 번 알려도 처리하지 않았다 — 총괄에게 「역할 나누기 절차대로 해」라고 말한다'
 OPEN_RETRY_WAITS = (30.0, 120.0)        # 세션 열기 실패 뒤 다시 하기까지 기다리는 시간(초) — 세 번째 실패에서 그만둔다
 HOOK_RETRY_SECONDS = 30                 # 일 전 명령이 막으면 이만큼 쉰 뒤 다시 해 본다.
 HOOKS_TRUST_REASON = ("gaf.json 의 일 앞뒤 명령 · 기본 검사를 아직 믿지 않았다(새로 생겼거나 바뀌었다) — "
@@ -488,6 +492,12 @@ class Conductor(rea_host.ReaHost):
         self.post: PostOffice | None = None
         self._workers: dict[str, _Worker] = {}
         self._running: set[str] = set()              # 자리를 쥔 역할(총괄은 세지 않는다)
+        self._parallel: dict | None = None          # 총괄 · 사람이 정한 자리 수(설정의 max_parallel 은 상한)
+        self._machine = {"free_mb": None, "total_mb": None, "cpu_pct": None, "at": None}
+        self._cpu_sampler = machine.CpuSampler()
+        self._cpu_samples: deque[tuple[float, float]] = deque()
+        self._machine_pressure = 0
+        self._machine_notice: float | None = None
         self._review_waiters: dict[str, asyncio.Future] = {}   # 검토 글 번호 → 그 글을 기다리는 고리다.
         self._decisions: dict[str, dict[str, Any]] = {}
         self._decision_n = 0
@@ -503,7 +513,14 @@ class Conductor(rea_host.ReaHost):
         self._artifacts: list[dict[str, Any]] = []
         self._models: dict[str, list[dict[str, Any]]] = {}      # 엔진 → 고를 수 있는 모델(엔진에 한 번 물어 기억한다)
         self._lead_memo: list[str] = []              # 총괄의 다음 턴 머리에 붙일 알림(턴을 따로 쓰지 않는다 · state.json 에도 남긴다)
+        self._split_pending: dict[str, dict] = {}
+        self._update: dict | None = None             # 올림 대기는 이 프로세스에만 있다.
+        self._update_timer: asyncio.TimerHandle | None = None
+        self._update_check: asyncio.Handle | None = None
+        self._update_shutdown_sent = False
+        self.update_shutdown = None                 # 서버의 shutdown 이벤트를 여는 콜백
         self._compactions: dict[str, dict] = {}      # 역할마다 성공한 압축 시각과 마지막 알림 시각이다
+        self._role_hints: dict[str, float] = {}       # 역할 틀 id → 마지막 배정 알림 시각(다시 켜도 잇는다)
         self._compaction_threshold = self.config.session["compact_above_pct"]
         self._lost_actions: list[str] = []           # 다시 뜨며 버린 승인 대기 청(「d-0009 커밋」) — 사람이 알림을 지울 때까지 남긴다
         self._memo_loaded = False                    # 알림과 압축 기록을 state.json 에서 이었나(처음 켤 때 한 번만 잇는다)
@@ -564,6 +581,9 @@ class Conductor(rea_host.ReaHost):
             return
         self.paths.ensure()
         self._started, self._closing = True, False
+        self._update = None
+        self._update_shutdown_sent = False
+        self._clear_notice("update")
         self._login_starting = True
         self._accounts.clear()
         self._account_read.clear()
@@ -587,10 +607,18 @@ class Conductor(rea_host.ReaHost):
             self._compactions.clear()
             self._compaction_threshold = self.config.session["compact_above_pct"]
         if not self._memo_loaded:
+            self._restore_parallel(previous.get("parallel"))
+            notice = previous.get("machine_notice")
+            if type(notice) in (int, float) and math.isfinite(notice) and notice >= 0:
+                self._machine_notice = min(notice, self.clock())
             self._lead_memo = _kept_texts(previous.get("lead_memo"), self._lead_memo)
             self._lost_actions = _kept_texts(previous.get("lost_actions"), self._lost_actions)
             self._restore_compactions(previous.get("compactions"))
+            self._restore_role_hints(previous.get("role_hints"))
+            self._restore_split_pending(previous.get("split_pending"), previous.get("notices"))
             self._memo_loaded = True
+        if self._parallel:
+            self._parallel["value"] = min(self._parallel["value"], self.parallel_ceiling)
         self._restore_decisions(previous.get("decisions"))
         kept = previous.get("artifacts")
         self._artifacts = [item for item in kept if isinstance(item, dict)][:50] if isinstance(kept, list) else []
@@ -608,6 +636,7 @@ class Conductor(rea_host.ReaHost):
         self._check_engines()
         self._refresh_usage_cache()
         self._recover()
+        self._program_updated(previous)
         self._restore_jobs(previous.get("jobs"))
         shutil.rmtree(self.paths.state_dir / "research" / "tmp", ignore_errors=True)     # 꺼지며 중단된 조사가 일하던 폴더
         self._write_state()
@@ -656,6 +685,10 @@ class Conductor(rea_host.ReaHost):
         if not self._started or self._closing:
             return
         self._closing = True
+        for handle in (self._update_timer, self._update_check):
+            if handle is not None:
+                handle.cancel()
+        self._update_timer = self._update_check = None
         if self._login_task is not None:
             self._login_task.cancel()          # 스레드에서 도는 확인 명령은 제 시간 한도로 끝난다 — 여기서는 기다리지 않는다
             with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -728,9 +761,93 @@ class Conductor(rea_host.ReaHost):
         for engine in list(self._limits):
             self._limit_changed(engine)          # 시간이 지나 풀린 것(리셋 · 낡음)을 반영한다
         self._reload_roles()
+        self._check_machine()
+        self._check_update()
         self._check_engines()
         self._poke()
         self._touch()
+
+    @property
+    def parallel_ceiling(self) -> int:
+        return max(1, int(self.config.limits["max_parallel"]))
+
+    @property
+    def parallel_count(self) -> int:
+        return min(self._parallel["value"], self.parallel_ceiling) if self._parallel else self.parallel_ceiling
+
+    @staticmethod
+    def _parallel_why_valid(why) -> bool:
+        return (isinstance(why, str) and 1 <= len(why) <= 200 and bool(why.strip())
+                and why.splitlines() == [why] and all(ord(char) >= 32 and ord(char) != 127 for char in why))
+
+    def _restore_parallel(self, row) -> None:
+        if not isinstance(row, dict) or type(row.get("value")) is not int or row["value"] < 1:
+            return
+        if not isinstance(row.get("by"), str) or not row["by"].strip() or not self._parallel_why_valid(row.get("why")):
+            return
+        try:
+            datetime.fromisoformat(row["at"])
+        except (KeyError, ValueError, TypeError):
+            return
+        self._parallel = {"value": min(row["value"], self.parallel_ceiling), "by": row["by"],
+                          "at": row["at"], "why": row["why"].strip()}
+
+    def set_parallel(self, count, *, why: str, by: str | None = None) -> dict:
+        """상한 안에서 새 일을 받을 자리 수만 바꾼다. 이미 도는 일은 끝까지 둔다."""
+        if by is not None and by != self.lead_name:
+            return {"ok": False, "error": "동시 자리는 총괄만 조절한다(팀장 · 일반 역할은 바꾸지 못한다)"}
+        ceiling, before = self.parallel_ceiling, self.parallel_count
+        if type(count) is not int or not 1 <= count <= ceiling:
+            return {"ok": False, "error": f"동시 자리는 1 이상 상한 {ceiling} 이하의 정수여야 한다 — "
+                                          "상한은 사람이 gaf.json 의 limits.max_parallel 로 정한다"}
+        if not self._parallel_why_valid(why):
+            return {"ok": False, "error": "why 는 빈 글이 아닌 1~200자 한 줄이어야 한다"}
+        waiting = sum(bool(w.queue) and not w.busy and not w.role.off and not w.role.lead
+                      and w.wait_reason == "앞의 일이 끝나기를 기다림" for w in self._workers.values())
+        self._parallel = {"value": count, "by": by or "사람", "at": self._iso(), "why": why.strip()}
+        self._system_chat(f"지휘자: 동시 자리 {before} → {count}(상한 {ceiling}) — {by or '사람'}: {why.strip()}")
+        self.store.emit("parallel.changed", before=before, value=count, ceiling=ceiling, by=by or "사람", why=why.strip())
+        self._poke()
+        self._touch()
+        self._flush_now()
+        return {"ok": True, "before": before, "value": count, "ceiling": ceiling,
+                "waiting": min(waiting, max(0, count - len(self._running))) if count > before else 0}
+
+    def machine_view(self) -> dict:
+        return {**self._machine, "parallel": self.parallel_count, "ceiling": self.parallel_ceiling,
+                "running": len(self._running), "set_by": self._parallel["by"] if self._parallel else None}
+
+    def _check_machine(self) -> None:
+        observed, cpu = machine.memory(), self._cpu_sampler.sample()
+        moment = self._monotonic()
+        # 보통 간격(1분)은 최근 세 번, 짧은 간격은 최근 1분을 본다.
+        window = max(60.0, 3 * (self._tick_seconds or 60.0))
+        if cpu is not None:
+            self._cpu_samples.append((moment, cpu))
+        while self._cpu_samples and self._cpu_samples[0][0] <= moment - window:
+            self._cpu_samples.popleft()
+        average = sum(value for _, value in self._cpu_samples) / len(self._cpu_samples) if self._cpu_samples else None
+        self._machine = {"free_mb": observed["free_mb"] if observed else None,
+                         "total_mb": observed["total_mb"] if observed else None,
+                         "cpu_pct": average, "at": self._iso()}
+        free, total = self._machine["free_mb"], self._machine["total_mb"]
+        tight = (free is not None and (free < total * .15 or free < float(self.config.limits["min_free_mb"]) * 1.5)
+                 or cpu is not None and average is not None and average > 90)
+        self._machine_pressure = self._machine_pressure + 1 if tight and self.parallel_count >= 2 else 0
+        lead, now = self._lead(), self.clock()
+        if (self._machine_pressure < 2 or lead is None or lead.role.off
+                or self._machine_notice is not None and now - self._machine_notice < 3600):
+            return
+        ram = f"{free / 1024:.1f}GB(전체의 {free / total * 100:.0f}%)" if free is not None else "모름(전체의 모름)"
+        cpu_text = f"{average:.0f}%" if average is not None else "모름"
+        letter = self._lead_notice(f"PC 가 빠듯하다 — 메모리 여유 {ram} · CPU {cpu_text} · "
+                                  f"도는 자리 {len(self._running)}/{self.parallel_count}. "
+                                  "동시 자리를 줄일지 정한다(`set_parallel` — 사람에게 묻지 않는다). 도는 일은 끊지 않는다.",
+                                  ref="machine-pressure")
+        if letter is not None:
+            self._machine_notice = now
+            self._touch()
+            self._flush_now()
 
     def _check_logs(self) -> None:
         """기록 파일(이벤트 · 대화 · 우편)에 못 쓴 줄이 있으면 써 보고, 아직 막혀 있으면 화면 알림으로 올린다."""
@@ -902,6 +1019,9 @@ class Conductor(rea_host.ReaHost):
                          + ", ".join(unused))
         else:
             self._clear_notice("unused-keys")
+        for name in list(self._split_pending):
+            if name not in found or found[name].off:
+                self._clear_split(name)
         for name, w in self._workers.items():         # 폴더가 사라졌어도 일하는 중이면 끝날 때까지 둔다
             if name not in found and (w.busy or w.queue or w.session is not None or w.runner is not None):
                 found[name] = self._outside_scope(self._unscoped(w.role_file or w.role), allowed, others, scopes, shared, names)
@@ -1882,8 +2002,49 @@ class Conductor(rea_host.ReaHost):
         self._titles[task_id] = title
         self.store.emit("task.queued", role=name, task=task_id,
                         data={"title": title, "from": sender or HUMAN, "letter": letter.id})
+        hints = self._assignment_hints(name, title + "\n" + brief)
         self._enqueue(w, letter)
-        return {"ok": True, "task": task_id, "position": len(w.queue) + (1 if w.busy else 0)}
+        return {"ok": True, "task": task_id, "position": len(w.queue) + (1 if w.busy else 0), "hints": hints}
+
+    def _restore_role_hints(self, saved) -> None:
+        self._role_hints = {}
+        if not isinstance(saved, dict):
+            return
+        valid = {row["id"] for row in library.items("roles")}
+        now = self.clock()
+        for template, timestamp in saved.items():
+            if (template in valid and type(timestamp) in (int, float)
+                    and 0 <= timestamp <= now and math.isfinite(timestamp)):
+                self._role_hints[template] = timestamp
+
+    def _assignment_hints(self, recipient: str, text: str) -> list[str]:
+        # config.defaults.engine 은 AI 엔진이다. 게임 엔진 선택을 보관하는 칸은 아직 없으므로 추측하지 않는다.
+        try:
+            matches = library.role_matches(text, game_engine=None)
+        except (library.LibraryError, OSError):
+            return []                       # 서랍을 못 읽어도 이미 받은 일은 그대로 맡긴다.
+        team: dict[str, list[str]] = {}
+        for role in self.roles.values():
+            template = library.role_template_id(role.body)
+            if template and not role.off:
+                team.setdefault(template, []).append(role.name)
+        now, hints = self.clock(), []
+        for match in matches:
+            template = match["id"]
+            members = team.get(template, [])
+            if recipient in members or now - self._role_hints.get(template, float("-inf")) < ROLE_HINT_SECONDS:
+                continue
+            if members:
+                names = " · ".join(f"「{name}」" for name in members)
+                text = (f"지휘자: 이 일은 「{match['title']}」 영역으로 보인다(맞은 낱말: {', '.join(match['hits'])}) — "
+                        f"팀에 그 틀로 만든 역할 {names}이 있다. 그 역할에 맡길 일인지 본다.")
+            else:
+                text = (f"지휘자: 서랍에 이 일에 맞는 역할 틀이 있다 — 「{match['title']}」"
+                        f"(`roles/{template}` · {match['summary']}). 지금 팀에 없다 — "
+                        "이 일이 그 영역이면 `new_role` 의 `template` 로 만들어 맡긴다(사람에게 묻지 않는다).")
+            hints.append(text)
+            self._role_hints[template] = now
+        return hints
 
     async def send(self, to, text, *, sender: str | None = None, reply: bool = False) -> dict:
         """글 하나를 다른 세션에 보낸다(세션의 셸 명령 `SendMessage` · 사람의 `gaf tell`). 일을 새로 만들지 않는다.
@@ -3342,6 +3503,7 @@ class Conductor(rea_host.ReaHost):
         task = self._spawn(self._run_action(decision, head + "승인"))
         self._commit_tasks.add(task)
         task.add_done_callback(self._commit_tasks.discard)
+        task.add_done_callback(lambda _: self._touch())
         return {"ok": True, "id": decision["id"], "approved": True, "doing": kind}
 
     async def _run_action(self, decision, head):
@@ -3556,6 +3718,7 @@ class Conductor(rea_host.ReaHost):
         return {
             "v": 1,
             "observed_at": self._iso(),
+            "update": self.update_view(),
             "project": self.config.project,
             "defaults": {"engine": self.config.defaults["engine"]},
             "engines": {name: {"efforts": list(getattr(engine, "efforts", EFFORTS))}      # 화면의 새 역할 칸 — 시험 전용 엔진은 뺀다
@@ -3566,6 +3729,9 @@ class Conductor(rea_host.ReaHost):
             "conductor": {"pid": os.getpid() if self._started else None,
                           "started_at": self._iso(self._started_at) if self._started_at else None},
             "roles": self.team(),
+            "parallel": dict(self._parallel) if self._parallel else None,
+            "machine": self.machine_view(),
+            "machine_notice": self._machine_notice,
             # detached = `gaf ask` 로 올린 물음(도는 턴에 묶이지 않는다 — 다시 떠도 되살린다)
             "decisions": [{**{key: item[key] for key in ("id", "from", "since", "questions")},
                            **({"detached": True} if item["future"] is None else {}),
@@ -3890,6 +4056,88 @@ class Conductor(rea_host.ReaHost):
         return {"turns": turns, "queued": queued, "jobs": jobs, "commits": commits,
                 "idle": not (turns or queued or jobs or commits)}
 
+    def _update_reason(self) -> str:
+        if self._update["then"] == "shutdown":
+            return "일이 끝나면 프로그램을 끈다 — 새 일은 멈춰 두었다(줄에 선 일은 다음에 켤 때 이어 간다)"
+        return (f"새 판 {self._update['to']}으로 올리려고 새 일을 잠시 멈췄다 — "
+                "도는 일이 끝나면 껐다 켜고 줄에 선 일부터 이어 간다")
+
+    def update_hold(self, to: str, *, lease: float | None, then: str = "") -> dict:
+        if not isinstance(to, str) or len(to) > 100 or (not to.strip() and then != "shutdown") or any(ord(c) < 32 for c in to):
+            raise ValueError("to는 올릴 판을 한 줄로 적는다")
+        if then not in ("", "shutdown"):
+            raise ValueError("then은 빈 글 또는 shutdown이어야 한다")
+        if lease is not None and (type(lease) not in (int, float) or not math.isfinite(lease) or lease <= 0):
+            raise ValueError("lease는 0보다 큰 유한한 초여야 한다")
+        self._expire_update()
+        first = self._update is None
+        since = self._iso() if first else self._update["since"]
+        if first or self._update["then"] != then:
+            self._update_shutdown_sent = False
+        self._update = {"to": to.strip(), "since": since, "then": then,
+                        "until": self.clock() + lease if lease is not None else None}
+        if self._update_timer is not None:
+            self._update_timer.cancel()
+        self._update_timer = (asyncio.get_running_loop().call_later(lease, self._check_update)
+                              if lease is not None else None)
+        if first:
+            self.store.emit("update.hold", data={"to": to, "then": then})
+        self._poke()
+        self._touch()
+        self._check_update()
+        return self.update_view()
+
+    def update_release(self, reason="") -> dict:
+        held, self._update = self._update, None
+        if self._update_timer is not None:
+            self._update_timer.cancel()
+            self._update_timer = None
+        self._update_shutdown_sent = False
+        self._clear_notice("update")
+        if held is not None:
+            self.store.emit("update.release", data={"to": held["to"], "reason": reason})
+            if reason:
+                self._system_chat(reason)
+            # 이미 표시된 대기 이유도 즉시 거둔다.
+            for w in self._workers.values():
+                if w.wait_reason.startswith(("새 판 ", "일이 끝나면 프로그램을 끈다")):
+                    w.wait_reason = ""
+            self._poke()
+            self._touch()
+        return self.update_view()
+
+    def _expire_update(self) -> None:
+        if self._update is not None and self._update["until"] is not None and self.clock() >= self._update["until"]:
+            self.update_release("올림이 오지 않아 다시 일한다")
+
+    def update_view(self) -> dict:
+        self._expire_update()
+        left = {"turns": [w.name for w in self._workers.values() if w.busy],
+                "awaiting": [w.name for w in self._workers.values() if w.awaiting is not None],
+                "jobs": [key for key, row in self._jobs.items() if row["status"] == "running"],
+                "commits": len(self._commit_tasks),
+                "actions": [key for key, row in self._decisions.items() if "action" in row]}
+        held = self._update or {}
+        # install: 이 지휘자를 돌리는 설치 폴더 — 올림 명령이 같은 설치의 프로젝트만 다루게 한다(12-01 총괄 검수)
+        return {"install": str(Path(__file__).resolve().parent.parent),
+                "holding": self._update is not None, "to": held.get("to", ""), "since": held.get("since"),
+                "then": held.get("then", ""), "ready": self._update is not None and not any(left.values()), "left": left}
+
+    def _check_update(self) -> None:
+        if self._update_check is not None:
+            self._update_check.cancel()
+            self._update_check = None
+        view = self.update_view()
+        if not view["holding"] or self._closing:
+            return
+        left = view["left"]
+        self._notice("update", "info", self._update_reason() + "\n끝나기를 기다리는 것: "
+                     f"일하는 역할 {len(left['turns'])} · 배경 일 {len(left['jobs'])} · "
+                     f"답을 기다리는 카드 {len(left['actions'])} · 커밋 {left['commits']}")
+        if view["ready"] and view["then"] == "shutdown" and not self._update_shutdown_sent and self.update_shutdown is not None:
+            self._update_shutdown_sent = True
+            self.update_shutdown()
+
     # ================================================================== 줄과 일꾼
     def _enqueue(self, w: _Worker, letter: Letter) -> None:
         w.queue.append(letter)
@@ -3985,6 +4233,9 @@ class Conductor(rea_host.ReaHost):
             w.role = self.roles[w.name] = role
             w.switch_reason = reason
         letter = w.queue[0]
+        if self._update is not None:
+            # 도는 일이 기다리는 검토가 보류된 새 글 뒤에 있어도 먼저 끝낸다.
+            letter = next((item for item in w.queue if item.kind == "review"), letter)
         reason = self._blocked_reason(w, letter)
         if reason:
             if w.wait_reason != reason:
@@ -3993,7 +4244,7 @@ class Conductor(rea_host.ReaHost):
                                 reason=reason)
                 self._touch()
             return None
-        w.queue.popleft()
+        w.queue.remove(letter)
         w.busy, w.wait_reason = True, ""
         w.stop_requested, w.stopped_by = False, None
         w.halt.clear()
@@ -4007,6 +4258,9 @@ class Conductor(rea_host.ReaHost):
         return letter
 
     def _blocked_reason(self, w: _Worker, letter: Letter) -> str:
+        self._expire_update()
+        if self._update is not None and letter.kind != "review":
+            return self._update_reason()
         if self._needs_version:
             return self._needs_version
         if _file_sig(self.paths.config) != self._config_signature:
@@ -4023,7 +4277,7 @@ class Conductor(rea_host.ReaHost):
         status, text = self._limit_gate(role.engine, role.model)   # 그 역할의 모델에 걸리는 창만(2026-11-30)
         if status == "stop" or (status == "hold" and letter.kind in ("task", "review")):
             return text
-        if not w.role.lead and len(self._running) >= max(1, int(self.config.limits["max_parallel"])):
+        if not w.role.lead and len(self._running) >= self.parallel_count:
             return "앞의 일이 끝나기를 기다림"
         if w.session is None or self._resume_id(role) != w.session_id:
             try:
@@ -4038,6 +4292,18 @@ class Conductor(rea_host.ReaHost):
                         other.wake.set()
                 return f"여유 메모리가 모자라다({int(free)}MB · 기준 {int(floor)}MB)"
         return ""
+
+    def _parallel_slots(self) -> str:
+        holders = []
+        for name in sorted(self._running):
+            worker = self._workers.get(name)
+            task = worker.task_id if worker else None
+            if not task and worker and worker.current and worker.current.kind in ("task", "review"):
+                task = worker.current.ref
+            holders.append(f"{name}({task or '글 처리 중'})")
+        return (f"동시에 일하는 자리 {len(self._running)}/{self.parallel_count}를 {' · '.join(holders)}가 쓰는 중"
+                f"(자리 수는 총괄이 set_parallel 로 상한 {self.parallel_ceiling} 안에서 정한다 · "
+                "상한은 사람이 gaf.json 의 limits.max_parallel 로)")
 
     def _hold_commands(self, config: Config) -> None:
         """샌드박스 밖에서 도는 명령(일 앞뒤 명령 · 기본 검사)만 새 설정의 것으로 쥔다 — 사람의 믿음이 지키는 것만이다.
@@ -4312,6 +4578,8 @@ class Conductor(rea_host.ReaHost):
                 self._note_answer(w, letter, outcome)
         elif w.role.lead:
             self._lead_answer(w, letter, outcome)
+            if outcome.got_result:
+                self._split_turn_finished(w, letter)
         else:
             self._note_answer(w, letter, outcome)
         await self._roll_session(w, letter)
@@ -4423,7 +4691,7 @@ class Conductor(rea_host.ReaHost):
                 self._compactions[name] = {"times": times, "notified_at": notified}
 
     def _record_compaction(self, w: _Worker) -> None:
-        """성공한 압축만 센다. 총괄을 깨우지 않고 다음 글 머리에 한 줄을 보탠다."""
+        """성공한 압축만 센다. 역할의 잦은 압축은 총괄을 따로 깨워 처리하게 한다."""
         now = self.clock()
         row = self._compactions.setdefault(w.name, {"times": [], "notified_at": None})
         row["times"] = (row["times"] + [now])[-20:]
@@ -4438,19 +4706,102 @@ class Conductor(rea_host.ReaHost):
                 text = ("총괄의 압축이 잦다 — " + detail + "총괄은 나누지 않는다. "
                         "큰 파일을 직접 읽지 말고 역할에게 맡기고, 결과는 `result` 로 필요한 것만 본다.")
             else:
-                text = (f"「{w.name}」의 압축이 잦다 — " + detail + "일이 한 역할에 몰려 문맥이 금방 찬다는 신호다. "
-                        "서랍의 절차 `procedures/role-split` 을 읽고 나눌지 판단한다. 지금 하던 일은 끊지 않는다. "
+                text = (f"「{w.name}」의 압축이 잦다 — " + detail + "사람이 정해 둔 일이다(사람에게 묻지 않는다): "
+                        "지금 서랍의 절차 `procedures/role-split` 을 `library_show` 로 읽고 그 차례대로 한다 — "
+                        "나눌지 정하는 것부터 사람에게 한 줄로 알리는 것까지. 하던 일은 끊지 않는다. "
                         "15분 안쪽으로 잇달아 난 압축은 큰 읽기(큰 파일 · 긴 인계) 탓일 수 있으니 그것부터 본다. "
-                        "나누지 않기로 했으면 그대로 둔다 — 같은 기준을 다시 넘으면 또 알린다.")
+                        "나누지 않기로 했으면 그 까닭을 사람에게 한 줄로 알린다 — 같은 기준을 다시 넘으면 또 알린다.")
             lead = self._lead()
             if lead is not None and not lead.role.off:
-                self._lead_memo.append(text)
+                if w.role.lead:
+                    self._lead_memo.append(text)
+                else:
+                    letter = self._lead_notice(text, ref=f"crowded:{w.name}")
+                    if letter is not None:
+                        self._clear_split(w.name)
+                        self._split_pending[w.name] = {"since": self._iso(), "letter": letter.id, "reminded": False}
             elif lead is None:                       # 총괄이 프로젝트 밖에 있다 — 그 총괄이 읽는 우편함에 남긴다
                 self._inbox(w.name, "[지휘자 알림 — 사람의 말이 아니다] " + text, kind="message")
             self.store.emit("role.crowded", role=w.name, data={"count": count, "window_hours": COMPACTION_WINDOW // 3600,
                             "times": [self._iso(t) for t in times], "gaps_min": gaps})
             self._talk(w, "system", text=f"지휘자: 압축이 잦다(4시간 안 {count}번) — "
                        + ("총괄은 나누지 않는다" if w.role.lead else "총괄에게 알렸다"))
+        self._touch()
+
+    def _lead_notice(self, text: str, *, ref: str):
+        body = "[지휘자 알림 — 사람의 말이 아니다] " + text
+        lead = self._lead()
+        if lead is None:
+            self._inbox(NOTICE, body, kind="message")
+        elif not lead.role.off:
+            letter = self.post.send(sender=NOTICE, to=lead.name, kind="reply", ref=ref, body=body, hops=self.post.cap(0))
+            self._enqueue(lead, letter)
+            return letter
+        return None
+
+    def _program_updated(self, previous) -> None:
+        old = previous.get("program_version")
+        if not previous or old == __version__:
+            return
+        label = old or "1.23.x 이하"
+        down = release_notes.number(old) > release_notes.number(__version__)
+        if down:
+            text = (f"프로그램이 {label} → {__version__} 로 내려갔다 — {label} 에서 생긴 기능은 없다. "
+                    "쓰던 도구가 없으면 사람에게 알린다.")
+        else:
+            notes = release_notes.between(old or None, __version__)
+            text = (f"프로그램이 {label} → {__version__} 로 올랐다(사람이 올렸다). 바뀐 것:\n{notes}\n"
+                    "— 읽고 지금 하는 일에 걸리는 것만 챙긴다. 사람에게 따로 알리지 않아도 된다(사람은 화면에서 본다). "
+                    "맡겨 둔 일 · 줄에 선 일은 그대로 이어 간다.")
+        lead = self._lead()
+        self._lead_notice(text, ref=f"update:{__version__}")
+        if lead is None or not lead.role.off:
+            self._system_chat(f"프로그램이 {label} → {__version__} 로 {'내려갔다' if down else '올랐다'} — 바뀐 것을 총괄에게 전했다.")
+        self.store.emit("program.updated", data={"from": old, "to": __version__})
+
+    def _restore_split_pending(self, saved, notices=None) -> None:
+        if not isinstance(saved, dict):
+            return
+        warnings = {row.get("text") for row in notices if isinstance(row, dict) and isinstance(row.get("text"), str)} if isinstance(notices, list) else set()
+        for name, row in saved.items():
+            if not isinstance(name, str) or not isinstance(row, dict) or type(row.get("reminded")) is not bool:
+                continue
+            if not isinstance(row.get("letter"), str) or not re.fullmatch(r"m-\d+", row["letter"]):
+                continue
+            try:
+                datetime.fromisoformat(row["since"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            self._split_pending[name] = {key: row[key] for key in ("since", "letter", "reminded")}
+            text = SPLIT_IGNORED.format(name=name)
+            if row["reminded"] and text in warnings:
+                self._notice(f"split:{name}", "warn", text)
+
+    def _clear_split(self, name) -> None:
+        self._split_pending.pop(name, None)
+        self._clear_notice(f"split:{name}")
+        self._touch()
+
+    def split_handled(self, sender) -> None:
+        if sender != self.lead_name or self._lead() is None:
+            return
+        for name in list(self._split_pending):
+            self._clear_split(name)
+
+    def _split_turn_finished(self, w, letter) -> None:
+        read = {item.id for item in [letter, *w.joined]}
+        for name, row in list(self._split_pending.items()):
+            if row["letter"] not in read:
+                continue
+            if not row["reminded"]:
+                reminder = self._lead_notice(f"앞 글의 「{name}」 압축 잦음을 아직 처리하지 않았다 — "
+                                            "지금 `library_show procedures/role-split` 으로 절차를 읽고 시작한다(사람에게 묻지 않는다).",
+                                            ref=f"crowded:{name}")
+                if reminder is not None:
+                    row.update(reminded=True, letter=reminder.id)
+            else:
+                self._notice(f"split:{name}", "warn", SPLIT_IGNORED.format(name=name))
+                self.store.emit("role.split_ignored", role=name)
         self._touch()
 
     def _compaction_view(self, name: str) -> dict:
@@ -5638,7 +5989,7 @@ class Conductor(rea_host.ReaHost):
         """검토나 사람의 답을 기다리며 내놓은 자리를 다시 쥔다. 멈추면 바로 깬다."""
         while not w.stop_requested and not self._closing:
             w.wake.clear()
-            if len(self._running) < max(1, int(self.config.limits["max_parallel"])):
+            if len(self._running) < self.parallel_count:
                 self._running.add(w.name)
                 return
             wake, halt = asyncio.create_task(w.wake.wait()), asyncio.create_task(w.halt.wait())
@@ -7197,6 +7548,7 @@ class Conductor(rea_host.ReaHost):
                         if w.role_file and role.engine != w.role_file.engine else None,
             "status": status, "status_since": w.status_since, **live,
             "reason": reason, "task": task, "now": w.now if w.turning or w.checking else "", "last": w.last,
+            **({"slots": self._parallel_slots()} if reason == "앞의 일이 끝나기를 기다림" else {}),
             "queue": len(w.queue), "session": (w.session_id or "")[:8] or None,
             "waiting": [{"text": letter.body[:200], "at": self._iso(letter.sent_at)}
                         for letter in w.queue if letter.sender == HUMAN and letter.human and letter.kind in ("user", "note")
@@ -7214,6 +7566,8 @@ class Conductor(rea_host.ReaHost):
         self._dirty = True
         if not self._started:
             return
+        if self._update is not None and self._update_check is None and not self._closing:
+            self._update_check = asyncio.get_running_loop().call_soon(self._check_update)
         if self._flusher is None or self._flusher.done():
             try:
                 loop = asyncio.get_running_loop()
@@ -7241,6 +7595,12 @@ class Conductor(rea_host.ReaHost):
         self._last_flush = time.monotonic()
         try:
             state = self.snapshot()
+            state.pop("update", None)
+            state["notices"] = [{key: row[key] for key in ("level", "text", "since")}
+                                for row in self._notices if row["key"] != "update"]
+            state["program_version"] = __version__
+            state["split_pending"] = {name: dict(row) for name, row in self._split_pending.items()}
+            state["role_hints"] = dict(self._role_hints)
             state["jobs"] = self._job_views(full=True)       # 화면은 300자, 복구 기록은 명령 전문이다.
             # 총괄 역할이 없으면 받는 이가 없다 — 남기지 않는다(나중에 만든 총괄의 첫 턴에 옛 알림이 붙지 않게).
             state["lead_memo"] = self._lead_memo[-KEPT_TEXTS:] if self.config.lead_role in self.roles else []

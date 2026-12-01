@@ -1,5 +1,6 @@
 ---
 title: 도구 프로그래머
+keywords: 편집기 확장, 에디터 확장, 콘텐츠 변환, 디버그 도구, editor extension, asset pipeline
 group: 프로그램
 summary: 편집기 확장 · 콘텐츠 변환 · 디버그 도구 · 작업 자동화
 scope: 개발 도구 코드 폴더와 그 시험 폴더

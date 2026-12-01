@@ -1,5 +1,6 @@
 ---
 title: 프로듀서
+keywords: 마일스톤, 일정 산정, 작업 의존성, 범위 조정, 리스크 관리, milestone, critical path
 group: 방향
 summary: 일정 · 범위 · 의존 · 위험을 정리해 총괄에게 권한다 — 일을 직접 배정하지 않는다
 scope: 읽기 위주. 계획 · 위험 목록 · 회고 문서

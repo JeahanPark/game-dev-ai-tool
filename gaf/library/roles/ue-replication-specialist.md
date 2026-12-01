@@ -1,5 +1,6 @@
 ---
 title: Unreal 네트워크 복제 전문가
+keywords: 네트워크 복제, replication, RPC, RepNotify, 서버 권위, dormancy, relevancy, 지연 보정
 group: 엔진 Unreal
 summary: Unreal 복제 — 속성 · RPC · 예측 · 관련성 · 대역폭 · 서버 권위
 scope: Unreal 프로젝트의 복제 · 네트워킹 C++ 코드와 그 시험 폴더

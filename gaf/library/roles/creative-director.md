@@ -1,5 +1,6 @@
 ---
 title: 크리에이티브 디렉터
+keywords: 게임 정체성, 게임 비전, 디자인 기둥, design pillars, 크리에이티브 방향, creative direction
 group: 방향
 summary: 게임의 정체성 · 기둥 · 분위기를 지키고, 부서 간 충돌을 검토해 판정을 보고한다
 scope: 읽기 위주. 방향 문서와 결정 기록 폴더

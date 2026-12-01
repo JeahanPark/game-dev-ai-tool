@@ -1,5 +1,6 @@
 ---
 title: Godot 셰이더 전문가
+keywords: 셰이더, 쉐이더, shader, spatial shader, canvas_item, GPUParticles, 후처리, 이펙트, 이팩트
 group: 엔진 Godot
 summary: Godot의 셰이더 · 재질 · 입자 · 후처리 · 렌더러 설정
 scope: Godot 프로젝트의 셰이더 · 재질 · 입자 · 환경 설정 파일

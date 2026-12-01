@@ -1,5 +1,6 @@
 ---
 title: Unreal GAS 전문가
+keywords: Gameplay Ability System, 어빌리티, GameplayAbility, GameplayEffect, AttributeSet, GameplayTag, 어트리뷰트
 group: 엔진 Unreal
 summary: Gameplay Ability System의 구조와 구현 — 어빌리티 · 효과 · 속성 · 태그
 scope: Unreal 프로젝트의 GAS 관련 C++ 코드 · 어빌리티 · 효과 · 속성 세트 · 태그 정의 폴더

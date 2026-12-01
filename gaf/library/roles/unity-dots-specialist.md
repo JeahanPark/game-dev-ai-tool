@@ -1,5 +1,6 @@
 ---
 title: Unity DOTS 전문가
+keywords: DOTS, ECS, Burst, IJobEntity, EntityCommandBuffer, 잡 시스템, 데이터 지향
 group: 엔진 Unity
 summary: Unity ECS · Jobs · Burst 로 데이터 중심 시스템을 설계하고 만든다
 scope: DOTS(ECS) 시스템 · 컴포넌트 · 베이킹 코드 폴더와 그 시험 폴더

@@ -72,7 +72,7 @@ ROUTES = {
     "/": "GET", "/favicon.ico": "GET", "/api/state": "GET", "/api/stream": "GET",
     "/api/chat": "GET", "/api/models": "GET", "/api/inbox": "GET", "/api/role": "GET POST", "/api/task": "GET", "/api/file": "GET",
     "/api/say": "POST", "/api/decide": "POST", "/api/stop": "POST", "/api/assign": "POST", "/api/custom": "POST",
-    "/api/notices": "POST", "/api/shutdown": "POST", "/api/dictate": "POST",
+    "/api/notices": "POST", "/api/shutdown": "POST", "/api/update": "GET POST", "/api/dictate": "POST",
     # 역할이 쓰려는 프로젝트 밖 폴더를 이 PC 에서 승인하거나 거둔다(gaf/outside.py · 1.13.0) — PC에서만 · 무엇이 닫혀 있는지는 상태(`outside`)에 싣는다.
     # 1.14.0: 프로젝트 밖 폴더의 이름을 더하고 지운다(declare · undeclare — gaf.json 의 folders) · 그 이름의 이 PC 폴더를 고르고 푼다(pair · unpair).
     "/api/outside": "POST",
@@ -101,7 +101,7 @@ ROUTES = {
 }
 OUTSIDE_MAX = 64                         # 한 번에 승인 · 거두는 프로젝트 밖 폴더의 수
 # 사설망 앞단을 거쳐 온 요청(원격)이 쓰지 못하는 길 — 세션 길 · 끄기 · 기기 관리는 PC에서만 한다.
-LOCAL_ONLY = frozenset({"/api/tool", "/api/gate", "/api/shutdown", "/api/pair/start", "/api/devices",
+LOCAL_ONLY = frozenset({"/api/tool", "/api/gate", "/api/shutdown", "/api/update", "/api/pair/start", "/api/devices",
                         "/api/remote", "/api/remote/qr", "/api/voice", "/api/outside", "/api/limits", "/api/app/show", "/api/login", "/api/tools"})
 # 등록하지 않은 기기에도 여는 길 — 화면 한 장과 앱 파일, 등록.
 REMOTE_OPEN = frozenset({("GET", "/"), ("GET", "/favicon.ico"), ("POST", "/api/pair")}
@@ -167,6 +167,8 @@ class Server:
         self._remote_cached = {}
         self.url = ""
         self.shutdown = asyncio.Event()
+        if self.app is not None:
+            self.app.conductor.update_shutdown = self.shutdown.set
         self._server = None
         # 공개 길의 문(1.12.0 「주소 하나로 모든 프로젝트」 — gaf/doors.py): 앞문 = 공개 길이 넘겨 주는 이 PC 의 포트(켜져 있는 지휘자
         # 가운데 하나가 쥐고, 등록한 기기의 요청을 고른 프로젝트로 넘긴다) · 뒷문 = 지휘자마다 여는 문(넘겨 받는 곳 — 넘기지 않는다).
@@ -1361,7 +1363,25 @@ class Server:
                 store.emit("remote", data={"action": "forgot", "device": device_id})
                 c._clear_notice(f"remote:{device_id}")
             return {"ok": True}
+        if path == "/api/update":
+            if method == "GET":
+                return c.update_view()
+            if data.get("release") is True and set(data) == {"release"}:
+                return c.update_release()
+            if data.get("hold") is not True or set(data) - {"hold", "to", "lease", "then"}:
+                raise RequestError(400, "hold: true 또는 release: true 가운데 하나를 적는다")
+            try:
+                return c.update_hold(data.get("to", ""), lease=data.get("lease"), then=data.get("then", ""))
+            except (ValueError, TypeError, OverflowError) as exc:
+                raise RequestError(400, str(exc)) from exc
         if path == "/api/shutdown":
+            if_ready = data.get("if_ready", False)
+            if type(if_ready) is not bool:
+                raise RequestError(400, "if_ready는 bool이어야 한다")
+            if if_ready:
+                update = c.update_view()
+                if not update["ready"]:
+                    return {"stopped": False, "update": update}
             if_idle = data.get("if_idle", False)
             if not isinstance(if_idle, bool):
                 raise RequestError(400, "if_idle은 bool이어야 한다")

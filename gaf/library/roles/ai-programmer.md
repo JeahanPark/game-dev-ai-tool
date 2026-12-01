@@ -1,5 +1,6 @@
 ---
 title: AI 프로그래머
+keywords: NPC, 길찾기, 행동 트리, behavior tree, 내비게이션 메시, navmesh, 적 AI
 group: 프로그램
 summary: NPC · 적의 행동 · 길찾기 · 감지 · 판단 시스템과 AI 디버깅 도구
 scope: AI 코드 폴더와 그 시험 폴더

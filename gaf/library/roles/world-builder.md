@@ -1,5 +1,6 @@
 ---
 title: 세계관 작가
+keywords: 세계관, 세력 설정, 문화 설정, 역사 설정, 지리 설정, 세계 규칙, worldbuilding, lore
 group: 글
 summary: 세력 · 문화 · 역사 · 지리 · 세계 규칙을 설계하고 설정의 일치를 지킨다
 scope: 세계 설정 문서 폴더

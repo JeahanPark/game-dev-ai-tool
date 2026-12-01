@@ -1,5 +1,6 @@
 ---
 title: 레벨 디자이너
+keywords: 레벨 디자인, 레벨디자인, 레벨 설계, level design, 동선 설계, 교전 배치, 그레이박스, graybox
 group: 기획
 summary: 공간 동선 · 교전 배치 · 긴장 곡선을 레벨 명세로 쓴다
 scope: 레벨 · 지역 기획 문서 폴더

@@ -1,5 +1,6 @@
 ---
 title: 성능 분석가
+keywords: 프로파일링, 프레임 타임, 프레임타임, 성능 병목, 메모리 누수, profiling, frame time, CPU, GPU
 group: 검증
 summary: CPU · GPU · 메모리 · 로딩을 재서 병목과 회귀를 보고한다 — 최적화는 직접 하지 않는다
 scope: 측정 · 보고서 위주. 프로파일 결과와 성능 보고서만 쓴다

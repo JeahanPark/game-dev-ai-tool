@@ -1,5 +1,6 @@
 ---
 title: UX 디자이너
+keywords: UX, 사용자 경험, 화면 동선, 정보 구조, 온보딩, 입력 피드백, user experience, 와이어프레임
 group: 기획
 summary: 화면 동선 · 입력 · 정보 구조 · 첫 경험 · 피드백을 설계한다
 scope: UX 기획 문서 폴더

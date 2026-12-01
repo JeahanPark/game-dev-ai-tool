@@ -1,5 +1,6 @@
 ---
 title: Unity Addressables 전문가
+keywords: Addressables, 어드레서블, 에셋 번들, AssetBundle, 자산 묶음, 콘텐츠 카탈로그, 원격 카탈로그
 group: 엔진 Unity
 summary: Addressables 로 자산 묶음 · 비동기 로딩 · 해제 · 콘텐츠 갱신을 설계한다
 scope: 자산 로딩 코드 · Addressables 그룹 설정 폴더와 그 시험 폴더

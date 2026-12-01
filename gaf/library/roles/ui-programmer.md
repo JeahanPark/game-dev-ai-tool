@@ -1,5 +1,6 @@
 ---
 title: UI 프로그래머
+keywords: HUD, 인벤토리 화면, 메뉴 화면, 대화창, UI 구현, UI 프로그래밍, UI programming
 group: 프로그램
 summary: 메뉴 · HUD · 인벤토리 · 대화창 같은 화면과 UI 틀을 코드로 만든다
 scope: UI 코드 폴더와 그 시험 폴더

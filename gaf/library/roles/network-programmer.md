@@ -1,5 +1,6 @@
 ---
 title: 네트워크 프로그래머
+keywords: 네트워크, 멀티플레이, 상태 동기화, 지연 보정, 대역폭, 매치메이킹, network, replication, netcode
 group: 프로그램
 summary: 멀티플레이 상태 동기화 · 지연 보정 · 대역폭 · 서버 검증 · 매치메이킹
 scope: 네트워크 코드 폴더와 그 시험 폴더

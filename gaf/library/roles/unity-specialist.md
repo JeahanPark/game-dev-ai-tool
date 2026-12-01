@@ -1,5 +1,6 @@
 ---
 title: Unity 전문가
+keywords: Unity, 유니티, MonoBehaviour, ScriptableObject, 프리팹, prefab, 직렬화 콜백
 group: 엔진 Unity
 summary: Unity 방식 전반을 판단해 권한다 — 구조 · 패키지 · 자산 · 렌더링
 scope: Unity 프로젝트의 스크립트 · 설정 · 패키지 목록 폴더(세부 분야 파일은 그 전문가 몫)

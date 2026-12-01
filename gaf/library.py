@@ -10,7 +10,7 @@ import tempfile
 ROOT = Path(__file__).with_suffix("")
 KINDS = {"roles": "역할", "procedures": "절차", "templates": "문서 틀", "rules": "규칙",
          "genres": "장르 시트", "engines": "엔진 참조"}
-_KEYS = ("title", "summary", "group", "game_engine", "scope", "source")
+_KEYS = ("title", "summary", "group", "game_engine", "scope", "source", "keywords")
 # 목록에서 묶음(group)이 나오는 차례 — 사람이 일하는 흐름대로. 여기 없는 묶음은 뒤에 이름 차례로 온다.
 GROUP_ORDER = ("방향", "시작", "기획", "구조", "구조와 계획", "프로그램", "아트", "아트와 소리", "소리", "글", "서사", "UX",
                "검증", "버그와 출시", "출시", "분야별 제작", "코드", "문서", "공통", "검토 질문", "장르 공통", "장르",
@@ -64,6 +64,12 @@ def _source(kind, item_id) -> Path:
 def role_id(value):
     """목록은 역할을 `roles/<id>` 로 찍는다 — 역할을 꺼낼 때 그 꼴 그대로 넣어도 받는다(11-16 진짜 총괄이 넷을 그렇게 넣어 거절됐다)."""
     return value[len("roles/"):] if isinstance(value, str) and value.startswith("roles/") else value
+
+
+def role_template_id(body: str) -> str | None:
+    """roles.new_role 이 본문 끝에 남긴 출처만 읽는다 — 역할 이름이나 머리말로 추측하지 않는다."""
+    found = re.search(r"(?m)^<!-- 역할 서랍 roles/([a-z0-9][a-z0-9._-]*) 에서 꺼냄 · [^\r\n]* -->\r?$", body)
+    return found[1] if found else None
 
 
 def split_item(item) -> tuple[str, str]:
@@ -154,9 +160,47 @@ def _group_rank(group: str) -> int:
     return GROUP_ORDER.index(group) if group in GROUP_ORDER else len(GROUP_ORDER)
 
 
+def role_matches(text: str, *, game_engine: str | None = None, limit: int = 3) -> list[dict]:
+    """맞은 낱말 수로 역할 틀을 고른다. 프로젝트나 서랍을 고치지 않는다.
+
+    엔진을 모르면 공통 후보를 먼저 쓰고, 공통 후보가 하나도 없을 때만 엔진명을 붙인 전용 후보를 내놓는다.
+    같은 점수는 서랍 목록 순서를 따른다. 낱말의 반복 출현은 한 번으로 센다.
+    """
+    if limit <= 0 or not text.strip():
+        return []
+    folded = text.casefold()
+    engine = (game_engine or "").strip().casefold()
+    engine = FIND_ALIASES.get(engine, engine)
+    candidates, engine_only = [], []
+    for row in items("roles"):
+        required = row.get("game_engine", "")
+        if required and engine and required != engine:
+            continue
+        hits = []
+        seen = set()
+        for word in row.get("keywords", "").split(","):
+            word = word.strip()
+            key = word.casefold()
+            if key and key not in seen and key in folded:
+                hits.append(word)
+                seen.add(key)
+        if not hits:
+            continue
+        candidate = {key: row[key] for key in ("id", "title", "summary")}
+        candidate["hits"] = hits
+        if required and not engine:
+            label = {"unity": "Unity", "godot": "Godot", "unreal": "Unreal"}.get(required, required)
+            if not candidate["title"].casefold().startswith(label.casefold() + " "):
+                candidate["title"] = f"{label} 전용 · {candidate['title']}"
+            engine_only.append(candidate)
+        else:
+            candidates.append(candidate)
+    return sorted(candidates or engine_only, key=lambda row: -len(row["hits"]))[:limit]
+
+
 def _found(row: dict, find: str) -> bool:
-    """빈칸으로 나눈 낱말이 모두(id · title · summary · group 어디든) 들어 있는가. 대소문자는 가리지 않는다."""
-    text = "\n".join(row[key] for key in ("id", "title", "summary", "group")).casefold()
+    """빈칸으로 나눈 낱말이 모두(id · title · summary · group · keywords 어디든) 들어 있는가."""
+    text = "\n".join(row.get(key, "") for key in ("id", "title", "summary", "group", "keywords")).casefold()
     for word in find.casefold().split():
         word = FIND_ALIASES.get(word, word)
         if word in _ENGINE_WORDS:
@@ -255,5 +299,5 @@ def show_text(item) -> str:
     meta, body = load(*split_item(item))
     if len(body) > 40000:
         body = body[:40000] + "\n(잘림 — 프로젝트에 꺼내서 나눠 읽는다)"
-    head = [f"{key}: {meta[key]}" for key in ("title", "group", "summary", "scope", "game_engine", "source") if meta.get(key)]
+    head = [f"{key}: {meta[key]}" for key in ("title", "group", "summary", "scope", "game_engine", "source", "keywords") if meta.get(key)]
     return "\n".join(head) + "\n\n" + body

@@ -1,5 +1,6 @@
 ---
 title: 게임플레이 프로그래머
+keywords: 플레이어 조작, 전투 구현, 상호작용 구현, 캐릭터 컨트롤러, character controller, gameplay
 group: 프로그램
 summary: 기획한 기능을 코드로 만든다 — 플레이어 조작 · 전투 · 상호작용
 scope: 게임플레이 코드 폴더와 그 시험 폴더
