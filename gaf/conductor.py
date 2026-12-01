@@ -67,7 +67,11 @@ FOLLOWTHROUGH_ACTIONS = frozenset(engine_base.tool_label(name) for name in (
     "new_role", "assign", "set_role", "role_off", "reset_role", "set_parallel", "ask", "AskUserQuestion",
     "tool_request", "custom", "check_add", "check_remove", "review_add", "review_remove", "research",
     "commit", "push", "job_run", "tell", "send", "SendMessage", "stop", "library_take"))
-SPLIT_IGNORED = '총괄이 「{name}」의 압축 잦음을 두 번 알려도 처리하지 않았다 — 총괄에게 「역할 나누기 절차대로 해」라고 말한다'
+SPLIT_IGNORED = ('총괄이 「{name}」의 압축 잦음을 두 번 알려도 나누지 않았다 — '
+                 '나누려면 총괄에게 「{name} 를 팀으로 나눠」, 나누지 않을 거면 이 알림을 지운다')
+SPLIT_STEPS = ('팀이 없으면 팀장(`new_role` · 틀 `roles/team-lead`)을 만들고 「{name}」를 `set_role` 의 `under` 로 '
+               '그 밑에 붙인 뒤 나눠 줄 영역의 팀원을 `new_role`(`under`)로 더한다 · '
+               '「{name}」가 이미 팀원이면 같은 팀장 밑에 팀원을 더한다 · 「{name}」가 팀장이면 제 밑에 팀원을 더한다.')
 OPEN_RETRY_WAITS = (30.0, 120.0)        # 세션 열기 실패 뒤 다시 하기까지 기다리는 시간(초) — 세 번째 실패에서 그만둔다
 HOOK_RETRY_SECONDS = 30                 # 일 전 명령이 막으면 이만큼 쉰 뒤 다시 해 본다.
 HOOKS_TRUST_REASON = ("gaf.json 의 일 앞뒤 명령 · 기본 검사를 아직 믿지 않았다(새로 생겼거나 바뀌었다) — "
@@ -4280,6 +4284,16 @@ class Conductor(rea_host.ReaHost):
         finally:
             w.runner = None
 
+    def _bundle_child(self, letter: Letter) -> bool:
+        """지금 도는 묶음의 하위 일인지 본다. 읽지 못한 기록은 예외로 보내지 않는다."""
+        if letter.kind != "task":
+            return False
+        record = self._read_task(letter.ref)
+        if record is None or not record.get("parent"):
+            return False
+        parent = self._read_task(record["parent"])
+        return parent is not None and parent.get("status") == "running"
+
     async def _admit(self, w: _Worker) -> Letter | None:
         """줄 맨 앞 글을 지금 시작해도 되면 꺼낸다. 막히면 이유를 적고 None."""
         if not w.queue:
@@ -4298,8 +4312,8 @@ class Conductor(rea_host.ReaHost):
             w.switch_reason = reason
         letter = w.queue[0]
         if self._update is not None:
-            # 도는 일이 기다리는 검토가 보류된 새 글 뒤에 있어도 먼저 끝낸다.
-            letter = next((item for item in w.queue if item.kind == "review"), letter)
+            # 도는 일이 기다리는 검토 · 하위 일은 보류된 새 글보다 먼저, 둘 사이는 줄 차례대로 끝낸다.
+            letter = next((item for item in w.queue if item.kind == "review" or self._bundle_child(item)), letter)
         reason = self._blocked_reason(w, letter)
         if reason:
             if w.wait_reason != reason:
@@ -4323,7 +4337,7 @@ class Conductor(rea_host.ReaHost):
 
     def _blocked_reason(self, w: _Worker, letter: Letter) -> str:
         self._expire_update()
-        if self._update is not None and letter.kind != "review":
+        if self._update is not None and letter.kind != "review" and not self._bundle_child(letter):
             return self._update_reason()
         if self._needs_version:
             return self._needs_version
@@ -4771,11 +4785,13 @@ class Conductor(rea_host.ReaHost):
                 text = ("총괄의 압축이 잦다 — " + detail + "총괄은 나누지 않는다. "
                         "큰 파일을 직접 읽지 말고 역할에게 맡기고, 결과는 `result` 로 필요한 것만 본다.")
             else:
-                text = (f"「{w.name}」의 압축이 잦다 — " + detail + "사람이 정해 둔 일이다(사람에게 묻지 않는다): "
-                        "지금 서랍의 절차 `procedures/role-split` 을 `library_show` 로 읽고 그 차례대로 한다 — "
-                        "나눌지 정하는 것부터 사람에게 한 줄로 알리는 것까지. 하던 일은 끊지 않는다. "
-                        "15분 안쪽으로 잇달아 난 압축은 큰 읽기(큰 파일 · 긴 인계) 탓일 수 있으니 그것부터 본다. "
-                        "나누지 않기로 했으면 그 까닭을 사람에게 한 줄로 알린다 — 같은 기준을 다시 넘으면 또 알린다.")
+                text = (f"「{w.name}」의 압축이 잦다 — " + detail
+                        + "사람이 정해 둔 일이다 — 나눌지 판단하지 않고 이 턴에 나눈다(사람에게 묻지 않는다). "
+                        "`library_show procedures/role-split` 으로 절차를 읽고: " + SPLIT_STEPS.format(name=w.name)
+                        + f" 하던 일은 끊지 않는다(「{w.name}」는 들고 있는 일을 끝까지 하고, 남은 일은 팀장이 나눠 맡긴다). "
+                        f"15분 안쪽으로 잇달아 난 압축이면 「{w.name}」에게 큰 읽기를 줄이라고도 한다. "
+                        f"나눈 뒤 사람에게 한 줄로 알린다. 사람이 「{w.name}」를 「나누지 마」라고 했으면 "
+                        "나누지 않고 그 사실을 사람에게 한 줄로 알린다.")
             lead = self._lead()
             if lead is not None and not lead.role.off:
                 if w.role.lead:
@@ -4893,11 +4909,14 @@ class Conductor(rea_host.ReaHost):
         self._clear_notice(f"split:{name}")
         self._touch()
 
-    def split_handled(self, sender) -> None:
-        if sender != self.lead_name or self._lead() is None:
+    def split_handled(self, sender, *, role=None, under=None) -> None:
+        """총괄이 팀에 붙인 역할과 커진 팀의 미처리만 지운다(성공한 도구가 부른다)."""
+        if sender != self.lead_name or self._lead() is None or not under:
             return
         for name in list(self._split_pending):
-            self._clear_split(name)
+            current = self.roles.get(name)
+            if name == role or name == under or (current is not None and current.under == under):
+                self._clear_split(name)
 
     def _split_turn_finished(self, w, letter) -> None:
         read = {item.id for item in [letter, *w.joined]}
@@ -4905,8 +4924,9 @@ class Conductor(rea_host.ReaHost):
             if row["letter"] not in read:
                 continue
             if not row["reminded"]:
-                reminder = self._lead_notice(f"앞 글의 「{name}」 압축 잦음을 아직 처리하지 않았다 — "
-                                            "지금 `library_show procedures/role-split` 으로 절차를 읽고 시작한다(사람에게 묻지 않는다).",
+                reminder = self._lead_notice(f"앞 글의 「{name}」 압축 잦음을 아직 나누지 않았다 — 지금 나눈다: "
+                                            + SPLIT_STEPS.format(name=name)
+                                            + " 사람이 「나누지 마」라고 한 역할만 빼고, 사람에게 묻지 않는다.",
                                             ref=f"crowded:{name}")
                 if reminder is not None:
                     row.update(reminded=True, letter=reminder.id)

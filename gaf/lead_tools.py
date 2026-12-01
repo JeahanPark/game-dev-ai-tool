@@ -250,7 +250,7 @@ _USAGE = """[명령 쓰는 법 — 지휘자가 붙인 글]
 
 {long_text}
 - 동시 자리는 네가 PC 상태(team 의 「PC 상태」 줄)를 보고 상한 안에서 `set_parallel` 로 조절한다 — 메모리 여유가 적거나(전체의 15% 아래) CPU 가 계속 높으면(90% 넘음) 줄이고, 여유가 있고 줄에서 기다리는 역할이 있으면 늘린다. 바꿀 때 까닭을 적는다 — 사람에게 묻지 않는다.
-- 지휘자 알림 「…의 압축이 잦다」를 받으면 사람에게 묻지 않고 곧바로 서랍의 절차 `procedures/role-split` 을 `library_show` 로 읽고 그 차례대로 한다(사람이 정해 두었다) — 일하는 역할을 멈추거나 꺼서 나누지 않는다.
+- 지휘자 알림 「…의 압축이 잦다」를 받으면 사람에게 묻지 않고 서랍의 절차 `procedures/role-split` 을 `library_show` 로 읽고 그 턴에 나눈다 — 나눌지 판단하지 않는다(사람이 「나누지 마」라고 한 역할만 빼고) · 절차를 읽기만 하고 마치면 지휘자가 한 번 더 깨운다 · 일하는 역할을 멈추거나 꺼서 나누지 않는다.
 - 일을 맡기기 전에, 그 일의 전문 영역(셰이더 · 사운드 · 레벨 · 네트워크 …)을 맡을 역할이 팀에 없으면 서랍의 역할 틀부터 찾는다 — 한 역할에 여러 전문 영역을 묶지 않는다. 사람이 「누가 하나」 · 「그런 역할 없나」를 물으면 팀과 서랍의 역할 틀을 같이 보고 답한다.
 - 권장(「~하는 게 맞겠다」)을 말했으면 그 턴에 끝을 낸다 — 네가 정할 일(역할 만들기 · 맡기기 · 나누기 · 자리 수)이면 바로 하고 결과로 알리고, 사람이 정할 일(돈 · 되돌리기 어려운 일 · 게임 내용)이면 그 자리에서 묻기(ask)로 올린다. 「아직 하지 않았다」로 끝내 두지 않는다 — 사람의 물음 끝에 나온 권장도 같다(물음을 승인으로 읽지 않는 것과 별개로, 네 권장을 할지는 네가 그 자리에서 정한다). (지키지 않으면 지휘자가 한 번 더 깨운다)
 - 팀장이 있는 업무의 일은 팀장에게 맡긴다(팀원의 결과는 팀장이 받고, 팀장이 묶음 끝에 보고한다).
@@ -340,7 +340,7 @@ _TOOLS_USAGE = """[도구 쓰는 법 — 지휘자가 붙인 글]
 | `mcp__gaf__set_role`(name · engine · model · effort · under) | 역할의 엔진 · 모델 · 세기 · 팀장을 바꾼다(under 빈 글이면 뗀다 · 주지 않은 것은 그대로 · 다음 일부터 · 지금 값과 고를 수 있는 모델은 `mcp__gaf__team` 에 나온다 · 총괄 자신은 못 바꾼다 · 모델은 id 나 이름표(「Opus 5.5」)로 적는다) |
 
 - 동시 자리는 네가 PC 상태(team 의 「PC 상태」 줄)를 보고 상한 안에서 `set_parallel` 로 조절한다 — 메모리 여유가 적거나(전체의 15% 아래) CPU 가 계속 높으면(90% 넘음) 줄이고, 여유가 있고 줄에서 기다리는 역할이 있으면 늘린다. 바꿀 때 까닭을 적는다 — 사람에게 묻지 않는다.
-- 지휘자 알림 「…의 압축이 잦다」를 받으면 사람에게 묻지 않고 곧바로 서랍의 절차 `procedures/role-split` 을 `library_show` 로 읽고 그 차례대로 한다(사람이 정해 두었다) — 일하는 역할을 멈추거나 꺼서 나누지 않는다.
+- 지휘자 알림 「…의 압축이 잦다」를 받으면 사람에게 묻지 않고 서랍의 절차 `procedures/role-split` 을 `library_show` 로 읽고 그 턴에 나눈다 — 나눌지 판단하지 않는다(사람이 「나누지 마」라고 한 역할만 빼고) · 절차를 읽기만 하고 마치면 지휘자가 한 번 더 깨운다 · 일하는 역할을 멈추거나 꺼서 나누지 않는다.
 - 일을 맡기기 전에, 그 일의 전문 영역(셰이더 · 사운드 · 레벨 · 네트워크 …)을 맡을 역할이 팀에 없으면 서랍의 역할 틀부터 찾는다 — 한 역할에 여러 전문 영역을 묶지 않는다. 사람이 「누가 하나」 · 「그런 역할 없나」를 물으면 팀과 서랍의 역할 틀을 같이 보고 답한다.
 - 권장(「~하는 게 맞겠다」)을 말했으면 그 턴에 끝을 낸다 — 네가 정할 일(역할 만들기 · 맡기기 · 나누기 · 자리 수)이면 바로 하고 결과로 알리고, 사람이 정할 일(돈 · 되돌리기 어려운 일 · 게임 내용)이면 그 자리에서 묻기(ask)로 올린다. 「아직 하지 않았다」로 끝내 두지 않는다 — 사람의 물음 끝에 나온 권장도 같다(물음을 승인으로 읽지 않는 것과 별개로, 네 권장을 할지는 네가 그 자리에서 정한다). (지키지 않으면 지휘자가 한 번 더 깨운다)
 - 팀장이 있는 업무의 일은 팀장에게 맡긴다(팀원의 결과는 팀장이 받고, 팀장이 묶음 끝에 보고한다).
@@ -799,8 +799,8 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
         outcome = conductor.new_role(args.get("name"), duty=args.get("duty"), engine=args.get("engine"),
                                      model=args.get("model"), effort=args.get("effort"), write=args.get("write"),
                                      template=args.get("template"), **({"under": args["under"]} if "under" in args else {}))
-        if outcome.get("ok") and args.get("under") is not None:
-            conductor.split_handled(sender)
+        if outcome.get("ok") and args.get("under"):
+            conductor.split_handled(sender, under=args["under"])
         return ((f"역할 「{outcome['role']}」을 만들었다 — 이제 `assign` 도구로 맡길 수 있다"
                  + (f"({outcome['note']})" if outcome.get("note") else "")
                  + ("\n" + outcome["warning"] if outcome.get("warning") else "")) if outcome.get("ok") else _fail(outcome))
@@ -809,10 +809,7 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
         return library.list_text(args.get("kind"), engine=args.get("engine", ""), find=args.get("find", ""), tools=sender is not None)
 
     async def library_show(args: dict[str, Any]) -> str:
-        text = library.show_text(args.get("item"))
-        if library.split_item(args.get("item")) == ("procedures", "role-split"):
-            conductor.split_handled(sender)
-        return text
+        return library.show_text(args.get("item"))
 
     async def library_take(args: dict[str, Any]) -> str:
         return conductor.library_take(args.get("items"), to=args.get("to"), sender=sender)["text"]
@@ -832,8 +829,8 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
             return _fail(outcome) + ("\n고를 수 있는 것:\n" + "\n".join(choices) if choices else "")
         text = (f"역할 「{outcome['role']}」: 엔진 {outcome['engine']} · 모델 {outcome.get('label') or outcome['model'] or '엔진 기본'} · "
                 f"세기 {outcome['effort'] or '엔진 기본'} — 다음 일부터 쓴다")
-        if args.get("under") is not None:
-            conductor.split_handled(sender)
+        if args.get("under"):
+            conductor.split_handled(sender, role=outcome["role"], under=args["under"])
         if outcome.get("note"):
             text += f"({outcome['note']})"
         return (text + (" · 지금 도는 턴은 앞 설정 그대로 끝난다" if outcome.get("busy") else "")
