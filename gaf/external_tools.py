@@ -9,9 +9,10 @@ import re
 import unicodedata
 
 from .paths import _atomic_json, file_lock, user_dir
+from . import outside_run
 
 TOOL_FILE = "external-tools.json"
-FIELDS = ("name", "makes", "how", "guide", "cost", "terms_checked", "ledger", "on")
+FIELDS = ("name", "makes", "how", "guide", "cost", "terms_checked", "ledger", "on", "run")
 COSTS = {"none": "들지 않는다", "subscription": "구독 안(추가 비용 없음)",
          "metered": "크레딧 · 사용료가 든다 — 쓰기 전에 사람에게 묻는다",
          "unknown": "모른다 — 쓰기 전에 사람에게 묻는다"}
@@ -20,6 +21,7 @@ EMPTY_TEXT = ("외부 도구: 등록된 것이 없다 — 그림 · 소리 · 3D
               "더한다(네가 더해 달라고 청할 수도 있다).")
 _seen = None
 _UNSET = object()
+RUN_HUMAN_ONLY = "run: 역할이 돌릴 명령은 사람이 PC 설정 화면이나 `gaf tools add|edit --run` 으로 직접 적는다 — 변경 청으로는 고치지 못한다"
 
 
 def name_key(name: str) -> str:
@@ -62,6 +64,7 @@ def validate_tools(rows) -> list[dict]:
         item = {key: _line(row.get(key, ""), key, low, high) for key, low, high in
                 (("name", 1, 40), ("makes", 1, 100), ("how", 1, 500), ("ledger", 0, 1024), ("terms_checked", 0, 10))}
         item["guide"] = validate_guide(row.get("guide", ""))
+        item["run"] = outside_run.validate_run(row.get("run"))
         cost, on = row.get("cost", "unknown"), row.get("on", True)
         if not isinstance(cost, str) or cost not in COSTS:
             raise ValueError("cost: none · subscription · metered · unknown 가운데 하나다")
@@ -145,6 +148,8 @@ def _change(rows, action, name, fields):
 
 def prepare_change(action, name, fields):
     """승인 카드에 보일 값 전부와 청한 때의 행을 만든다. 저장하지 않는다."""
+    if "run" in fields:
+        raise ValueError(RUN_HUMAN_ONLY)
     rows, error = read_tools()
     if error:
         raise ValueError(error)
@@ -155,6 +160,13 @@ def prepare_change(action, name, fields):
 def change_tool(action, name, fields, *, expected=_UNSET) -> list[dict]:
     """사람의 변경. 잠금 안에서 다시 읽어 다른 행의 변경을 보존하고 통째로 바꿔치기한다."""
     human_only()
+    if "run" in fields:
+        value = fields["run"]
+        if isinstance(value, str):
+            value, why = ([], "") if not value.strip() else outside_run.words_of(value, "powershell" if os.name == "nt" else "bash")
+            if value is None:                     # 역할이 칠 때와 같은 눈으로 가른다 — 무엇이 문제인지 그 까닭을 그대로 보인다
+                raise ValueError("run: 명령 한 줄을 적는다 — " + why)
+        fields = {**fields, "run": outside_run.validate_run(value)}
     global _seen
     target = user_dir() / TOOL_FILE
     with file_lock(target):
@@ -184,17 +196,19 @@ def merged_tools(project_tools, root) -> tuple[list[dict], str]:
         result.append({**{k: row.get(k, "") for k in ("name", "makes", "how", "guide", "terms_checked", "ledger")},
                        "cost": row.get("cost") if row.get("cost") in COSTS else "unknown", "guide_missing": missing,
                        "source": source, "on": bool(row.get("on")) and not off,
+                       "run": list(row.get("run") or []) if source == "pc" else [],
                        "pc_on": bool(row.get("on")) if source == "pc" else False, "project_off": off})
     return result, error
 
 
 def tools_text(rows, error="") -> str:
     enabled = [r for r in rows if r["on"]]
-    lines = ["외부 도구(맞는 일에는 먼저 쓴다 — 쓰는 법은 그 일을 맡는 역할에게 일 글로 알려 준다):"] if enabled else [EMPTY_TEXT]
+    lines = ["외부 도구(맞는 일에는 먼저 쓴다 — 그 일을 맡는 역할에게 assign 의 tools 로 붙여 맡긴다):"] if enabled else [EMPTY_TEXT]
     for r in enabled:
         guide = (f" · 쓰는 법 글 {r['guide']}" + ("(글 없음)" if r["guide_missing"] else "")) if r["guide"] else ""
         lines.append(f"- {r['name']}: {r['makes']} · {r['how']}{guide} · 돈: {COSTS[r['cost']]}"
-                     + (" · (프로젝트 목록)" if r["source"] == "project" else ""))
+                     + (" · (프로젝트 목록)" if r["source"] == "project" else "")
+                     + (f" · 역할이 제 셸로 돌린다: {outside_run.shown(r['run'])} …" if r.get("run") else ""))
     if error:
         lines.append(error)
     return "\n".join(lines)

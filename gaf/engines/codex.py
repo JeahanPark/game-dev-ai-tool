@@ -10,7 +10,8 @@ SDK는 `codex app-server`(JSON-RPC)를 띄운다 — 세션 하나에 프로세�
   - 앱(MCP) · 플러그인 · 스킬을 끈다(같이 오는 스킬은 설정 하나로, 찾은 스킬 · MCP 서버는 하나씩)
   - 문은 PreToolUse 훅 하나다: Codex → `.gaf/bin/gaf_hook.py`(gaf/hook.py) → 지휘자 `/api/gate`.
     그 훅만 이 실행에 한해 신뢰하고(`hooks.state` 를 실행 인자로 준다 — `~/.codex` 에 남기지 않는다) 다른 훅은 끈다
-  - 샌드박스 workspace-write(역할의 쓰기 폴더 밖 쓰기 · 네트워크는 OS 가 막는다. 읽기는 못 막는다 — 11-15 실측) · 승인은 never(묻지 않고 거부)
+  - 샌드박스 workspace-write(역할의 쓰기 폴더 밖 쓰기 · 네트워크는 OS 가 막는다. 읽기는 못 막는다 — 11-15 실측).
+    맡은 일에 등록된 외부 도구의 명령이 있을 때만 on-request 로 열고, 지휘자가 그 명령 한 줄씩 가려 받는다.
 지시문은 지휘자가 만든 글(team/공통.md + 역할.md)이 developer_instructions 로 들어간다. 셸 명령은 되돌릴 길로 남긴다.
 
 훅은 실패하면 열린다(훅 명령이 종료 코드 ≠ 0 으로 끝나면 Codex 는 도구를 그냥 돌린다 — 11-12 실측). 그래서 세 겹으로 막는다:
@@ -476,6 +477,8 @@ class CodexSession(EngineSession):
             if problem:
                 raise RuntimeError(problem)
             params: dict[str, Any] = {"cwd": str(cwd), "sandbox": self.options.sandbox, "approvalPolicy": "never"}
+            if spec.outside is not None and spec.outside_open:
+                params.update(approvalPolicy="on-request", approvalsReviewer="user")
             instructions = instructions_text(spec.instructions)
             if instructions:
                 params["developerInstructions"] = instructions
@@ -550,12 +553,36 @@ class CodexSession(EngineSession):
             return self._ask(params or {})
         if method == "item/tool/call":
             return self._tool_call(params or {})
+        if method == "item/commandExecution/requestApproval":
+            return self._outside_approval(params if isinstance(params, dict) else {})
         if method in ("applyPatchApproval", "execCommandApproval"):       # 옛 규약의 승인
             return {"decision": "denied"}
         if method.endswith("/requestApproval"):
-            # 승인은 never 라 오지 않는다. 와도 받아 주지 않는다 — 문은 훅이고, 샌드박스 밖으로 나가는 것은 허락하지 않는다.
+            # 파일 고침 · 추가 권한 등은 받지 않는다.
             return {"decision": "decline"}
         return {}
+
+    def _outside_approval(self, params: dict) -> dict:
+        """명령 한 번만 승인한다. 연결의 읽기 스레드에서는 판정만 기다리고 다른 요청을 보내지 않는다."""
+        decline = {"decision": "decline"}
+        decide, loop = self.spec.outside, self._loop
+        if (decide is None or not self.spec.outside_open or loop is None or not self.session_id
+                or params.get("threadId") != self.session_id or not isinstance(params.get("command"), str)
+                or any(params.get(key) for key in ("networkApprovalContext", "additionalPermissions", "proposedNetworkPolicyAmendments"))):
+            return decline
+        if "availableDecisions" in params:
+            choices = params["availableDecisions"]
+            if not isinstance(choices, list) or "accept" not in choices:
+                return decline
+        future = None
+        try:
+            future = asyncio.run_coroutine_threadsafe(decide(params.get("command"), params.get("cwd"), params.get("commandActions")), loop)
+            ok, _ = future.result(TOOL_TIMEOUT)
+            return {"decision": "accept"} if ok is True else decline
+        except Exception:  # noqa: BLE001 — 판정 오류 · 시간 초과는 거절이다.
+            if future is not None:
+                future.cancel()
+            return decline
 
     def _tool_call(self, params: dict) -> dict:
         """모델이 우리 도구를 불렀다 → handler 를 지휘자의 루프에서 돌리고 그 글을 돌려준다(이 스레드는 그동안 기다린다).

@@ -259,6 +259,8 @@ def _validate(value, sample, key: str) -> None:
             for index, tool in enumerate(value):
                 if not isinstance(tool, dict):
                     raise ConfigError(f"tools[{index}]: 객체여야 한다")
+                if "run" in tool:
+                    raise ConfigError(f"tools[{index}].run: 프로젝트 목록에는 적지 못한다 — 사람이 PC 설정의 외부 도구에 적는다")
                 for field in ("name", "makes", "how", "terms_checked", "ledger", "guide", "cost"):
                     if field in tool and not isinstance(tool[field], str):
                         raise ConfigError(f"tools[{index}].{field}: 글이어야 한다")

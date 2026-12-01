@@ -109,6 +109,7 @@ def _parser():
     request.add_argument("action", choices=list(ACTIONS))
     request.add_argument("--name", required=True)
     request.add_argument("--why", required=True)
+    request.add_argument("--run", help=argparse.SUPPRESS)
     tool_fields(request)
     tool_commands = commands.add_parser("tools", help="이 PC 외부 도구 목록을 고친다(사람만)")
     tool_actions = tool_commands.add_subparsers(dest="action", required=True)
@@ -120,6 +121,10 @@ def _parser():
             child.add_argument("name")
         if action in ("add", "edit"):
             tool_fields(child, required=action == "add")
+            run = child.add_mutually_exclusive_group()
+            run.add_argument("--run", metavar="명령", help="역할이 제 셸에서 돌릴 명령의 앞부분(한 줄)")
+            if action == "edit":
+                run.add_argument("--no-run", dest="run", action="store_const", const="", help="역할이 돌릴 명령을 비운다")
     assign = command("assign", "역할에게 일을 맡긴다")
     assign.add_argument("role", metavar="역할")
     assign.add_argument("title", metavar="제목")
@@ -131,6 +136,7 @@ def _parser():
     assign.add_argument("--check-timeout-min", type=float, default=None, metavar="분")
     assign.add_argument("--check-shell", choices=("bash", "powershell"), default="")
     assign.add_argument("--expect", default="", metavar="경로,…")
+    assign.add_argument("--tools", default="", metavar="이름,…", help="이 일에 붙일 외부 도구 이름(6개까지)")
     assign.add_argument("--review", default="", metavar="역할,…")
     assign.add_argument("--review-files", default=None, metavar="글롭,…")
     assign.add_argument("--review-brief", default=None, metavar="글")
@@ -996,7 +1002,9 @@ def _tool_request(args):
     if command == "custom":
         return "custom", {"scope": args.scope, "role": args.role, "text": _body(args.text, args.file), "why": args.why}
     if command == "tool-request":
-        from .external_tools import FIELDS
+        from .external_tools import FIELDS, RUN_HUMAN_ONLY
+        if args.run is not None:
+            raise InputError("오류: " + RUN_HUMAN_ONLY)
         return "tool_request", {key: getattr(args, key) for key in ("action", "why", *FIELDS) if getattr(args, key, None) is not None}
     if command == "research":
         if args.action != "run":
@@ -1026,6 +1034,7 @@ def _tool_request(args):
     if command == "assign":
         return "assign", {"role": args.role, "title": args.title, "brief": _body(args.brief, args.file),
                           "done_when": args.done_when,
+                          **({"tools": [s.strip() for s in args.tools.split(",") if s.strip()]} if args.tools else {}),
                           **({"expect": [s.strip() for s in args.expect.split(",") if s.strip()],
                               "check_rounds": args.check_rounds} if args.expect else {}),
                           **({"check_rounds": args.check_rounds} if args.check_rounds != 3 else {}),
@@ -1159,6 +1168,9 @@ def _tools(paths, args):
               + ("이 PC" if r["source"] == "pc" else "프로젝트") + " · "
               + ("이 프로젝트에서 끔" if r["project_off"] else "켬" if r["on"] else "끔")
               + (f" · 쓰는 법 글 {r['guide']}" + ("(글 없음)" if r["guide_missing"] else "") if r["guide"] else ""))
+        if r["run"]:
+            from .outside_run import shown
+            print("  역할이 제 셸로 돌린다: " + shown(r["run"]))
     if not rows:
         print(ext.EMPTY_TEXT)
     return int(bool(error))

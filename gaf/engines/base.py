@@ -117,6 +117,8 @@ class SessionSpec:
     extra: dict[str, Any] = field(default_factory=dict)     # 엔진별 값
     write_dirs: tuple[Path, ...] = ()            # OS 가 쓰기를 허락할 폴더들(절대 경로)이다. 첫 폴더에서 셸을 시작한다. 비면 엔진 기본이다(작업 폴더 전체).
     instructions_file: Path | None = None      # Claude 는 본문 대신 이 파일을 CLI 에 넘긴다.
+    outside: Callable[[Any, Any, Any], Awaitable[tuple[bool, str]]] | None = None  # 명령 · cwd · commandActions → 허용 · 까닭
+    outside_open: bool = False                 # 이 세션을 샌드박스 밖 실행의 승인 청이 오게 열었나
 
 
 @dataclass

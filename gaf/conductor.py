@@ -30,7 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Sequence
 
-from . import commits, default_review, hooks, outside
+from . import commits, default_review, hooks, outside, outside_run, external_tools
 from . import limits as limits_mod
 from . import roles as roles_mod
 from . import scope
@@ -395,6 +395,8 @@ class _Worker:
     session_opened: float | None = None
     session_tasks: list = field(default_factory=list)
     session_write: tuple = ()       # 세션을 연 때의 쓰기 범위 — 도는 중에 역할 글을 고쳐도 문은 이것으로 본다(11-12 QA 결함-03)
+    outside_open: bool = False      # 열린 세션이 외부 도구의 샌드박스 밖 실행 승인 청을 받는가
+    session_dirs: tuple = ()        # 열린 세션에 OS 가 쓰기를 허락한 폴더들(비면 프로젝트 전체) — 문이 도구 명령의 꼴을 미리 볼 때 쓴다
     session_saved: tuple[int, int] | None = None    # 지휘자가 마지막으로 쓴 세션 파일의 시각과 크기다.
     session_changed: bool = False                 # 지휘자가 쓰기 전에 세션 파일이 밖에서 바뀌었는가.
     token: str = ""                 # 이 세션의 표(GAF_SESSION) — 명령을 친 세션이 누구인지 가린다 · 어디에도 적지 않는다
@@ -1662,7 +1664,7 @@ class Conductor(rea_host.ReaHost):
 
     async def assign(self, role, title, brief, *, done_when: str = "", check=_UNSET, check_rounds=3,
                      check_timeout_min=_UNSET, check_shell=_UNSET, review=_UNSET, review_files=_UNSET, review_brief=_UNSET,
-                     review_keep_going=_UNSET, expect=None, default_review=True, sender: str | None = None) -> dict:
+                     review_keep_going=_UNSET, expect=None, default_review=True, tools=None, sender: str | None = None) -> dict:
         """일을 만들어 역할의 줄에 넣는다. sender 가 None 이면 사람이 직접 맡긴 것이다.
 
         default_review=False 는 이 일에서 기본 검토(`gaf.json` 의 reviews)를 뺀다 — 사람만 뺀다. 총괄(AI)이 검토를 붙일지
@@ -1700,6 +1702,30 @@ class Conductor(rea_host.ReaHost):
         title, brief = _brief(title, 120), str(brief or "").strip()
         if not title or not brief:
             return {"ok": False, "error": "제목(title)과 내용(brief)을 적는다"}
+        tools = [] if tools is None else tools
+        if (not isinstance(tools, list) or len(tools) > 6
+                or not all(isinstance(item, str) and item.strip() for item in tools)):
+            return {"ok": False, "error": "tools 는 도구 이름 0~6개의 글 목록으로 준다"}
+        enabled = {external_tools.name_key(row["name"]): row for row in self.tools_view()[0] if row["on"]}
+        chosen = []
+        for item in tools:
+            tool = enabled.get(external_tools.name_key(item))
+            if tool is None:
+                return {"ok": False, "error": f"쓸 수 없는 도구다: {item} — 켜진 도구 이름: "
+                        + (", ".join(row["name"] for row in enabled.values()) or "없음")}
+            if tool["name"] not in chosen:
+                chosen.append(tool["name"])
+            if sender is not None and tool["cost"] in ("metered", "unknown"):
+                if "사람이 승인했다" not in brief or external_tools.name_key(tool["name"]) not in external_tools.name_key(brief):
+                    return {"ok": False, "error": f"돈이 드는 도구 「{tool['name']}」는 먼저 사람에게 상한을 물어 승인을 받고, "
+                            f"일 글에 「사람이 승인했다: {tool['name']} · <상한>」을 적어 맡긴다"}
+        tools = chosen
+        if sender is not None and sender != self.lead_name:
+            manager = self._workers.get(sender)
+            inherited = {external_tools.name_key(name) for name in
+                         ((manager.task_record or {}).get("tools", []) if manager else [])}
+            if any(external_tools.name_key(name) not in inherited for name in tools):
+                return {"ok": False, "error": "팀장은 지금 맡은 일에 붙은 도구만 팀원에게 내려 준다 — 총괄에게 도구를 붙여 달라고 한다"}
         if too_long(brief):
             return {"ok": False, "error": too_long(brief)}
         if too_long(str(done_when or "")):               # 끝 기준도 일 글에 그대로 실려 모델의 입력이 된다(11-16 최종 검수)
@@ -1802,7 +1828,7 @@ class Conductor(rea_host.ReaHost):
                         + ") — 그 일이 끝난 뒤에 맡기거나 다른 검토 역할을 쓴다"}
         task_id = self.store.next_task_id()
         body = self._task_body(task_id, w.role, title, brief, str(done_when or ""), check,
-                               review=review, review_files=review_files, expect=expect)
+                               review=review, review_files=review_files, expect=expect, tools=tools)
         try:
             letter = self.post.send(sender=sender or HUMAN, to=name, kind="task", body=body, ref=task_id,
                                     hops=hops, human=human)
@@ -1814,7 +1840,7 @@ class Conductor(rea_host.ReaHost):
                   "from": sender or HUMAN, "letter": letter.id, "status": "queued", "queued_at": self._iso(),
                   "started_at": None, "finished_at": None, "result": "", "turns": 0, "cost_usd": 0.0,
                   "usage": {}, "outside": [], "wrote": [], "session": None}
-        record.update(expect=expect, expect_ok=None, verify="not_run", default_checks=[])
+        record.update(expect=expect, expect_ok=None, verify="not_run", default_checks=[], tools=tools)
         record["default_check_shell"] = getattr(self.engines.get(lead.role.engine), "shell", "bash") if lead else "bash"
         if expect or self.config.checks:
             record.update(check_rounds=check_rounds, checks=[], check_ok=None)
@@ -2997,6 +3023,8 @@ class Conductor(rea_host.ReaHost):
 
         try:
             ext.human_only()
+            if approved and "run" in args:
+                raise ValueError(ext.RUN_HUMAN_ONLY)
             action, name = args.get("action"), args.get("name")
             fields = {k: v for k, v in args.items() if k not in ("action", "name")}
             if action in ("project_off", "project_on"):
@@ -3028,6 +3056,8 @@ class Conductor(rea_host.ReaHost):
         if error:
             return {"ok": False, "error": error}
         try:
+            if "run" in args:
+                raise ValueError(ext.RUN_HUMAN_ONLY)
             why = args.get("why")
             if not isinstance(why, str) or not why.strip() or len(why) > 4000:
                 raise ValueError("why: 바꾸는 까닭을 1~4000자로 적는다")
@@ -3667,6 +3697,8 @@ class Conductor(rea_host.ReaHost):
             return False, GATE_UNKNOWN
         allowed, reason = self._gate_check(w.session_write, tool_name, tool_input, cwd, w.session_deny, w.session_own,
                                            w.name if self.rea_role(w.name) else None)
+        if allowed:
+            allowed, reason = self._tool_line(w, tool_name, tool_input, cwd)
         if not allowed:
             self._gate_denied(w, tool_name, reason)
         return allowed, reason
@@ -3681,6 +3713,8 @@ class Conductor(rea_host.ReaHost):
             return False, GATE_UNKNOWN
         allowed, reason = await asyncio.to_thread(self._gate_check, w.session_write, tool_name, tool_input, cwd,
                                                   w.session_deny, w.session_own, w.name if self.rea_role(w.name) else None)
+        if allowed:
+            allowed, reason = self._tool_line(w, tool_name, tool_input, cwd)
         if not allowed:
             self._gate_denied(w, tool_name, reason)
         return allowed, reason
@@ -3703,6 +3737,32 @@ class Conductor(rea_host.ReaHost):
                     return False, reason
         except Exception as exc:  # noqa: BLE001
             return False, f"문: 살피다 오류가 났다({type(exc).__name__}) — 막는다"
+        return True, ""
+
+    def _tool_line(self, w: _Worker, tool_name, tool_input, cwd) -> tuple[bool, str]:
+        """외부 도구를 돌리려는 셸 명령을 승인 청이 오기 전에 같은 눈(outside_run.check)으로 본다 — 받아 줄 수 없는 꼴이면 까닭과 함께 막는다.
+
+        승인 청의 거절에는 까닭을 실을 수 없다. 여기서 알려 주지 않으면 세션은 왜 안 되는지 모른 채 같은 꼴을 되풀이한다.
+        도구가 붙은 일의 좁히는 엔진 세션(outside_open)만 보고, 도구를 돌리려는 줄이 아니면 아무 말도 하지 않는다. 막는 것은 승인 길의 몫이라
+        여기서 난 오류로는 막지 않는다.
+        """
+        if not w.outside_open:
+            return True, ""
+        try:
+            tools = self._outside_tools(w.task_record)
+            if not tools:
+                return True, ""
+            scopes = w.session_dirs or (self.paths.root,)
+            for name, data in scope.hook_checks(tool_name, tool_input, cwd or scopes[0]):
+                command = data.get("command") if name in ("Bash", "PowerShell") and isinstance(data, dict) else None
+                if not isinstance(command, str) or not outside_run.attempts(command, tools):
+                    continue
+                tool, why = outside_run.check(command.strip(), "powershell" if name == "PowerShell" else "bash", tools,
+                                              cwd=cwd or scopes[0], root=self.paths.root, write_dirs=scopes)
+                if tool is None:
+                    return False, "외부 도구 명령을 이 꼴로는 샌드박스 밖에서 돌려 주지 않는다 — " + why
+        except Exception:  # noqa: BLE001 — 미리 알려 주는 눈일 뿐이다
+            return True, ""
         return True, ""
 
     def _gate_denied(self, w: _Worker, tool_name, reason: str) -> None:
@@ -4426,7 +4486,7 @@ class Conductor(rea_host.ReaHost):
         return "\n".join(lines)
 
     def _task_body(self, task_id: str, role: Role, title: str, brief: str, done_when: str, check: str = "",
-                   *, review=None, review_files=None, expect=None) -> str:
+                   *, review=None, review_files=None, expect=None, tools=None) -> str:
         lines = [f"# 일 {task_id}: {title}", brief, ""]
         if done_when.strip():
             lines += [f"끝 기준: {done_when.strip()}", ""]
@@ -4439,6 +4499,24 @@ class Conductor(rea_host.ReaHost):
             lines += [f"검토: 네가 끝냈다고 답할 때마다 {' · '.join(review)}이 결과물을 처음 보는 눈으로 검토한다 — "
                       "채택되지 않으면 까닭이 오고, 그것을 고쳐 다음 후보를 낸다."
                       + (" 후보로 보는 파일: " + ", ".join(review_files) if review_files else "")]
+        attached = {external_tools.name_key(name) for name in tools or []}
+        for tool in self.tools_view()[0] if attached else []:
+            if not tool["on"] or external_tools.name_key(tool["name"]) not in attached:
+                continue
+            lines.append(f"외부 도구 「{tool['name']}」({tool['makes']}): {tool['how']}"
+                         + (f" · 쓰는 법 글 {tool['guide']}" if tool["guide"] else "")
+                         + f" · 돈: {external_tools.COSTS[tool['cost']]}")
+            if tool["run"]:
+                lines.append("  돌리는 법: 네 셸에서 이 명령으로 시작하는 한 줄을 돌린다 — "
+                             + outside_run.shown(tool["run"]) + " <인자…>. 다른 명령과 잇지 않는다(; | && 없이) · "
+                             "작은따옴표와 쉼표를 쓰지 않는다 · 빈칸이 든 값은 낱말을 통째로 큰따옴표로 싼다.")
+                if getattr(self.engines.get(role.engine), "narrows", False):
+                    lines.append("  이 명령은 샌드박스 밖에서 돌아야 한다 — 샌드박스 밖 실행을 청해서 돌린다"
+                                 "(지휘자가 이 도구의 명령 한 줄만 받아 준다). 세션이 시작한 작업 폴더에서 그대로 돌리고, "
+                                 "인자의 경로는 네 쓰기 범위 안의 것만 적는다(다른 곳의 파일은 먼저 네 폴더로 복사한다). "
+                                 "선택지에 값을 붙일 때는 --이름=값 꼴이나 띄어 쓴 꼴로 쓴다(-o=a.txt 처럼 줄표 하나에 점이 든 값을 "
+                                 "붙이지 않는다). 받지 못할 꼴이면 문이 까닭을 알려 준다 — 고쳐서 다시 돌린다. "
+                                 "몇 분 걸릴 수 있으니 명령의 시간 제한을 넉넉히 준다.")
         lines += [
             "지킬 것",
             f"- 먼저 team/{role.name}/인계.md 를 읽는다.",
@@ -4485,7 +4563,8 @@ class Conductor(rea_host.ReaHost):
                 w.role_file = self._rescope(w.role_file or w.role)
             role, _ = self._effective(w.role_file or w.role)
             switched = (w.session_engine or w.role.engine) != role.engine
-            if not switched and not w.narrowed and self._resume_id(role) == w.session_id:
+            policy_changed = w.outside_open != self._needs_outside(w, role)
+            if not switched and not w.narrowed and not policy_changed and self._resume_id(role) == w.session_id:
                 return ""
             # 열린 세션도 다음 일 전에 새로 열기 · 시간 · 문맥 기준을 지킨다.
             await self._close_session(w, "engine-switch" if switched else "policy")
@@ -4591,6 +4670,8 @@ class Conductor(rea_host.ReaHost):
             elif reasons and not candidate:
                 self._talk(w, "system", text=f"지휘자: {' · '.join(reasons)} — 앞 대화를 잇지 않고 새 대화로 연다")
             w.session_engine = role.engine
+            w.outside_open = spec.outside_open
+            w.session_dirs = tuple(spec.write_dirs)
             w.session_write = tuple(role.write)
             w.narrowed = False
             current = self.roles.get(w.name)         # 여는 사이에 거둔 승인 · 푼 짝: 그때의 다시 읽기는 아직 빈 범위를 보고 지나갔다(11-26 Opus 검수)
@@ -4817,6 +4898,15 @@ class Conductor(rea_host.ReaHost):
         peers = bool(role.peers and role.lead)
         return scope.TOOLS_DENIED + BACKGROUND_TOOLS + (() if peers else PEER_TOOLS)
 
+    def _outside_tools(self, record) -> list[dict]:
+        """지금 일에 붙었고 사람이 이 PC 에서 켠 명령만 — 목록을 고치거나 끄면 다음 청부터 따른다."""
+        names = {external_tools.name_key(name) for name in (record or {}).get("tools", [])}
+        return [row for row in self.tools_view()[0] if row["source"] == "pc" and row["on"] and row["run"]
+                and external_tools.name_key(row["name"]) in names] if names else []
+
+    def _needs_outside(self, w: _Worker, role: Role) -> bool:
+        return bool(getattr(self.engines.get(role.engine), "narrows", False) and self._outside_tools(w.task_record))
+
     def _spec(self, w: _Worker, role: Role, resume: str | None, token: str = "") -> SessionSpec:
         write = tuple(role.write)                # 세션을 연 때의 범위(뒤에 역할 글을 고쳐도 이 세션의 문은 넓어지지 않는다)
         deny = self._deny_tools(role)
@@ -4861,6 +4951,34 @@ class Conductor(rea_host.ReaHost):
         except OSError:
             folders, write_dirs = [], ()
             self._notice(f"sandbox:{role.name}", "warn", f"역할 「{role.name}」의 쓰기 폴더를 만들지 못해 샌드박스를 좁히지 않고 연다.")
+
+        async def allow_outside(command, cwd, actions) -> tuple[bool, str]:
+            tool, why = None, ""
+            try:
+                if w.stop_requested or self._closing:
+                    why = "역할이나 지휘자가 멈추는 중이다 — 샌드박스 밖에서 돌리지 않는다"
+                elif token in self._issued and w.token != token:
+                    why = "이미 닫힌 세션이다 — 샌드박스 밖에서 돌리지 않는다"
+                else:
+                    attached = self._outside_tools(w.task_record)
+                    if not attached:
+                        why = "이 일에는 샌드박스 밖에서 돌릴 외부 도구가 붙어 있지 않다"
+                    else:
+                        scopes = write_dirs or (self.paths.root,)       # 좁히지 못한 세션은 샌드박스가 프로젝트 전체를 연다
+                        tool, why = outside_run.match(command, attached, cwd=cwd or scopes[0], root=self.paths.root,
+                                                      write_dirs=scopes, actions=actions)
+            except Exception as exc:  # noqa: BLE001 — 판정하지 못한 청은 거절한다.
+                tool, why = None, f"외부 도구 명령을 살피다 오류가 났다({type(exc).__name__}) — 다시 확인한다"
+            ok = tool is not None
+            self.store.emit("tool.outside", role=w.name, task=(w.task_record or {}).get("id"),
+                            data={"ok": ok, "tool": tool, "why": why, "command": command[:400] if isinstance(command, str) else ""})
+            # 샌드박스를 벗어나는 것은 사람이 그 역할의 대화에서 바로 보게 한다(받아 준 것도 · 거절한 것도).
+            if ok:
+                self._talk(w, "system", text=f"지휘자: 외부 도구 「{tool}」의 명령을 샌드박스 밖에서 돌리게 했다")
+            else:
+                self._talk(w, "denied", tool="샌드박스 밖 실행", text=_brief(why, 300))
+            return ok, why
+
         instructions = self._instructions(role, sandbox=folders)
         instructions_file = None
         if role.engine == "claude":
@@ -4874,6 +4992,8 @@ class Conductor(rea_host.ReaHost):
             role=role.name, cwd=self.paths.root, session_name=f"{role.name}@{self.config.project}",
             instructions=instructions, instructions_file=instructions_file, model=role.model or None, effort=role.effort or None,
             resume=resume, permission=role.permission, gate=gate, asker=asker if role.lead else None,
+            outside=allow_outside if getattr(self.engines.get(role.engine), "narrows", False) else None,
+            outside_open=self._needs_outside(w, role),
             # 두 엔진 모두 우리 명령을 도구로 붙인다(Claude는 프로세스 안 MCP · Codex는 클라이언트 도구).
             # 그 밖의 엔진의 세션은 셸 명령(`gaf …` · `SendMessage …`)을 친다. 남의 스킬 · MCP 는 어느 엔진도 싣지 않는다.
             tools=tools, skills=[], env=env,

@@ -1258,6 +1258,7 @@ async function declareOutside(event) {
 }
 // ── 외부 도구 ──
 const toolCosts={none:'들지 않는다',subscription:'구독 안(추가 비용 없음)',metered:'크레딧 · 사용료가 든다',unknown:'모른다'};
+const toolRunText=run=>(run||[]).map(word=>word.includes(' ')?'"'+word+'"':word).join(' ');
 async function changeTool(data) {
   if(state.remote?.via!=='local')return false;
   try {
@@ -1268,11 +1269,12 @@ async function changeTool(data) {
 function editTool(tool) {
   if(state.remote?.via!=='local')return;
   const box=$('tool-editor'),fields={},editing=!!tool;tool=tool||{};box.className='form';box.hidden=false;box.replaceChildren();
-  for(const [key,label,max] of [['name','이름',40],['makes','만드는 것',100],['how','한 줄 쓰는 법',500],['guide','쓰는 법 글의 경로(없어도 된다)',1024],['cost','돈',0]]) {
+  for(const [key,label,max] of [['name','이름',40],['makes','만드는 것',100],['how','한 줄 쓰는 법',500],['guide','쓰는 법 글의 경로(없어도 된다)',1024],['cost','돈',0],['run','역할이 돌릴 명령(선택)',4000]]) {
     const wrap=node('label',label),input=node(key==='cost'?'select':'input');
     if(key==='cost')for(const [value,text] of Object.entries(toolCosts)){const option=node('option',text);option.value=value;input.append(option);}
     else input.maxLength=max;
-    input.value=tool[key]||(key==='cost'?'unknown':'');input.readOnly=editing&&key==='name';fields[key]=input;wrap.append(input);box.append(wrap);
+    input.value=key==='run'?toolRunText(tool.run):tool[key]||(key==='cost'?'unknown':'');input.readOnly=editing&&key==='name';fields[key]=input;wrap.append(input);box.append(wrap);
+    if(key==='run')wrap.append(node('small','이 명령 뒤에 역할이 인자를 붙여 제 셸로 돌린다. GPT 엔진 역할은 보안 칸(샌드박스) 밖에서 돌게 된다 — 믿는 도구만, 프로젝트 밖에 있는 것만 적는다. python · node 같은 인터프리터로 시작하면 스크립트의 온전한 경로까지 적는다. 예: python -X utf8 -I C:/도구/tool.py'));
   }
   const cancel=button('취소',()=>box.replaceChildren()),save=button('저장',async()=>{
     save.disabled=cancel.disabled=true;for(const f of Object.values(fields))f.disabled=true;
@@ -1290,6 +1292,7 @@ function updateTools() {
   for(const tool of rows) {
     const row=settingsRow(tool.name+' · '+(tool.makes||''),'돈: '+(toolCosts[tool.cost]||toolCosts.unknown)+' · '+(tool.source==='pc'?'이 PC':'프로젝트')+' · '+(tool.project_off?'이 프로젝트에서 끔':tool.on?'켬':'끔'));
     if(tool.guide)row.append(node('small',tool.guide+(tool.guide_missing?'(글 없음)':'')));
+    if(tool.run?.length)row.append(node('small','역할이 돌릴 명령: '+toolRunText(tool.run)));
     if(here&&tool.source==='pc') {
       for(const [text,action] of [[tool.pc_on?'끄기':'켜기',tool.pc_on?'off':'on'],[tool.project_off?'다시 쓰기':'이 프로젝트에서 끄기',tool.project_off?'project_on':'project_off'],['고치기','edit'],['빼기','remove']]) {
         const b=button(text,async()=>{

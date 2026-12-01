@@ -224,7 +224,7 @@ _USAGE = """[명령 쓰는 법 — 지휘자가 붙인 글]
 | 명령 | 하는 일 |
 |---|---|
 | `gaf team` | 역할마다 상태 · 들고 있는 일 · 줄 길이 · 마지막 결과 · 쓰기 범위 |
-| `gaf assign <역할> "<제목>" "<내용>" [--done-when "<끝 기준>"] [--check "<검사 명령>"] [--check-rounds N] [--check-timeout-min N] [--check-shell bash\\|powershell] [--expect "<결과물 경로,…>"] [--review <검토 역할,…>]` | 일을 맡긴다. 끝나면 「일 끝」 글이 온다 |
+| `gaf assign <역할> "<제목>" "<내용>" [--done-when "<끝 기준>"] [--check "<검사 명령>"] [--check-rounds N] [--check-timeout-min N] [--check-shell bash\\|powershell] [--expect "<결과물 경로,…>"] [--review <검토 역할,…>] [--tools "<도구 이름,…>"]` | 일을 맡긴다. 끝나면 「일 끝」 글이 온다 |
 | `gaf check list` · `gaf check add "<이름>" "<명령>" [--when "<글롭,…>"] [--shell bash\\|powershell] [--timeout-min N] --why "<막을 실수>"` · `gaf check remove "<이름>"` | 기본 검사 목록 · 추가/제거 승인 청 |
 | `gaf review list` · `gaf review add "<이름>" --when "<글롭,…>" --reviewers "<검토 역할,…>" [--files "<볼 그림 · 레퍼런스 글롭,…>"] [--brief "<기준>"] [--small-area N] [--small-lines N] [--small-chars N] [--no-keep-going] --why "<왜 늘 검토하나>"` · `gaf review remove "<이름>"` | 기본 검토 목록 · 추가/제거 승인 청 |
 | `SendMessage <받는 이> "<글>" [--reply]` | 일을 새로 만들지 않고 그 역할에게 글을 보낸다(보탤 말 · 물음 · 답). 받는 이가 일하는 중이면 다음 도구 차례에, 쉬는 중이면 그 글로 깨어나 읽는다. 답이 필요하면 `--reply` 를 붙인다(받은 쪽의 마지막 답이 글로 돌아온다) — 알리기만 하면 붙이지 않는다 |
@@ -311,7 +311,7 @@ _TOOLS_USAGE = """[도구 쓰는 법 — 지휘자가 붙인 글]
 | 도구 | 하는 일 |
 |---|---|
 | `mcp__gaf__team` | 역할마다 상태 · 들고 있는 일 · 줄 길이 · 마지막 결과 · 쓰기 범위 |
-| `mcp__gaf__assign`(role · title · brief · done_when · check · check_rounds · check_timeout_min · check_shell · expect · review · review_files · review_brief · review_keep_going) | 일을 맡긴다. 끝나면 「일 끝」 글이 온다 |
+| `mcp__gaf__assign`(role · title · brief · done_when · check · check_rounds · check_timeout_min · check_shell · expect · review · review_files · review_brief · review_keep_going · tools) | 일을 맡긴다. 끝나면 「일 끝」 글이 온다 |
 | `mcp__gaf__check_list`() · `mcp__gaf__check_add`(name · command · when · shell · timeout_min · why) · `mcp__gaf__check_remove`(name) | 기본 검사 목록 · 추가/제거 승인 청 |
 | `mcp__gaf__review_list`() · `mcp__gaf__review_add`(name · when · reviewers · files · brief · small · keep_going · why) · `mcp__gaf__review_remove`(name) | 기본 검토 목록 · 추가/제거 승인 청 |
 | `mcp__gaf__SendMessage`(to · text · reply) | 일을 새로 만들지 않고 그 역할에게 글을 보낸다(보탤 말 · 물음 · 답). 받는 이가 일하는 중이면 다음 도구 차례에, 쉬는 중이면 그 글로 깨어나 읽는다. 답이 필요하면 reply 를 true 로 준다(받은 쪽의 마지막 답이 글로 돌아온다) — 알리기만 하면 빼 둔다 |
@@ -404,7 +404,11 @@ def usage(shell: str = "bash", prefix: str = TOOL_PREFIX) -> str:
               "- 범위 all 은 이 PC 의 모든 프로젝트 · 모든 역할, project 는 이 프로젝트의 모든 역할, role 은 이 프로젝트의 특정 역할이다.\n"
               "- 도구 이름 대신 할 일만 적는다 — 예: 배경음악은 Suno 로 · Claude · GPT 둘 다 알아듣게.")
     custom += ("\n그림 · 소리 · 3D 같은 자산을 만드는 일은 맡기기 전에 `team` 끝의 외부 도구를 본다. 맞는 도구가 있으면 코드로만 만드는 것을 기본으로 삼지 않는다 — 쓰지 않으면 그 까닭을 사람에게 밝힌다."
-               "\n고른 도구의 한 줄 쓰는 법과 쓰는 법 글의 경로를 그 일을 맡는 역할에게 일 글로 알려 준다(역할은 목록을 보지 못한다). 팀장에게 맡길 때는 팀장이 담당 팀원에게 다시 적게 한다."
+               "\n외부 도구(team 끝의 목록)로 만드는 일은 그 일을 맡는 역할에게 assign 의 tools 로 붙여 맡긴다 — 쓰는 법 · 쓰는 법 글의 경로 · "
+               "돌리는 명령은 지휘자가 일 글에 붙인다(역할은 목록을 보지 못한다). 팀장에게 맡길 때도 tools 를 붙이고, 팀장이 담당 팀원에게 다시 "
+               "tools 로 내려 준다. 네가 배경 일(job_run)로 직접 돌리지 않는다(맡을 역할이 없을 때만 직접 돌리고, 사람에게 그렇게 알린다)."
+               "\n도구 줄에 「역할이 제 셸로 돌린다」가 없는 도구는 GPT 엔진 역할이 돌리지 못한다(샌드박스 안이다) — Claude 엔진 역할에게 맡기거나, "
+               "사람에게 설정의 「외부 도구」에 「역할이 돌릴 명령」을 적어 달라고 한다."
                "\n돈이 드는 도구(크레딧 · 사용료 · 모름)는 쓰기 전에 사람에게 묻는다 — 도구 · 할 일 · 횟수나 상한을 적어서. 승인받으면 일 글에 「사람이 승인했다: <도구> · <상한>」을 적는다. 그 안에서는 되묻지 않고, 범위가 바뀌면 다시 묻는다.")
     if shell == "tools":
         return _tools_text(_TOOLS_USAGE, prefix) + custom
@@ -413,10 +417,11 @@ def usage(shell: str = "bash", prefix: str = TOOL_PREFIX) -> str:
 
 
 def team_usage(shell: str = "bash", prefix: str = TOOL_PREFIX) -> str:
-    commands = (f"`{prefix}assign`(role · title · brief · done_when · expect · check_rounds) · `{prefix}result`(task) · `{prefix}team`"
-                if shell == "tools" else ' `gaf assign <팀원> "<제목>" "<내용>" [--done-when "<끝 기준>"] [--expect "<경로,…>"] [--check-rounds N]` · `gaf result <일 번호>` · `gaf team`')
+    commands = (f"`{prefix}assign`(role · title · brief · done_when · expect · check_rounds · tools) · `{prefix}result`(task) · `{prefix}team`"
+                if shell == "tools" else ' `gaf assign <팀원> "<제목>" "<내용>" [--done-when "<끝 기준>"] [--expect "<경로,…>"] [--check-rounds N] [--tools "<도구 이름,…>"]` · `gaf result <일 번호>` · `gaf team`')
     return ("[팀장의 일 — 지휘자가 붙인 글]\n쓰는 명령: " + commands + "\n"
             "- 제 팀원에게만 맡긴다. result 는 자기가 맡긴 일만 본다. 검사 명령 · 검토 역할은 붙이지 못한다.\n"
+            "- 지금 맡은 일에 붙은 외부 도구만 assign 의 tools 로 팀원에게 내려 준다. 돈이 드는 도구의 승인 문장과 상한도 일 글에 옮긴다.\n"
             "- 맡긴 뒤에는 답을 마치고 기다린다 — 팀원의 결과는 지휘자가 가져다준다(잠자기 · 되풀이해 보기를 하지 않는다).\n"
             "- 코드 · 에셋을 직접 고치지 않는다.\n"
             "- 한 번에 하나만 돌 수 있는 것(빌드 · 전체 시험)은 차례를 준다 · 같이 쓰는 파일은 한 팀원씩.\n"
@@ -600,7 +605,7 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
         result = await conductor.assign(args.get("role"), args.get("title"), args.get("brief"),
                                         done_when=str(args.get("done_when") or ""), sender=sender,
                                         **{key: args[key] for key in ("check", "check_rounds", "check_timeout_min", "check_shell",
-                                           "review", "review_files", "review_brief", "review_keep_going", "expect", "default_review")
+                                           "review", "review_files", "review_brief", "review_keep_going", "expect", "default_review", "tools")
                                            if key in args})
         if not result.get("ok"):
             return _fail(result)
@@ -910,6 +915,8 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
                          "check_timeout_min": {"type": "number", "exclusiveMinimum": 0, "maximum": 120},
                          "check_shell": {"type": "string", "enum": ["", "bash", "powershell"]},
                          "expect": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
+                         "tools": {"type": "array", "items": {"type": "string"}, "maxItems": 6,
+                                   "description": "이 일에 붙일 켜진 외부 도구 이름(선택)"},
                          "review": {"type": "array", "items": {"type": "string"}, "maxItems": 3},
                          "review_files": {"type": "array", "items": {"type": "string"}, "maxItems": 12},
                          "review_brief": {"type": "string", "maxLength": 4000},
