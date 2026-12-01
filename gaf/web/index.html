@@ -300,6 +300,7 @@ async function api(path, data) {
   const options = {headers, cache:'no-store'};
   if (data !== undefined) { headers['Content-Type'] = 'application/json'; options.method = 'POST'; options.body = JSON.stringify(data); }
   if (path === '/api/dictate' && data?.cancel) options.keepalive = true;
+  if (['/api/say','/api/send'].includes(path) && data && !data.images?.length && new TextEncoder().encode(options.body).length < 60000) options.keepalive = true;
   // 읽기(GET)는 20초 넘게 답이 없으면 멈추고 알린 뒤 다시 잇는다 — 공개 주소의 앞단 길이 멈추면 fetch 는 끝없이 기다려
   // 역할 정보가 「읽는 중…」에 갇혔다(11-20 사용자 「역할정보도 안떠」). 보내기(POST)는 큰 첨부가 오래 걸려 끊지 않는다.
   let timer = null, timedOut = false;
@@ -1024,7 +1025,7 @@ function updateComposer() {
   if ([recording, converting].some(c => c && c.sid && !state.roles.some(r => r.name === c.session && !r.off))) micCancel();
   $('text-label').textContent = role ? role.name + '에게' : '';
   $('text').placeholder = !role ? '' : off ? '꺼 둔 역할이다 — 켜면 글을 보낼 수 있다' : lead ? role.name + '에게 맡길 일이나 보탤 말을 적는다' : role.name + '에게 보낼 글을 적는다';
-  // 받아쓰는 동안에도 입력칸을 잠그지 않는다(Claude Code 와 같게 · 11-24) — 그사이 친 글은 micTyped 가 지킨다
+  // 받아쓰는 동안에도 입력칸을 잠그지 않는다 — 그사이 친 글은 micTyped 가 지킨다.
   $('text').readOnly = sending; $('text').disabled = off; $('send').disabled = sending || off;
   $('image-add').hidden = !lead; $('image-add').disabled = sending; $('image-files').disabled = sending || !lead; $('attachments').hidden = !lead;
   $('attachments').querySelectorAll('button').forEach(b => { b.disabled = sending; });
@@ -2241,13 +2242,15 @@ function base64(file) {
 // 총괄에게는 say(그림도), 다른 역할에게는 send(글만)로 보낸다.
 $('composer').addEventListener('submit', async event => {
   event.preventDefault(); const role = current(); if (sending || composing || !role) return;
-  if (recording || converting) {                                  // 듣는 중의 Enter — 멈추고, 마지막 글이 오면 그대로 보낸다(한 번에)
-    (recording || converting).send = true;
-    if (recording) micFinish(true);
+  const capture = recording || converting || listening;
+  const elsewhere = !!capture && capture.session !== role.name;  // 옮기기 전 역할의 받아쓰기 — 그 역할의 초안으로 가게 둔다
+  const text = $('text').value, name = role.name, pictures = role.lead ? attachments : [];
+  // Claude Code 처럼 키보드로 켰거나 보낼 것이 없으면 멈추기만 한다. 그 밖은 지금 보이는 글을 보낸다.
+  if (capture && !elsewhere && (capture.byKey || (!text.trim() && !pictures.length))) {
+    if (recording) micFinish(true); else if (listening) listening.stop();
     return;
   }
-  micCancel();                                                    // 보낸 뒤에 늦게 온 말이 빈 입력칸에 들어가지 않게
-  const text = $('text').value, name = role.name, pictures = role.lead ? attachments : [];
+  if (!elsewhere) micCancel();                                  // 마지막 받아쓰기는 버린다 — 보낸 글이나 빈 입력칸을 뒤늦게 바꾸지 않는다
   if (!text.trim() && !pictures.length) { message(role.lead ? '글이나 그림을 넣는다' : '글을 넣는다'); return; }
   const item = {name,text,pictures,lead:role.lead,after:talk.last,status:'sending'};
   outboxes.set(name,[...(outboxes.get(name) || []),item]);
@@ -2341,11 +2344,11 @@ function micPC() {
   return state && state.voice === 'pc' && navigator.mediaDevices && window.isSecureContext;
 }
 // 누르는 법(Claude Code 와 같게 · 11-24): 짧게 누르면 켜고 끈다 · 길게(0.2초) 누르면 누르는 동안만 듣는다 · Ctrl+D 도 같다.
-let micHold = null, micHeld = false, micKey = null;
-function micToggle() {
+let micHold = null, micHeld = false, micKey = null, micPointer = '';
+function micToggle(byKey = false) {
   if (converting) return;
   if (recording) return micFinish();
-  if (listening) listening.stop(); else return micStart();
+  if (listening) listening.stop(); else return micStart(byKey);
 }
 function micStop() { if (recording) micFinish(true); else if (listening) listening.stop(); }
 function micUp() {
@@ -2367,8 +2370,10 @@ window.addEventListener('pointerup', micUp); window.addEventListener('pointercan
 function micUpdate() {
   $('mic').hidden = !(micPC() || (Speech && window.isSecureContext));
   if (!$('mic').hidden && !micBound) {
-    $('mic').addEventListener('click', () => { if (micHeld) { micHeld = false; return; } return micToggle(); });
+    $('mic').addEventListener('click', event => { if (micHeld) { micHeld = false; return; } return micToggle(!event?.detail); });
+    $('mic').addEventListener('mousedown', event => { if (micPointer !== 'touch' && event.pointerType !== 'touch' && !event.sourceCapabilities?.firesTouchEvents) event.preventDefault(); });
     $('mic').addEventListener('pointerdown', event => {
+      micPointer = event.pointerType;
       if (event.button || micHold || recording || listening || converting) return;
       const hold = micHold = {on:false, timer:setTimeout(() => { if (micHold === hold) { hold.on = true; micStart(); } }, 200)};
     });
@@ -2386,7 +2391,7 @@ function micShow(on) {
 function micCancel() {                                   // 명시적으로 녹음을 버리거나 브라우저 듣기를 끊는다
   const capture = recording; recording = null;
   if (capture) { micForget(capture); micRelease(capture); }
-  if (converting?.sid) { const pending = converting; converting = null; micForget(pending); micRelease(pending); pending.stopped?.(); }
+  if (converting) { const pending = converting; converting = null; micForget(pending); micRelease(pending); pending.stopped?.(); }
   const recognition = listening; listening = null; micShow(false);
   if (recognition) { micRelease(recognition); try { recognition.abort(); } catch (_) {} }
 }
@@ -2433,10 +2438,10 @@ function micTyped(event) {
   if (recording) micFinish(true);
 }
 $('text').addEventListener('input', micTyped);
-async function micRecord(warming) {
+async function micRecord(warming, byKey) {
   const box = $('text'), from = box.selectionStart ?? box.value.length, to = Math.max(from, box.selectionEnd ?? from);
   // 받아쓴 글은 커서 자리에 들어간다(고른 글이 있으면 그 자리를 바꾼다)
-  const capture = {session:selected, before:box.value.slice(0, from), after:box.value.slice(to), chunks:[], frames:0, at:0, next:0, modelWarming:true}; recording = capture;
+  const capture = {session:selected, byKey, before:box.value.slice(0, from), after:box.value.slice(to), chunks:[], frames:0, at:0, next:0, modelWarming:true}; recording = capture;
   capture.head = capture.before;
   capture.modelWarm = Promise.resolve(warming).finally(() => { capture.modelWarming = false; });
   try {
@@ -2455,7 +2460,7 @@ async function micRecord(warming) {
             capture.chunks.push(event.data); if (recording === capture) micSend(capture);
           }
         };
-        recorder.start(1000);
+        recorder.start(300);
       }
     } catch (_) { micReleaseRecorder(capture); capture.sid = null; capture.chunks = []; }
     if (!capture.recorder) {
@@ -2575,10 +2580,9 @@ function micSend(capture, final = false) {
 async function micFinish(quiet = false) {
   const capture = recording; if (!capture) return;
   recording = null; clearTimeout(capture.timer);
-  if (capture.started === undefined || (performance.now() - capture.started) / 1000 < .3) {
+  if (!capture.heard && (capture.started === undefined || (performance.now() - capture.started) / 1000 < .3)) {
     micForget(capture); micRelease(capture); micShow(false); $('text').focus();
-    if (capture.send && $('text').value.trim()) $('composer').requestSubmit();
-    else if (!quiet) message('소리가 너무 짧다');
+    if (!quiet) message('소리가 너무 짧다');
     return;
   }
   converting = capture; if (capture.sid) capture.finalizing = true;      // 누른 순간부터 「글로 바꾸는 중」
@@ -2611,6 +2615,7 @@ async function micFinish(quiet = false) {
     } else { micRelease(capture); audio = micWav(capture); }
     capture.chunks = [];
     if (capture.warming) await capture.warming;            // 가는 중인 작은 요청이 끝나야 그 연결이 비어 다시 쓰인다
+    if (capture.cancelled) return;
     const reply = await api('/api/dictate', {audio, language:'ko'});
     if (capture.cancelled) return;
     if (!reply.ok) throw new Error(reply.error || '소리를 글로 바꾸지 못했다');
@@ -2630,20 +2635,20 @@ async function micFinish(quiet = false) {
   } catch (error) { if (!capture.cancelled && selected === capture.session) message(error.message); }
   finally {
     micRelease(capture); capture.chunks = []; if (converting === capture) converting = null; micShow(!!recording || !!listening);
-    // 듣는 중에 Enter 를 눌렀으면 마지막 글이 들어온 지금 보낸다(못 받아썼으면 보내지 않는다)
-    if (capture.send && capture.drawn && !capture.cancelled && selected === capture.session && $('text').value.trim()) $('composer').requestSubmit();
   }
 }
-function micStart() {
+function micStart(byKey = false) {
   const text = $('text');
   if (text.disabled || text.readOnly || converting || recording) return; // 꺼 둔 역할 · 보내는 중
+  if (!touch.matches) text.focus();
   if (micPC()) {
     const warming = api('/api/dictate', {warm:true}).catch(() => {}); // 누르는 순간 일꾼 · 모델을 연다
-    return micRecord(warming);
+    return micRecord(warming, byKey);
   }
   // 브라우저 음성 인식 길은 데우지 않고 소리 막대도 두지 않는다 — 같은 마이크를 두 번 잡으면 폰 브라우저의 듣기가 끊길 수 있다(권장 · 못 재 봄)
   if (!Speech || !window.isSecureContext) return;
   const recognition = new Speech(), before = text.value ? text.value.replace(/\s+$/, '') + ' ' : '';
+  recognition.session = selected; recognition.byKey = byKey;
   recognition.lang = navigator.language || 'ko-KR';
   recognition.interimResults = true;
   recognition.continuous = !touch.matches;               // 폰 브라우저는 이어 듣기에서 같은 말을 겹쳐 주는 일이 있어 한 마디씩 듣는다

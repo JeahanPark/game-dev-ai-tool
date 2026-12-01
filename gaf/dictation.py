@@ -23,7 +23,7 @@ import wave
 from . import paths
 
 MODEL = "large-v3-turbo"
-IDLE_SECONDS = 300
+IDLE_SECONDS = 1800                     # 마지막 사용 뒤 30분 동안 모델을 띄워 둔다
 REQUEST_SECONDS = 120
 RATE = 16000
 MIN_SECONDS = 0.3
