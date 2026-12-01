@@ -34,7 +34,7 @@ from . import __version__, commits, default_review, hooks, outside, outside_run,
 from . import limits as limits_mod
 from . import machine
 from . import roles as roles_mod
-from . import library
+from . import library, followthrough
 from . import scope
 from .config import (Config, ConfigError, JOB_COMMAND_MAX, VersionError, load_config, validate_checks, change_check,
                      validate_reviews, change_review)
@@ -62,6 +62,11 @@ COMPACT_REGROW = 0.2                    # 압축한 뒤에도 기준 위면, 기
 COMPACTION_WINDOW = 4 * 3600            # 잦은 압축을 세는 창(초 · 경계 포함)
 CROWDED_COUNT = 3                       # 마지막 알림 뒤 이만큼 모이면 다시 알린다
 ROLE_HINT_SECONDS = 24 * 3600           # 같은 역할 틀의 알림은 하루에 한 번만 한다.
+FOLLOWTHROUGH_SECONDS = 10 * 60         # 말로만 끝낸 권장·약속을 재촉하는 간격(초).
+FOLLOWTHROUGH_ACTIONS = frozenset(engine_base.tool_label(name) for name in (
+    "new_role", "assign", "set_role", "role_off", "reset_role", "set_parallel", "ask", "AskUserQuestion",
+    "tool_request", "custom", "check_add", "check_remove", "review_add", "review_remove", "research",
+    "commit", "push", "job_run", "tell", "send", "SendMessage", "stop", "library_take"))
 SPLIT_IGNORED = '총괄이 「{name}」의 압축 잦음을 두 번 알려도 처리하지 않았다 — 총괄에게 「역할 나누기 절차대로 해」라고 말한다'
 OPEN_RETRY_WAITS = (30.0, 120.0)        # 세션 열기 실패 뒤 다시 하기까지 기다리는 시간(초) — 세 번째 실패에서 그만둔다
 HOOK_RETRY_SECONDS = 30                 # 일 전 명령이 막으면 이만큼 쉰 뒤 다시 해 본다.
@@ -425,6 +430,7 @@ class _Worker:
     gathered: list = field(default_factory=list)        # 턴을 열기 전에 모은 글들(받음 확인 전까지도 쥐고 있는다)
     join_tried: dict = field(default_factory=dict)      # 못 넣은 글 번호 → 해 본 횟수(JOIN_TRIES 번 못 넣으면 다음 턴으로 둔다)
     sent_to: set = field(default_factory=set)           # 이 글을 처리하는 동안 이 세션이 글을 보낸 곳(답을 두 번 돌려주지 않게)
+    turn_tools: set[str] = field(default_factory=set)   # 이번 턴의 도구 이름(엔진의 앞말을 뗀다).
     session_deny: tuple = ()        # 세션을 연 때 뺀 도구 이름 — 문도 이 이름을 막는다
     session_own: frozenset = frozenset()    # 세션을 연 때 엔진이 붙여 준 우리 도구의 이름 — 문이 살피지 않고 지나게 한다
     turn_task: asyncio.Task | None = None
@@ -514,6 +520,10 @@ class Conductor(rea_host.ReaHost):
         self._models: dict[str, list[dict[str, Any]]] = {}      # 엔진 → 고를 수 있는 모델(엔진에 한 번 물어 기억한다)
         self._lead_memo: list[str] = []              # 총괄의 다음 턴 머리에 붙일 알림(턴을 따로 쓰지 않는다 · state.json 에도 남긴다)
         self._split_pending: dict[str, dict] = {}
+        self._followthrough_pending: dict[str, str] = {}  # 알림 글 id → 문장. 아래 기록은 이 프로세스에만 둔다.
+        self._followthrough_seen: deque[str] = deque(maxlen=20)
+        self._followthrough_at: float | None = None
+        self._followthrough_n = 0
         self._update: dict | None = None             # 올림 대기는 이 프로세스에만 있다.
         self._update_timer: asyncio.TimerHandle | None = None
         self._update_check: asyncio.Handle | None = None
@@ -4580,6 +4590,7 @@ class Conductor(rea_host.ReaHost):
             self._lead_answer(w, letter, outcome)
             if outcome.got_result:
                 self._split_turn_finished(w, letter)
+            self._followthrough_turn_finished(w, letter, outcome)
         else:
             self._note_answer(w, letter, outcome)
         await self._roll_session(w, letter)
@@ -4738,6 +4749,52 @@ class Conductor(rea_host.ReaHost):
             self._enqueue(lead, letter)
             return letter
         return None
+
+    def _followthrough_turn_finished(self, w: _Worker, letter: Letter, out: _Outcome) -> None:
+        """총괄의 미실행 권장을 한 번 재촉하고, 그 글도 넘겼으면 화면에 남긴다."""
+        if (self._lead() is not w or not w.role.lead or w.role.off or self._closing or w.stop_requested
+                or not out.got_result or not out.ok or out.error or out.timed_out):
+            return
+        if w.turn_tools & FOLLOWTHROUGH_ACTIONS:
+            return
+        read = {item.id for item in [letter, *w.joined]}
+        pending = [key for key in self._followthrough_pending if key in read]
+        declined = followthrough.has_declined(out.text)
+        for key in pending:
+            sentence = self._followthrough_pending.pop(key)
+            if not declined:
+                self._notice("followthrough", "warn", f"총괄이 「{sentence}」라고 하고, 지휘자가 한 번 더 알린 뒤에도 "
+                             "하지도 묻지도 않았다 — 총괄에게 「해」 또는 「하지 마」라고 말한다")
+                self.store.emit("lead.followthrough_ignored", role=w.name, data={"sentence": sentence, "letter": key})
+        if pending or declined:
+            return
+        sentence = followthrough.find_open(out.text)
+        if sentence is None or sentence in self._followthrough_seen:
+            return
+        now = self.clock()
+        if self._followthrough_at is not None and now - self._followthrough_at < FOLLOWTHROUGH_SECONDS:
+            return
+        try:
+            matches = library.role_matches(sentence + "\n" + out.text, limit=2)
+        except (OSError, ValueError):
+            matches = []
+        hint = (" — 맞는 틀: " + " · ".join(f"「{row['title']}」 `roles/{row['id']}`" for row in matches)) if matches else ""
+        text = (f"방금 답에 「{sentence}」라고 적고, 그 턴에 하지 않았다. **지금 지휘자의 기능으로 한다** — "
+                f"역할을 두는 일이면 `new_role`(서랍 틀은 `template` 로{hint}) · 맡기는 일이면 `assign` · "
+                "나누는 일이면 절차 `procedures/role-split` · 자리 수면 `set_parallel`. 하고 나서 사람에게 한 줄로 알린다. "
+                "사람이 정할 일(돈 · 되돌리기 어려운 일 · 게임 내용)일 때만 묻기(ask)로 올린다. "
+                "하지 않기로 했으면 그 까닭을 사람에게 한 줄로 알린다.")
+        reminder = self._lead_notice(text, ref=f"followthrough:{self._followthrough_n + 1}")
+        if reminder is None:
+            return
+        self._followthrough_n += 1
+        self._followthrough_at = now
+        self._followthrough_seen.append(sentence)
+        self._followthrough_pending[reminder.id] = sentence
+        if len(self._followthrough_pending) > 20:
+            del self._followthrough_pending[next(iter(self._followthrough_pending))]
+        self._system_chat(f"지휘자: 총괄이 「{sentence}」라고 하고 하지 않아 지휘자의 기능으로 하라고 한 번 더 알렸다")
+        self.store.emit("lead.followthrough", role=w.name, data={"sentence": sentence, "letter": reminder.id})
 
     def _program_updated(self, previous) -> None:
         old = previous.get("program_version")
@@ -5499,6 +5556,7 @@ class Conductor(rea_host.ReaHost):
                     joinable: bool = False) -> _Outcome:
         """엔진의 턴 하나. joinable 이면(글의 턴) 도는 동안 줄에 온 글을 이 턴에 넣는다 — 뒷정리 턴(인계 고치기 · 세션 넘기기)에는 넣지 않는다."""
         out = _Outcome()
+        w.turn_tools.clear()
         session = w.session
         if session is None:
             out.error = "세션이 없다"
@@ -5622,6 +5680,12 @@ class Conductor(rea_host.ReaHost):
         elif kind == "tool":
             out.worked = True
             name, path = str(data.get("name") or ""), str(data.get("path") or "")
+            if w.role.lead:
+                label = engine_base.tool_label(name.removeprefix("mcp__gaf__"))
+                w.turn_tools.add(label)
+                if label in FOLLOWTHROUGH_ACTIONS:
+                    self._followthrough_pending.clear()
+                    self._clear_notice("followthrough")
             target = self._shown(str(data.get("target") or ""), path)
             if len(w.tools_pending) > 200:
                 w.tools_pending.clear()
@@ -7597,7 +7661,7 @@ class Conductor(rea_host.ReaHost):
             state = self.snapshot()
             state.pop("update", None)
             state["notices"] = [{key: row[key] for key in ("level", "text", "since")}
-                                for row in self._notices if row["key"] != "update"]
+                                for row in self._notices if row["key"] not in ("update", "followthrough")]
             state["program_version"] = __version__
             state["split_pending"] = {name: dict(row) for name, row in self._split_pending.items()}
             state["role_hints"] = dict(self._role_hints)
