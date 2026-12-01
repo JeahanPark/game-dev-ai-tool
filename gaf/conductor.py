@@ -30,7 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Sequence
 
-from . import commits, default_review, hooks, outside, outside_run, external_tools
+from . import commits, default_review, hooks, outside, outside_run, external_tools, model_names
 from . import limits as limits_mod
 from . import roles as roles_mod
 from . import scope
@@ -1348,8 +1348,11 @@ class Conductor(rea_host.ReaHost):
         efforts = getattr(self.engines.get(engine or self.config.defaults["engine"]), "efforts", EFFORTS)
         if effort is not None and effort not in efforts:
             return {"ok": False, "error": f"모르는 세기다: {effort} ({' · '.join(efforts)})"}
-        if model is not None and not _MODEL_NAME.fullmatch(str(model)):
-            return {"ok": False, "error": f"모델 이름이 이상하다: {model}"}
+        note = ""
+        if model is not None and model != "":
+            model, error, note = self._resolve_model(engine or self.config.defaults["engine"], str(model))
+            if error:
+                return {"ok": False, "error": error}
         for key, value in (("model", model), ("effort", effort)):   # 역할 글에 따옴표 없이 적힌다 — 글로 다시 읽히지 않을 값은 폴더를 만들기 전에(검수 M1)
             why = roles_mod.header_value_error(key, value) if value is not None else ""
             if why:
@@ -1376,7 +1379,7 @@ class Conductor(rea_host.ReaHost):
         self._check_engines()
         self._touch()
         warning = self._team_overlap(name)
-        return {"ok": True, "role": name, **({"warning": warning} if warning else {})}
+        return {"ok": True, "role": name, **({"note": note} if note else {}), **({"warning": warning} if warning else {})}
 
     def library_take(self, items, *, to=None, sender=None) -> dict:
         """총괄 범위 안에 꺼낸다. 지휘자의 서랍 복사만 원본 보호의 예외다."""
@@ -1449,10 +1452,11 @@ class Conductor(rea_host.ReaHost):
         efforts = getattr(self.engines.get(w.role.engine), "efforts", EFFORTS)
         if effort and effort not in efforts:
             return {"ok": False, "error": f"모르는 세기다: {effort} ({' · '.join(efforts)})"}
-        if model and not _MODEL_NAME.fullmatch(model):
-            return {"ok": False, "error": f"모델 이름이 이상하다: {model}"}
+        model, error, note = self._resolve_model(w.role.engine, model)
+        if error:
+            return {"ok": False, "error": error}
         # 엔진에서 읽은 목록에 있는 모델이면 그 모델이 되는 세기만 받는다(Luna 의 ultra · 세기가 없는 Haiku 4.5 — 조용히 내려가지 않게)
-        known = next((item for item in self._models.get(w.role.engine, []) if item["id"] == model), None)
+        known = next((item for item in self.known_models(w.role.engine) if item["id"] == model), None)
         if known is not None and effort and effort not in known["efforts"]:
             return {"ok": False, "error": f"{known['name']} 은(는) 세기 {effort} 를 쓰지 못한다"
                                           f"({' · '.join(known['efforts']) or '세기를 받지 않는 모델이다'})"}
@@ -1463,7 +1467,8 @@ class Conductor(rea_host.ReaHost):
         w.role.meta.update(model=model, effort=effort)
         self.store.emit("role.changed", role=name, engine=w.role.engine, model=model, effort=effort, off=w.role.off)
         self._touch()
-        return {"ok": True, "role": name, "model": model, "effort": effort}
+        return {"ok": True, "role": name, "model": model, "effort": effort,
+                "label": model_names.label(self.known_models(w.role.engine), model), **({"note": note} if note else {})}
 
     def _save_header(self, role: Role, values: dict[str, str]) -> str:
         """역할 글 머리말의 engine · model · effort 를 고쳐 쓰고 그 역할을 다시 읽어 본다 → 됐으면 빈 글 · 아니면 까닭 한 줄.
@@ -1495,6 +1500,18 @@ class Conductor(rea_host.ReaHost):
         """그 엔진이 고를 수 있다고 알려 준 모델(이미 읽은 것만 — 새로 묻지 않는다): 화면의 모델 고르기가 읽어 둔 것 · 없으면 엔진이 계정을
         읽을 때 같이 받아 둔 것(Claude 는 켤 때 · Codex 는 한도 조회 때). 둘 다 없으면 빈 목록."""
         return list(self._models.get(engine) or getattr(self.engines.get(engine), "models", None) or [])
+
+    def _resolve_model(self, engine: str, text: str) -> tuple[str, str, str]:
+        """엔진의 id · 이름표를 맞추고, 목록에 없는 id는 앞처럼 받되 그 사실을 알린다."""
+        models = self.known_models(engine)
+        found, many = model_names.resolve(models, text)
+        if found is not None:
+            return found, "", ""
+        if many:
+            return "", f"모델 「{text.strip()}」 에 맞는 것이 여럿이다: {' · '.join(many)} — 그 가운데 하나를 적는다", ""
+        if not _MODEL_NAME.fullmatch(text.strip()):
+            return "", f"모델 이름이 이상하다: {text.strip()}", ""
+        return text.strip(), "", "엔진이 알려 준 모델 목록에 없는 이름이라 그대로 적었다" if models else ""
 
     def choosable_engines(self) -> list[str]:
         """고르는 자리(새 역할 · set_role · 화면의 엔진 칸 · 총괄의 고를 것 줄)에 내놓는 엔진 이름.
@@ -1545,15 +1562,18 @@ class Conductor(rea_host.ReaHost):
                 if not ok:
                     return {"ok": False, "error": f"엔진 「{target}」를 이 PC 에서 쓸 수 없다: {why or '엔진이 준비되지 않았다'}", "choices": True}
             model = (roles_mod.default_model(self.config, target) if switched else primary.model) if model is None else model.strip()
-            if model and not _MODEL_NAME.fullmatch(model):
-                return {"ok": False, "error": f"모델 이름이 이상하다: {model}", "choices": True}
+            note = ""
+            if model:
+                model, error, note = self._resolve_model(target, model)
+                if error:
+                    return {"ok": False, "error": error, "choices": True}
             efforts = getattr(found, "efforts", EFFORTS)
             known = next((item for item in self.known_models(target) if item["id"] == model), None)
-            note = ""
             if effort is None:                            # 남긴 세기는 새 엔진 · 모델이 받을 때만(엔진을 바꾸면 Claude 의 max · GPT 의 ultra 가 안 맞는다)
                 effort = primary.effort
                 if effort and (effort not in efforts or (known is not None and effort not in known["efforts"])):
-                    note = f"세기 {effort} 는 {model if effort in efforts else target} 가 받지 않아 엔진 기본으로 했다"
+                    effort_note = f"세기 {effort} 는 {model if effort in efforts else target} 가 받지 않아 엔진 기본으로 했다"
+                    note = " · ".join(filter(None, (note, effort_note)))
                     effort = ""
             effort = effort.strip()
             if effort and effort not in efforts:
@@ -1582,7 +1602,7 @@ class Conductor(rea_host.ReaHost):
         self._touch()
         warning = self._team_overlap(name) if under else ""
         return {"ok": True, "role": name, "engine": target, "model": model, "effort": effort, "busy": bool(w.busy), "note": note,
-                **({"warning": warning} if warning else {})}
+                "label": model_names.label(self.known_models(target), model), **({"warning": warning} if warning else {})}
 
     async def role_models(self, name) -> dict:
         """그 역할의 엔진이 고를 수 있는 모델과 모델마다 되는 세기 — 엔진에 한 번 물어 기억한다(글을 보내지 않는다).

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 from typing import Any, Awaitable, Callable
 
-from . import external_tools, library, scope
+from . import external_tools, library, model_names, scope
 from .engines.base import EFFORTS, TOOL_SERVER, ToolDef, selectable
 from .engines.codex import CodexEngine
 from .research import sources as research_sources
@@ -245,7 +245,7 @@ _USAGE = """[명령 쓰는 법 — 지휘자가 붙인 글]
 | `gaf library take <칸>/<id>… [--to <폴더>]` | 필요한 글만 프로젝트 문서에 꺼낸다 |
 | `gaf role off <이름>` · `gaf role on <이름>` | 역할을 끄거나 켠다 |
 | `gaf role reset <이름>` | 역할을 새로 시작하게 한다(인계를 지난-인계로 옮기고 세션을 비운다) |
-| `gaf role set <이름> [--engine …] [--model …] [--effort …] [--under "<팀장>"]` | 역할의 엔진 · 모델 · 세기 · 팀장을 바꾼다(under 빈 글이면 뗀다 · 주지 않은 것은 그대로 · 다음 일부터 · 지금 값과 고를 수 있는 모델은 `gaf team` 에 나온다 · 총괄 자신은 못 바꾼다) |
+| `gaf role set <이름> [--engine …] [--model …] [--effort …] [--under "<팀장>"]` | 역할의 엔진 · 모델 · 세기 · 팀장을 바꾼다(under 빈 글이면 뗀다 · 주지 않은 것은 그대로 · 다음 일부터 · 지금 값과 고를 수 있는 모델은 `gaf team` 에 나온다 · 총괄 자신은 못 바꾼다 · 모델은 id 나 이름표(「Opus 5.5」)로 적는다) |
 
 {long_text}
 - 지휘자 알림 「…의 압축이 잦다」를 받으면 서랍의 절차 `procedures/role-split` 을 읽고 나눌지 판단한다 — 일하는 역할을 멈추거나 꺼서 나누지 않는다.
@@ -332,7 +332,7 @@ _TOOLS_USAGE = """[도구 쓰는 법 — 지휘자가 붙인 글]
 | `mcp__gaf__library_take`(items · to) | 필요한 글만 프로젝트 문서에 꺼낸다 |
 | `mcp__gaf__role_off`(name · off) | 역할을 끄거나 켠다 |
 | `mcp__gaf__reset_role`(name) | 역할을 새로 시작하게 한다(인계를 지난-인계로 옮기고 세션을 비운다) |
-| `mcp__gaf__set_role`(name · engine · model · effort · under) | 역할의 엔진 · 모델 · 세기 · 팀장을 바꾼다(under 빈 글이면 뗀다 · 주지 않은 것은 그대로 · 다음 일부터 · 지금 값과 고를 수 있는 모델은 `mcp__gaf__team` 에 나온다 · 총괄 자신은 못 바꾼다) |
+| `mcp__gaf__set_role`(name · engine · model · effort · under) | 역할의 엔진 · 모델 · 세기 · 팀장을 바꾼다(under 빈 글이면 뗀다 · 주지 않은 것은 그대로 · 다음 일부터 · 지금 값과 고를 수 있는 모델은 `mcp__gaf__team` 에 나온다 · 총괄 자신은 못 바꾼다 · 모델은 id 나 이름표(「Opus 5.5」)로 적는다) |
 
 - 지휘자 알림 「…의 압축이 잦다」를 받으면 서랍의 절차 `procedures/role-split` 을 읽고 나눌지 판단한다 — 일하는 역할을 멈추거나 꺼서 나누지 않는다.
 - 팀장이 있는 업무의 일은 팀장에게 맡긴다(팀원의 결과는 팀장이 받고, 팀장이 묶음 끝에 보고한다).
@@ -530,9 +530,10 @@ def models_text(conductor) -> list[str]:
         engine = conductor.engines[name]
         if not selectable(engine) or not engine.available()[0]:   # 시험 전용 엔진(fake)은 싣지 않는다(1.18.0 검수 M2)
             continue
-        models = " · ".join(f"{item['id'] or '엔진 기본'}({'/'.join(item['efforts']) or '세기 없음'})" for item in known(name))
-        rows.append(f"- {name} — 모델 {models or '아직 못 읽음(이름을 그대로 적는다)'} · 세기 {' · '.join(getattr(engine, 'efforts', EFFORTS))}")
-    return ["고를 수 있는 엔진 · 모델(바꾸기: set_role — 괄호 안은 그 모델이 받는 세기):", *rows] if rows else []
+        models = known(name)
+        labels = " · ".join(f"{model_names.label(models, item['id'])}({'/'.join(item['efforts']) or '세기 없음'})" for item in models)
+        rows.append(f"- {name} — 모델 {labels or '아직 못 읽음(이름을 그대로 적는다)'} · 세기 {' · '.join(getattr(engine, 'efforts', EFFORTS))}")
+    return ["고를 수 있는 엔진 · 모델(바꾸기: set_role — 「」 안은 엔진이 붙인 이름표로, 그 이름표로 적어도 된다 · 괄호 안은 그 모델이 받는 세기):", *rows] if rows else []
 
 
 def _team_line(conductor, view) -> str:
@@ -557,7 +558,9 @@ def _team_line(conductor, view) -> str:
                      f"{str(last.get('summary') or '')[:80]}")
         parts.append("· 확인 " + verify_word(last.get("verify"), last.get("reviewed", False)))
     # 엔진 · 모델 · 세기(1.18.0) — 총괄이 set_role 로 바꾸기 전에 지금 값을 본다(빈 것은 엔진이 제 기본을 쓴다)
-    parts.append(f"· 엔진 {view.get('engine')} · 모델 {view.get('model') or '엔진 기본'} · 세기 {view.get('effort') or '엔진 기본'}"
+    known = getattr(conductor, "known_models", None)
+    model = model_names.label(known(view.get("engine")), view.get("model") or "") if known is not None else view.get("model") or "엔진 기본"
+    parts.append(f"· 엔진 {view.get('engine')} · 모델 {model} · 세기 {view.get('effort') or '엔진 기본'}"
                  f" · 쓰기 {', '.join(view.get('write') or []) or '없음'}")
     sandbox = conductor._sandbox_dirs(conductor.roles[view["name"]])
     if sandbox:
@@ -731,6 +734,7 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
                                      model=args.get("model"), effort=args.get("effort"), write=args.get("write"),
                                      template=args.get("template"), **({"under": args["under"]} if "under" in args else {}))
         return ((f"역할 「{outcome['role']}」을 만들었다 — 이제 `assign` 도구로 맡길 수 있다"
+                 + (f"({outcome['note']})" if outcome.get("note") else "")
                  + ("\n" + outcome["warning"] if outcome.get("warning") else "")) if outcome.get("ok") else _fail(outcome))
 
     async def library_list(args: dict[str, Any]) -> str:
@@ -755,7 +759,7 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
         if not outcome.get("ok"):                 # 값이 틀렸으면 고를 수 있는 것을 같이 보인다(엔진마다 모델 · 세기)
             choices = models_text(conductor)[1:] if outcome.get("choices") else []
             return _fail(outcome) + ("\n고를 수 있는 것:\n" + "\n".join(choices) if choices else "")
-        text = (f"역할 「{outcome['role']}」: 엔진 {outcome['engine']} · 모델 {outcome['model'] or '엔진 기본'} · "
+        text = (f"역할 「{outcome['role']}」: 엔진 {outcome['engine']} · 모델 {outcome.get('label') or outcome['model'] or '엔진 기본'} · "
                 f"세기 {outcome['effort'] or '엔진 기본'} — 다음 일부터 쓴다")
         if outcome.get("note"):
             text += f"({outcome['note']})"
@@ -953,7 +957,7 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
                 _schema({"name": _text("역할 이름(1~30자)"), "duty": _text("하는 일(한두 문단)"),
                          "under": _text("팀장 이름(선택 · 켜진 역할 · 한 층만)"),
                          "template": _text("역할 서랍 id(선택 · duty 와 template 가운데 하나는 필수)"),
-                         "engine": _text("엔진(선택 · 기본값은 설정)"), "model": _text("모델(선택)"),
+                         "engine": _text("엔진(선택 · 기본값은 설정)"), "model": _text("모델(선택 · team 끝 줄의 id 나 이름표)"),
                          "effort": {"type": "string", "enum": list(dict.fromkeys((*EFFORTS, *CodexEngine.efforts))),
                                     "description": "세기(선택 · ultra 는 GPT 만)"},
                          "write": {"type": "array", "items": {"type": "string"},
@@ -980,7 +984,7 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
                 _schema({"name": role_name,
                          "under": _text("팀장 이름(선택 · 빈 글이면 뗀다 · 주지 않으면 그대로)"),
                          "engine": _text("엔진(선택 · team 의 「고를 수 있는 엔진」 · 바꾸고 model 을 비워 두면 그 엔진의 기본 모델)"),
-                         "model": _text("모델 이름(선택 · 빈 글이면 엔진 기본)"),
+                         "model": _text("모델(선택 · team 끝 줄의 id 나 「」 안의 이름표 — 「Opus 5.5」처럼 적어도 된다 · 빈 글이면 엔진 기본)"),
                          "effort": {"type": "string", "enum": ["", *dict.fromkeys((*EFFORTS, *CodexEngine.efforts))],
                                     "description": "세기(선택 · 빈 글이면 엔진 기본 · ultra 는 GPT 만)"}},
                         ["name"]), _safe(set_role)),
