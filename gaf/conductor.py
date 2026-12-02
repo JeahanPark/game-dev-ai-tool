@@ -74,9 +74,6 @@ FOLLOWTHROUGH_ACTIONS = frozenset(engine_base.tool_label(name) for name in (
 BLOCKED_OPTIONS = ("같은 역할에 다시 맡긴다", "총괄에게 넘긴다", "그대로 둔다")
 SPLIT_IGNORED = ('총괄이 「{name}」의 압축 잦음을 두 번 알려도 나누지 않았다 — '
                  '나누려면 총괄에게 「{name} 를 팀으로 나눠」, 나누지 않을 거면 이 알림을 지운다')
-SPLIT_STEPS = ('팀이 없으면 팀장(`new_role` · 틀 `roles/team-lead`)을 만들고 「{name}」를 `set_role` 의 `under` 로 '
-               '그 밑에 붙인 뒤 나눠 줄 영역의 팀원을 `new_role`(`under`)로 더한다 · '
-               '「{name}」가 이미 팀원이면 같은 팀장 밑에 팀원을 더한다 · 「{name}」가 팀장이면 제 밑에 팀원을 더한다.')
 OPEN_RETRY_WAITS = (30.0, 120.0)        # 세션 열기 실패 뒤 다시 하기까지 기다리는 시간(초) — 세 번째 실패에서 그만둔다
 HOOK_RETRY_SECONDS = 30                 # 일 전 명령이 막으면 이만큼 쉰 뒤 다시 해 본다.
 HOOKS_TRUST_REASON = ("gaf.json 의 일 앞뒤 명령 · 기본 검사를 아직 믿지 않았다(새로 생겼거나 바뀌었다) — "
@@ -4964,6 +4961,16 @@ class Conductor(rea_host.ReaHost):
             if times or notified is not None or handled is not None:
                 self._compactions[name] = {"times": times, "notified_at": notified, "handled_at": handled}
 
+    def _split_step(self, name: str) -> str:
+        """알림을 보내는 시점의 살아 있는 팀 관계에 맞는 차례 하나."""
+        under = self.team_under(name)
+        if under:
+            return f"「{name}」는 「{under}」 팀의 팀원이다 — 같은 팀장 밑에 팀원을 더해 나눈다"
+        if self.team_members(name):
+            return f"「{name}」는 팀장이다 — 제 밑에 팀원을 더해 나눈다"
+        return (f"팀장(`new_role` · 틀 `roles/team-lead`)을 만들고 「{name}」를 `set_role` 의 `under` 로 "
+                "그 밑에 둔 뒤 팀원을 더한다")
+
     def _record_compaction(self, w: _Worker) -> None:
         """성공한 압축만 센다. 역할의 잦은 압축은 총괄을 따로 깨워 처리하게 한다."""
         now = self.clock()
@@ -4980,13 +4987,12 @@ class Conductor(rea_host.ReaHost):
                 text = ("총괄의 압축이 잦다 — " + detail + "총괄은 나누지 않는다. "
                         "큰 파일을 직접 읽지 말고 역할에게 맡기고, 결과는 `result` 로 필요한 것만 본다.")
             else:
-                text = (f"「{w.name}」의 압축이 잦다 — " + detail
-                        + "사람이 정해 둔 일이다 — 나눌지 판단하지 않고 이 턴에 나눈다(사람에게 묻지 않는다). "
-                        "`library_show procedures/role-split` 으로 절차를 읽고: " + SPLIT_STEPS.format(name=w.name)
-                        + f" 하던 일은 끊지 않는다(「{w.name}」는 들고 있는 일을 끝까지 하고, 남은 일은 팀장이 나눠 맡긴다). "
-                        f"15분 안쪽으로 잇달아 난 압축이면 「{w.name}」에게 큰 읽기를 줄이라고도 한다. "
-                        f"나눈 뒤 사람에게 한 줄로 알린다. 사람이 「{w.name}」를 「나누지 마」라고 했으면 "
-                        "나누지 않고 그 사실을 사람에게 한 줄로 알린다.")
+                text = (f"「{w.name}」의 압축이 잦다(4시간에 {count}번 · 간격 {' · '.join(map(str, gaps))}분). "
+                        f"{self._split_step(w.name)}. 이 턴에 한다 — 판단하지 않고 사람에게 묻지 않는다 · "
+                        f"「{w.name}」의 하던 일은 그대로 · 나눈 뒤 사람에게 한 줄. ")
+                if any(right - left <= 15 * 60 for left, right in zip(times, times[1:])):
+                    text += f"15분 안쪽으로 잇달아 압축됐다 — 「{w.name}」에게 큰 읽기를 줄이라고도 한다. "
+                text += f"사람이 「{w.name}」는 나누지 말라고 했으면 나누지 않고 그 사실만 한 줄로 알린다."
             lead = self._lead()
             if lead is not None and not lead.role.off:
                 if w.role.lead:
@@ -5259,9 +5265,9 @@ class Conductor(rea_host.ReaHost):
             if row["letter"] not in read:
                 continue
             if not row["reminded"]:
-                reminder = self._lead_notice(f"앞 글의 「{name}」 압축 잦음을 아직 나누지 않았다 — 지금 나눈다: "
-                                            + SPLIT_STEPS.format(name=name)
-                                            + " 사람이 「나누지 마」라고 한 역할만 빼고, 사람에게 묻지 않는다.",
+                reminder = self._lead_notice(f"앞 글의 「{name}」 압축 잦음을 아직 나누지 않았다 — 지금 나눈다. "
+                                            f"{self._split_step(name)}. "
+                                            f"사람이 「{name}」는 나누지 말라고 했으면 뺀다.",
                                             ref=f"crowded:{name}")
                 if reminder is not None:
                     row.update(reminded=True, letter=reminder.id)
