@@ -11,6 +11,12 @@ from pathlib import Path
 from .paths import Paths
 
 JOB_COMMAND_MAX = 8000
+LIVE_LIMITS = {
+    "max_parallel": ("limits", 1, 10, "동시 자리 상한"),
+    "turn_timeout_min": ("limits", 10, 240, "턴 시간 상한"),
+    "compact_above_pct": ("session", 30, 90, "문맥 압축 기준"),
+    "warm_minutes": ("session", 5, 240, "세션을 이어 쓰는 시간"),
+}
 
 DEFAULTS = {
     "project": Path.cwd().name,
@@ -20,7 +26,7 @@ DEFAULTS = {
     # max_hops = 사람의 말 없이 세션끼리 글이 건너갈 수 있는 횟수. 0 = 한도 없음(11-13 사용자 「빼줘」 — 그 전 기본값은 8).
     # max_parallel 은 상한이다. 고치면 바로 쓴다(1.25.6). 지금 쓰는 자리 수는 총괄이 PC 상태를 보고 그 안에서 조절한다.
     "limits": {"claude_hold_pct": 95, "claude_stop_pct": 100, "codex_hold_pct": 95, "codex_stop_pct": 100,
-               "min_free_mb": 2048, "max_parallel": 10, "max_hops": 0, "turn_timeout_min": 60},
+               "min_free_mb": 2048, "max_parallel": 10, "max_hops": 0, "turn_timeout_min": 60, "overlap_wait": True},
     # compact_above_pct = 문맥 창의 압축 기준(%) · fresh_above_tokens = 토큰 수로도 기준을 둘 때 쓰는 값(0 이면 쓰지 않는다).
     "session": {"warm_minutes": 50, "compact_above_pct": 50, "fresh_above_tokens": 0, "linger_seconds": 60, "gather_seconds": 2},
     # 세션(총괄도)이 셸로 하지 않는 것. 명령 글 그대로와, git 을 부르는 곳을 `git <하위 명령> …` 꼴로 고친 글
@@ -273,6 +279,9 @@ def _validate(value, sample, key: str) -> None:
                         validate_guide(tool["guide"], project=True)
                     except ValueError as exc:
                         raise ConfigError(f"tools[{index}].{exc}") from exc
+    elif isinstance(sample, bool):
+        if type(value) is not bool:
+            raise ConfigError(f"{key}: true 또는 false여야 한다")
     elif isinstance(sample, str):
         if not isinstance(value, str):
             raise ConfigError(f"{key}: 글이어야 한다")
@@ -325,6 +334,113 @@ def load_config(paths: Paths) -> Config:
                   raw["session"], raw["bash_deny"], raw["claude"], raw["server"], raw["tools"], raw,
                   codex=raw["codex"], hooks=raw["hooks"], checks=validate_checks(raw["checks"]),
                   reviews=validate_reviews(raw["reviews"]), folders=validate_folders(raw["folders"]))
+
+
+def _replace_setting(text: str, keys: tuple[str, ...], value) -> str:
+    """JSON의 한 값만 바꾼다. 다른 값 · 공백 · 줄바꿈 · BOM은 그대로 둔다."""
+    decoder = json.JSONDecoder()
+
+    def skip(at):
+        while at < len(text) and text[at] in " \t\r\n\ufeff":
+            at += 1
+        return at
+
+    def locate(at, path):
+        at = skip(at) + 1                       # 검사한 JSON 객체의 여는 괄호 뒤
+        last = None
+        while text[skip(at)] != "}":
+            name, end = decoder.raw_decode(text, skip(at))
+            start = skip(skip(end) + 1)         # 콜론 뒤의 값
+            _, end = decoder.raw_decode(text, start)
+            if name == path[0]:
+                return locate(start, path[1:]) if len(path) > 1 else (start, end, json.dumps(value))
+            last = end
+            at = skip(end)
+            if text[at] == ",":
+                at += 1
+        nested = value
+        for name in reversed(path[1:]):
+            nested = {name: nested}
+        addition = json.dumps(path[0]) + ": " + json.dumps(nested, ensure_ascii=False)
+        at = last if last is not None else at
+        return at, at, (", " if last is not None else "") + addition
+
+    start, end, replacement = locate(0, keys)
+    return text[:start] + replacement + text[end:]
+
+
+def change_limit(paths: Paths, key, value) -> tuple[Config, int | float, bool]:
+    """총괄에게 열린 네 값만 바꾼다. 저장 실패 전에는 실행 중인 설정에 손대지 않는다."""
+    from .paths import file_lock, _atomic_text
+
+    if not isinstance(key, str) or key not in LIVE_LIMITS:
+        raise ConfigError("모르는 설정이다 — max_parallel · turn_timeout_min · compact_above_pct · warm_minutes 만 바꾼다")
+    section, low, high, _ = LIVE_LIMITS[key]
+    if (type(value) not in (int, float) or not low <= value <= high
+            or (key == "max_parallel" and type(value) is not int)):
+        raise ConfigError(f"{key}: {low}~{high}의 {'정수' if key == 'max_parallel' else '수'}로 준다")
+    with file_lock(paths.state_dir / "gaf.json"):
+        updated = load_config(paths)
+        old = getattr(updated, section)[key]
+        if old == value:
+            return updated, old, False
+        if paths.config.exists():
+            with paths.config.open(encoding="utf-8", newline="") as handle:
+                original = handle.read()
+        else:
+            original = "{}\n"
+        supplied = json.loads(original.lstrip("\ufeff"), object_pairs_hook=_pairs)
+        _validate(supplied, DEFAULTS, "")
+        if isinstance(supplied, _Twice) or isinstance(supplied.get(section), _Twice):
+            raise ConfigError("설정 키가 겹쳐 바꾸지 않았다 — gaf.json 의 같은 키를 하나로 정리한다")
+        text = _replace_setting(original, (section, key), value)
+        _atomic_text(paths.config, text)
+        getattr(updated, section)[key] = value
+        return updated, old, True
+
+
+def change_default(paths: Paths, engine: str, *, model=None, effort=None, make_default=False) -> tuple[Config, list[tuple]]:
+    """기본 모델의 바뀐 값만 한 잠금 안에서 한 번에 쓴다. 저장 실패 때는 실행 중인 값도 그대로다."""
+    from .paths import file_lock, _atomic_text
+    from .roles import default_model, default_effort
+
+    if engine not in ("claude", "codex") or type(make_default) is not bool:
+        raise ConfigError("엔진은 claude · codex, make_default는 true · false로 준다")
+    if any(value is not None and not isinstance(value, str) for value in (model, effort)):
+        raise ConfigError("model · effort는 글이어야 한다")
+    with file_lock(paths.state_dir / "gaf.json"):
+        updated = load_config(paths)
+        if paths.config.exists():
+            with paths.config.open(encoding="utf-8", newline="") as handle:
+                original = handle.read()
+        else:
+            original = "{}\n"
+        supplied = json.loads(original.lstrip("\ufeff"), object_pairs_hook=_pairs)
+        current = updated.defaults["engine"]
+        section = "defaults" if engine == current or make_default else engine
+        values = {}
+        if make_default and engine != current:
+            # 기본 엔진을 옮겨도 앞 엔진의 값을 잃거나 다른 엔진 모델을 물려주지 않는다.
+            values.update({(current, key): updated.defaults[key] for key in ("model", "effort")})
+            values.update({("defaults", "engine"): engine,
+                           ("defaults", "model"): default_model(updated, engine),
+                           ("defaults", "effort"): default_effort(updated, engine)})
+        for key, value in (("model", model), ("effort", effort)):
+            if value is not None:
+                values[section, key] = value
+        if isinstance(supplied, _Twice) or any(isinstance(supplied.get(part), _Twice) for part, _ in values):
+            raise ConfigError("설정 키가 겹쳐 바꾸지 않았다 — gaf.json 의 같은 키를 하나로 정리한다")
+        changes, text = [], original
+        for (part, key), value in values.items():
+            old = updated.raw.get(part, {}).get(key)
+            if old == value:
+                continue
+            text = _replace_setting(text, (part, key), value)
+            updated.raw.setdefault(part, {})[key] = value
+            changes.append((f"{part}.{key}", old, value))
+        if changes:
+            _atomic_text(paths.config, text)
+        return updated, changes
 
 
 def change_tool_override(paths: Paths, name: str, off: bool) -> Config:

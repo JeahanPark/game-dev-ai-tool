@@ -32,7 +32,7 @@ from .server import IMAGE_LIMIT, IMAGE_TYPES, Server
 STATUS_WORDS = {"idle": "쉼", "working": "일하는 중", "waiting": "기다림", "blocked": "막힘", "off": "꺼짐"}
 TOOL_TIMEOUT = 90           # 총괄 명령을 기다리는 시간(초) — stop 은 도는 턴이 끝나기를 30초까지 기다린다
 SHUTDOWN_WAIT_STEP = 2.0     # 비었는지 다시 청하는 간격(초)
-SESSION_ONLY = "team · send(= SendMessage) · assign · tell · result · ask · show · commit · push · custom · tool-request · stop <역할> · role new|off|on|reset|set · library list|show|take · check list|add|remove · job run|list|out|stop · research run"
+SESSION_ONLY = "team · send(= SendMessage) · assign · tell · result · ask · show · commit · push · custom · tool-request · set-limit · set-default · stop <역할> · role new|off|on|reset|set · library list|show|take · check list|add|remove · job run|list|out|stop · research run"
 PORT_IN_USE = (48, 98, 10048)   # 「주소를 이미 쓰고 있다」의 오류 번호(macOS · Linux · Windows)
 START_LOCK_SECONDS = 30          # 같은 프로젝트의 다른 serve 가 뜨는 것을 기다리는 시간
 WIKI_IGNORE = "wiki/.obsidian/workspace*.json"
@@ -147,11 +147,22 @@ def _parser():
     assign.add_argument("--check-shell", choices=("bash", "powershell"), default="")
     assign.add_argument("--expect", default="", metavar="경로,…")
     assign.add_argument("--tools", default="", metavar="이름,…", help="이 일에 붙일 외부 도구 이름(6개까지)")
+    assign.add_argument("--after", default="", metavar="일번호,…", help="모두 끝나야 시작하는 앞선 일 번호(10개까지)")
     assign.add_argument("--review", default="", metavar="역할,…")
     assign.add_argument("--review-files", default=None, metavar="글롭,…")
     assign.add_argument("--review-brief", default=None, metavar="글")
     assign.add_argument("--review-keep-going", action="store_true")
     assign.add_argument("--no-default-review", action="store_true", help="이 일에서 기본 검토를 뺀다(사람만 — 총괄은 못 뺀다)")
+    setting = command("set-limit", "총괄이 설정 네 가지를 바로 바꾼다")
+    setting.add_argument("key", choices=("max_parallel", "turn_timeout_min", "compact_above_pct", "warm_minutes"))
+    setting.add_argument("value", type=float)
+    setting.add_argument("--why", required=True, metavar="까닭")
+    default = command("set-default", "총괄이 프로젝트 기본 모델 · 세기를 바꾼다")
+    default.add_argument("engine", choices=("claude", "codex"))
+    default.add_argument("--model", default=None)
+    default.add_argument("--effort", default=None)
+    default.add_argument("--make-default", action="store_true")
+    default.add_argument("--why", required=True, metavar="까닭")
     tell = command("tell", "일을 새로 만들지 않고 역할의 줄에 글을 덧붙인다")
     tell.add_argument("role", metavar="역할")
     tell.add_argument("text", nargs="?", default=None, metavar="글", help="`-` 면 표준 입력에서 읽는다")
@@ -624,11 +635,12 @@ def _init(paths, *, engine=None, lead_model=None, lead_effort=None):
         if engine == "codex":
             data["defaults"] = {"engine": "codex", "model": "", "effort": "", "permission": "default"}
             lead_model = "" if lead_model is None else lead_model
-            lead_effort = "" if lead_effort is None else lead_effort
         _atomic_json(paths.config, data)
         print("gaf.json 만듦")
     config = load_config(paths)
     if not paths.role_dir(config.lead_role).exists():
+        # 12-02: 설치가 계정 기본을 빈 값으로 넘겨도 새 총괄의 세기는 가장 높게 둔다.
+        lead_effort = lead_effort or None
         create_role(paths, config, config.lead_role, lead=True, model=lead_model, effort=lead_effort)      # 하는 일은 총괄 틀의 본문이 말한다
         print(f"team/{config.lead_role}/역할.md · 인계.md 만듦")
     common = paths.team / "공통.md"          # 모든 역할이 따르는 규칙(엔진 전용 CLAUDE.md · AGENTS.md 대신 쓰는 파일)
@@ -1044,9 +1056,16 @@ def _tool_request(args):
         return "team", {}
     if command == "parallel":
         return "set_parallel", {"count": args.count, "why": args.why}
+    if command == "set-limit":
+        value = int(args.value) if args.value.is_integer() else args.value
+        return "set_limit", {"key": args.key, "value": value, "why": args.why}
+    if command == "set-default":
+        return "set_default", {"engine": args.engine, "why": args.why, "make_default": args.make_default,
+                               **{key: getattr(args, key) for key in ("model", "effort") if getattr(args, key) is not None}}
     if command == "assign":
         return "assign", {"role": args.role, "title": args.title, "brief": _body(args.brief, args.file),
                           "done_when": args.done_when,
+                          **({"after": [s.strip() for s in args.after.split(",") if s.strip()]} if args.after else {}),
                           **({"tools": [s.strip() for s in args.tools.split(",") if s.strip()]} if args.tools else {}),
                           **({"expect": [s.strip() for s in args.expect.split(",") if s.strip()],
                               "check_rounds": args.check_rounds} if args.expect else {}),
@@ -1500,7 +1519,7 @@ def _remote(args, paths):
         return _shutdown(record, args.wait)
     if command == "inbox":
         return _inbox(record, paths, args)
-    if command in ("team", "parallel", "tell", "send", "result", "job", "commit", "push", "custom") or (command == "role" and args.action == "set"):
+    if command in ("team", "parallel", "tell", "send", "result", "job", "commit", "push", "custom", "set-default") or (command == "role" and args.action == "set"):
         # 사람이 친 총괄 명령(보낸 이 없음) — `role set` 은 총괄의 set_role 과 같은 길이다(1.18.0 · 사람은 총괄도 바꾼다)
         if command == "result" and args.wait is not None:
             waited = _wait_task(record, args.task, args.wait)

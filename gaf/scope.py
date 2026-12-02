@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import tempfile
 from fnmatch import fnmatchcase
 from functools import lru_cache
 from pathlib import Path, PurePath
@@ -22,7 +23,7 @@ ALWAYS_DENY = (".git/**", ".gaf/**", ".claude/**", "**/.env*", "CLAUDE.md", "AGE
 # `.gaf/rea/<역할>/` 는 REA 작업 폴더다(1.17.0) — 긴 결과의 온 것 · 꺼낸 파일 · 증거 묶음이 있다. **REA 를 쥔 그 역할의 세션만 제 폴더를**
 # 읽는다(셸로 파일을 읽는 엔진(Codex)의 역할도 나눠 읽게 셸에도 연다). 다른 역할에게는 닫혀 있다 — 꺼낸 게임의 코드 · 글을 뜯어보기를
 # 맡지 않은 역할이 읽어 제 일에 옮기지 못하게(11-27 다른 눈의 검수). 쓰는 것은 누구도 못 한다(ALWAYS_DENY 의 `.gaf/**` — Write · Edit).
-# 셸의 문은 이름만 보므로 셸로 쓰는 것까지 막지는 못한다 — 그래서 증거 묶음은 지휘자가 적어 둔 지문과 견준다(gaf/rea/host.py).
+# 셸의 문은 이름만 보므로 변수 · 프로그램 속 쓰기까지 막지는 못한다(12-02) — 그래서 증거 묶음은 지휘자가 적어 둔 지문과 견준다(gaf/rea/host.py).
 # REA 의 임시 자리(1.17.1 · Windows)도 같은 선이다: 자식 REA 의 TEMP 는 PC 의 임시 폴더 아래 `gaf-rea/<작업 폴더의 지문>/` 이고
 # (paths.rea_temp_home — 프로젝트 안에 두면 Ghidra 실행 폴더가 프로젝트 뿌리에 생겼다 · 11-28 잼), 거기에 Ghidra 프로젝트 · 캐시 · 대상의
 # 사본이 있다. 읽기 도구는 REA 를 쥔 그 역할이 제 자리를 읽을 때만 열린다(윗폴더 — PC 의 임시 폴더 전체 — 를 뒤지는 것은 막지 않는다 ·
@@ -835,36 +836,288 @@ def _external_place(full, base):
     return folder == _case(target).rpartition("/")[0] and name.startswith(".external-tools.json.") and name.endswith(".tmp")
 
 
+_WRITE_REDIRECT = re.compile(r"(?:\d+|\*)?>>?(?:&(?:\d+|-))?")
+_PS_PATH_OPTIONS = {"-path", "-literalpath", "-filepath", "-destination", "-outfile", "-destinationpath"}
+_PS_VALUE_OPTIONS = _PS_PATH_OPTIONS | {
+    "-value", "-inputobject", "-encoding", "-itemtype", "-type", "-name", "-newname", "-filter", "-include", "-exclude",
+    "-credential", "-stream", "-variable", "-uri", "-method", "-headers", "-body", "-compressionlevel",
+    "-erroraction", "-warningaction", "-informationaction", "-errorvariable", "-outvariable", "-outbuffer",
+}
+_WRITE_ALIASES = {
+    "sc": "set-content", "ac": "add-content", "clc": "clear-content", "ni": "new-item", "md": "mkdir",
+    "rm": "remove-item", "del": "remove-item", "erase": "remove-item", "rd": "remove-item",
+    "rmdir": "remove-item", "ri": "remove-item", "cp": "copy-item", "copy": "copy-item", "cpi": "copy-item",
+    "mv": "move-item", "move": "move-item", "mi": "move-item", "ren": "rename-item", "rni": "rename-item",
+    "iwr": "invoke-webrequest", "sl": "set-location", "cd": "set-location", "pushd": "push-location",
+}
+_WRITE_COMMANDS = set(_WRITE_ALIASES) | set(_WRITE_ALIASES.values()) | {
+    "out-file", "tee", "tee-object", "expand-archive", "compress-archive", "touch", "ln", "truncate", "install", "dd", "sed", "curl", "wget",
+}
+_WRITE_HINT = re.compile(
+    r"[>\\`'\"]|(?<![\w.-])(?:" + "|".join(sorted(_WRITE_COMMANDS | {"popd", "pop-location"}))
+    + r")(?:\.exe)?(?![\w.-])", re.IGNORECASE)
+_WRITE_CHARS, _WRITE_WORDS, _WRITE_SEGMENTS, _WRITE_TARGETS = 65536, 4096, 256, 256
+SHELL_WRITE_LIMIT_REASON = "셸 쓰기 검사 한도를 넘었다 — 범위 밖 쓰기가 남을 수 있으니 명령을 나눠 다시 부른다"
+
+
+class _ShellWriteLimit(ValueError):
+    """12-02: 아직 못 본 쓰기 대상을 통과시키지 않기 위한 한도 신호다."""
+
+
+def _write_segments(command):
+    """12-02: 따옴표 속 자료와 식을 보존해 명령 경계 · 리다이렉트만 나눈다."""
+    # 12-02: 쓰기 · 이동 표시가 없으면 긴 읽기 명령을 낱말로 풀 필요가 없다.
+    if not _WRITE_HINT.search(command):
+        return
+    if len(command) > _WRITE_CHARS:
+        raise _ShellWriteLimit
+    text = re.sub(r"[\\`]\r?\n", " ", command)
+    words, word, quote, index = [], [], "", 0
+    while index < len(text):
+        if len(words) > _WRITE_WORDS:
+            raise _ShellWriteLimit
+        char = text[index]
+        if quote:
+            word.append(char)
+            if char == quote:
+                quote = ""
+            elif char in "\\`" and quote == '"' and text[index + 1:index + 2] == '"':
+                index += 1
+                word.append(text[index])
+        elif char in "'\"":
+            quote = char
+            word.append(char)
+        elif text.startswith("$(", index):
+            end = _group_end(text, index + 1)
+            word.append(text[index:end + 1])
+            index = end
+        elif char == "`" and text.find("`", index + 1) >= 0:
+            end = text.find("`", index + 1)
+            word.append(text[index:end + 1])
+            index = end
+        elif char == "`" or (char == "\\" and text[index + 1:index + 2] in (" ", "\t", "'", '"', ";", "|", "&", ">", "<", ",")):
+            word.append(text[index:index + 2])
+            index += 1
+        elif char == "#" and not word:
+            end = text.find("\n", index)
+            index = len(text) if end < 0 else end - 1
+        elif char.isspace() or char in ";|&<>," or (not word and _WRITE_REDIRECT.match(text, index)):
+            if word:
+                words.append("".join(word))
+                word = []
+            redirect = _WRITE_REDIRECT.match(text, index)
+            if redirect:
+                words.append(redirect.group())
+                index = redirect.end() - 1
+            elif char in ";|&\r\n":
+                if words:
+                    yield words
+                    words = []
+            elif char in "<,":
+                words.append(char)
+        else:
+            word.append(char)
+        index += 1
+    if word:
+        words.append("".join(word))
+    if words:
+        if len(words) > _WRITE_WORDS:
+            raise _ShellWriteLimit
+        yield words
+
+
+def _write_word(word):
+    # 12-02: Windows 경로의 역슬래시는 두고, 빈칸 등의 셸 이스케이프만 푼다.
+    word = _TEXT_QUOTES.sub("", word)
+    word = re.sub(r'''\\([\s'";|&<>,])''', r"\1", word)
+    if not re.search(r"`[^`]*`", word):
+        word = _PS_ESCAPE.sub(lambda m: m.group(1) or "", word)
+    return word
+
+
+def _write_arguments(words, cmd):
+    """12-02: 옵션의 값과 위치 인자를 나눠 내용(-Value 등)을 쓰기 경로로 읽지 않는다."""
+    positional, named = [], {}
+    index, options = 0, True
+    unix_values = {"-t", "--target-directory"}
+    if cmd in ("touch", "mkdir", "install", "truncate", "ln"):
+        unix_values |= {"-m", "-o", "-g", "-s", "-r", "-d", "-t", "--mode", "--size", "--reference", "--date", "--suffix"}
+        if cmd == "ln":
+            unix_values -= {"-s", "-r"}
+        if cmd == "install":
+            unix_values -= {"-d"}
+    if cmd == "sed":
+        unix_values |= {"-e", "--expression", "-f", "--file"}
+    while index < len(words):
+        raw = words[index]
+        word = _write_word(raw)
+        index += 1
+        if options and word == "--":
+            options = False
+            continue
+        if options and word.startswith("-") and len(word) > 1:
+            option, mark, value = re.match(r"([^:=]+)([:=]?)(.*)", word).groups()
+            key = option if option in unix_values or (cmd == "install" and option == "-D") else option.lower()
+            takes_value = key in _PS_VALUE_OPTIONS or option in unix_values
+            if mark:
+                named.setdefault(key, []).append(value)
+                while index + 1 < len(words) and words[index] == ",":
+                    named[key].append(_write_word(words[index + 1]))
+                    index += 2
+            elif takes_value and index < len(words):
+                values = [_write_word(words[index])]
+                index += 1
+                while index + 1 < len(words) and words[index] == ",":
+                    values.append(_write_word(words[index + 1]))
+                    index += 2
+                named.setdefault(key, []).extend(values)
+            else:
+                named.setdefault(key, [])
+        elif raw == ",":
+            if positional and index < len(words):
+                positional[-1].append(_write_word(words[index]))
+                index += 1
+        else:
+            positional.append([word])
+    return positional, named
+
+
+def _write_targets(words):
+    """12-02: 옮기기는 원본도 쓰기다. 복사 · 압축 · 링크는 목적지만 본다."""
+    command = _PS_ESCAPE.sub(lambda m: m.group(1) or "", _write_word(words[0]))
+    name = command.replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
+    if name not in _WRITE_COMMANDS:
+        name = _BASH_ESCAPE.sub(lambda m: m.group(1) or "", command).rsplit("/", 1)[-1].lower().removesuffix(".exe")
+    if name not in _WRITE_COMMANDS:
+        return "write", []
+    cmd = _WRITE_ALIASES.get(name, name)
+    args, named = _write_arguments(words[1:], cmd)
+    positions = [value for group in args for value in group]
+    paths = named.get("-literalpath", named.get("-path", named.get("-filepath", [])))
+    first = paths or (args[0] if args else [])
+    dest = named.get("-destination", named.get("-destinationpath", named.get("-t", named.get("--target-directory", []))))
+    if cmd in ("set-location", "push-location"):
+        return cmd, first
+    if cmd in ("set-content", "add-content", "clear-content", "out-file", "rename-item"):
+        return "write", first
+    if cmd in ("remove-item", "new-item", "mkdir", "touch", "truncate"):
+        return "write", paths + positions
+    if cmd in ("tee", "tee-object"):
+        return "write", named.get("-filepath", positions)
+    if cmd in ("copy-item", "move-item", "expand-archive", "compress-archive", "ln", "install"):
+        target = dest or (args[-1] if args else [])
+        if cmd == "move-item":
+            target = paths + (positions if dest else [value for group in args[:-1] for value in group]) + target
+        if cmd == "install" and "-d" in named:
+            target = positions
+        return "write", target
+    if cmd == "invoke-webrequest":
+        return "write", named.get("-outfile", [])
+    if cmd == "dd":
+        return "write", [word[3:] for word in positions if word.startswith("of=")]
+    if cmd == "sed" and any(key == "--in-place" or key.startswith("-i") for key in named):
+        scripted = any(key in named for key in ("-e", "--expression", "-f", "--file"))
+        scripted |= any(key.startswith(("-e", "-f")) and len(key) > 2 for key in named)
+        return "write", positions if scripted else positions[1:]
+    if cmd in ("curl", "wget"):
+        targets = []
+        flag = "-o" if cmd == "curl" else "-O"
+        for index, raw in enumerate(words[1:], 1):
+            word = _write_word(raw)
+            if word in (flag, "--output" if cmd == "curl" else "--output-document"):
+                targets += [_write_word(words[index + 1])] if index + 1 < len(words) else []
+            elif word.startswith(flag) and len(word) > 2:
+                targets.append(word[2:])
+            elif word.startswith("--output=" if cmd == "curl" else "--output-document="):
+                targets.append(word.split("=", 1)[1])
+        return "write", targets
+    return "write", []
+
+
+def _literal_places(word, bases):
+    if word.casefold() in ("nul", "$null", "/dev/null"):
+        return
+    for candidate in _expanded(word):
+        if not candidate or _VARIABLE.search(candidate) or "$(" in candidate or "`" in candidate:
+            continue
+        if candidate.casefold() in ("nul", "$null", "/dev/null"):
+            continue
+        for base in bases or [None]:
+            if base is None and not Path(candidate.replace("\\", "/")).is_absolute():
+                continue
+            yield from _readings(candidate, Path(base or "."))
+
+
+def _shell_writes(command, root):
+    """12-02: 같은 명령 글의 폴더 이동을 따라 쓰기 자리(전체 경로)를 뽑는다."""
+    bases, seen, stack, resolved = [_root(root).as_posix()], set(), [], {}
+    target_count = 0
+    for count, segment in enumerate(_write_segments(command), 1):
+        # 12-02: 남은 조각 · 대상에 범위 밖 쓰기가 있을 수 있어 조용히 버리지 않는다.
+        if count > _WRITE_SEGMENTS:
+            raise _ShellWriteLimit
+        words, targets, index = [], [], 0
+        while index < len(segment):
+            word = segment[index]
+            if _WRITE_REDIRECT.fullmatch(word) or word == "<":
+                if "&" not in word and index + 1 < len(segment):
+                    index += 1
+                    if word != "<":
+                        targets.append(_write_word(segment[index]))
+            else:
+                words.append(word)
+            index += 1
+        action, arguments = _write_targets(words) if words else ("write", [])
+        if action == "write":
+            targets += arguments
+        target_count += len(targets) + (len(arguments) if action != "write" else 0)
+        if target_count > _WRITE_TARGETS:
+            raise _ShellWriteLimit
+        for target in targets:
+            key = target, tuple(bases)
+            if key not in resolved:
+                resolved[key] = list(_literal_places(target, bases))
+            for full in resolved[key]:
+                if full not in seen:
+                    seen.add(full)
+                    yield full
+        if action in ("set-location", "push-location"):
+            # 12-02: 변수로 옮긴 뒤의 상대 경로는 모른다. 절대 경로 쓰기는 계속 본다.
+            if action == "push-location":
+                stack.append(bases)
+            bases = list(dict.fromkeys(_literal_places(arguments[0], bases))) if arguments else []
+        elif words and _write_word(words[0]).lower() in ("popd", "pop-location"):
+            bases = stack.pop() if stack else []
+
+
 def _external_write(command, root):
     """알아볼 수 있는 셸 쓰기만 막는다. 읽기와 셸 글 속의 모든 쓰기를 가리는 장치는 아니다."""
-    base, seen = _root(root), set()
+    base = _root(root)
+    # 12-02: 공용 목록은 두 셸의 낱자 이스케이프를 풀어 보던 기존 보호도 유지한다.
     variants = [command, _BASH_ESCAPE.sub(lambda m: m.group(1) or "", command),
                 _PS_ESCAPE.sub(lambda m: m.group(1) or "", command)]
-    for text in dict.fromkeys(variants):
-        for part in re.split(r"[;|&\r\n]", text):
-            words = [_TEXT_QUOTES.sub("", m.group()) for m in _PATH_WORD.finditer(part)]
-            if not words:
+    return any(_external_place(full, base) for text in dict.fromkeys(variants) for full in _shell_writes(text, root))
+
+
+def _shell_write_check(command, write, root):
+    base = _root(root)
+    temps = [_canon(path, base) for path in (os.environ.get("TEMP"), os.environ.get("TMP"), tempfile.gettempdir()) if path]
+    for full in _shell_writes(command, root):
+        # 12-02: 와일드카드 앞의 폴더까지만 알 수 있다. 임시 프로젝트 자체의 범위는 그대로 지킨다.
+        if any(char in full for char in "*?["):
+            full = re.split(r"[*?\[]", full, maxsplit=1)[0].rsplit("/", 1)[0] or base.anchor
+        inside, shown = _under(full, base)
+        if not inside and any(_under(full, Path(temp))[0] for temp in temps):
+            # 12-02: 임시 폴더 예외로 기존의 사람 전용 자리까지 열지는 않는다.
+            allowed, _ = can_write(full, (full,), root)
+            if allowed:
                 continue
-            cmd = words[0].replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
-            targets = [m.group(1).strip() for m in re.finditer(r'''>>?\s*("[^"]*"|'[^']*'|[^\s;|&]+)''', part)]
-            if cmd in ("cp", "copy", "copy-item", "mv", "move", "move-item"):
-                dest = next((i for i, w in enumerate(words) if w.lower() in ("-destination", "-t", "--target-directory")), None)
-                targets += words[dest + 1:dest + 2] if dest is not None else words[-1:]
-            elif cmd in ("set-content", "add-content", "out-file", "tee-object", "tee", "rm", "del", "erase", "remove-item", "ni", "new-item"):
-                targets += words[1:]
-            for word in targets:
-                word = re.sub(r"(?i)^-(?:literalpath|filepath|path|destination)[:=]", "", word)
-                for candidate in _expanded(_TEXT_QUOTES.sub("", word)):
-                    if candidate in seen:
-                        continue
-                    seen.add(candidate)
-                    if len(seen) > _PATH_COUNT:
-                        if "external-tools.json" in candidate.casefold():
-                            return True
-                        continue
-                    if any(_external_place(full, base) for full in _readings(candidate, base)):
-                        return True
-    return False
+        if not can_write(full, write, root)[0]:
+            prefix, suffix = "셸로 쓰기 범위 밖에 쓰려 한다: ", " — 범위 안에 쓰거나, 모자라면 총괄에게 알린다"
+            limit = 150 - len(prefix) - len(suffix)
+            shown = shown if len(shown) <= limit else shown[:limit - 1] + "…"
+            return False, prefix + shown + suffix
+    return True, ""
 
 
 def _without_external_paths(command, root):
@@ -1062,8 +1315,13 @@ def check_tool(tool_name, tool_input, *, write, root, bash_deny, rea: str | None
         if not texts:
             return True, ""
         tool_name, tool_input = "Bash", {"command": "\n".join(texts)}
-    if tool_name in ("Bash", "PowerShell") and _external_write(str(tool_input.get("command") or ""), root):
-        return False, EXTERNAL_REASON
+    if tool_name in ("Bash", "PowerShell"):
+        command = str(tool_input.get("command") or "")
+        try:
+            if not text_only(command, tool_name) and _external_write(command_part(command) if tool_name == "Bash" else command, root):
+                return False, EXTERNAL_REASON
+        except _ShellWriteLimit:
+            return False, SHELL_WRITE_LIMIT_REASON
     if reads_secret(tool_name, tool_input, root, rea):
         return False, SECRET_REASON
     if tool_name in ("Bash", "PowerShell"):
@@ -1092,4 +1350,8 @@ def check_tool(tool_name, tool_input, *, write, root, bash_deny, rea: str | None
                         f"`& | < > ^ % !` 를 쓰지 않는다(그러면 글로 본다). {long_text}")
             return False, ("이 명령은 역할이 하지 않는다(커밋 · 푸시는 총괄을 거친다 · 고친 것을 버리거나 가지를 바꾸는 것은 "
                            f"사람이 한다): {pattern} — 총괄은 도구 `commit` · `push`(없으면 셸 명령 `gaf commit` · `gaf push`)로 사람의 승인을 청한다{hint}")
+        try:
+            return _shell_write_check(command_part(command) if tool_name == "Bash" else command, write, root)
+        except _ShellWriteLimit:
+            return False, SHELL_WRITE_LIMIT_REASON
     return True, ""

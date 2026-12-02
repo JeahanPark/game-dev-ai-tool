@@ -25,6 +25,18 @@ def between(old, new, limit=3000) -> str:
     limit = max(0, int(limit))
     if len(text) <= limit:
         return text
+    # 12-02(1.26.0): 판이 쌓여 길어지면 맨 앞 판(판 번호 없던 곳에서 처음 오른 판 — 올림 길이 생긴 1.24.0)이 빠졌다.
+    # 맨 앞 판과 새 판들은 남기고 가운데를 줄인다. 그래도 안 들어가면 아래처럼 새 판부터 남긴다.
+    gap = "(가운데 판의 것은 줄였다)"
+    if len(blocks) > 2:
+        room = limit - len(blocks[0]) - len(gap) - 4
+        tail: list[str] = []
+        for block in reversed(blocks[1:]):
+            if len("\n\n".join([block, *tail])) > room:
+                break
+            tail.insert(0, block)
+        if tail:
+            return "\n\n".join([blocks[0], gap, *tail])
     prefix = "(앞 판의 것은 줄였다)\n"
     budget = max(0, limit - len(prefix))
     kept = []

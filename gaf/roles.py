@@ -20,7 +20,10 @@ _TEMPLATES = Path(__file__).parent / "templates"
 # model=…, effort=…, write=…)` 로 바로 채우거나 총괄 틀을 그대로 베껴 쓴다 — 자리가 늘면 그쪽이 깨진다(11-17 진짜 세션 탐침이 잡음).
 HANDOFF_ITEMS = ("지금 일", "다음 일", "검증", "사람이 정한 것", "기다리는 것", "남은 배경 작업")
 LEAD_TEMPLATE_NAME = "총괄"            # 총괄 틀에 적힌 이름 — 총괄 틀은 자리표시 없이 그대로도 역할 글이다
-LEAD_MODELS = {"claude": ("claude-opus-5-5", "max"), "codex": ("gpt-6.2-astra", "ultra")}
+# 계정이 권하는 모델을 따른다. Claude default는 계정 종류에 따라 정해진다(Pro · Max 등은 Opus 5.5).
+# https://code.claude.com/docs/en/model-config
+# Codex는 모델을 지정하지 않으면 CLI의 권장 모델을 쓴다: https://learn.chatgpt.com/docs/models
+LEAD_MODELS = {"claude": ("", "max"), "codex": ("", "ultra")}
 FALLBACK_ERROR = 'fallback: {"engine": …} 꼴의 객체여야 한다'
 
 
@@ -46,7 +49,7 @@ def _lead_text(base: str, values: dict, duty: str, *, fallback=True) -> str:
                 other = "codex" if values["engine"] == "claude" else "claude"
                 model, effort = LEAD_MODELS[other]
                 # 계정 기본값으로 만든 총괄(구독이 Max 아래 — 1.3.0 첫 설치)은 대체 엔진도 그 계정의 기본값으로 둔다
-                fallback = {"engine": other} if values["model"] == "" else {"engine": other, "model": model, "effort": effort}
+                fallback = {"engine": other, "model": model, "effort": effort}
                 lines[index] += f"fallback: {json.dumps(fallback, ensure_ascii=False)}{newline}"
     name = values["name"]
     for index in range((end or -1) + 1, len(lines)):                 # 제목 줄 — 줄 끝(LF · CRLF)은 틀의 것을 따른다
@@ -179,6 +182,19 @@ def default_model(config: Config, engine) -> str:
     return model if isinstance(model, str) else ""
 
 
+def default_effort(config: Config, engine) -> str:
+    """모델과 같은 엔진의 기본 세기를 읽는다. 다른 엔진이 받지 않는 공통 세기는 넘기지 않는다."""
+    if engine == config.defaults["engine"]:
+        return config.defaults["effort"]
+    own = config.raw.get(engine) if isinstance(engine, str) else None
+    value = own.get("effort") if isinstance(own, dict) else None
+    if isinstance(value, str):
+        return value
+    shared = config.defaults["effort"]
+    efforts = CodexEngine.efforts if engine == "codex" else Engine.efforts
+    return shared if shared in efforts else ""
+
+
 def load_role(paths: Paths, config: Config, name: str) -> Role:
     _check_name(name)
     directory = paths.role_dir(name)
@@ -188,6 +204,7 @@ def load_role(paths: Paths, config: Config, name: str) -> Role:
         raise RoleError(f"역할을 읽을 수 없다: {name}") from exc
     meta, body = parse_role_text(text)
     values = {key: meta.get(key, config.defaults[key]) for key in ("engine", "effort", "permission")}
+    values["effort"] = meta.get("effort", default_effort(config, values["engine"]))
     values["model"] = meta.get("model", default_model(config, values["engine"]))
     for key, value in values.items():
         if not isinstance(value, str):
@@ -254,6 +271,8 @@ def create_role(paths: Paths, config: Config, name: str, *, duty="", engine=None
               "write": json.dumps(write if write is not None else ["team/**", "wiki/**", "docs/**"] if lead_template else [], ensure_ascii=False)}
     for key, value in (("engine", engine), ("effort", effort)):
         values[key] = config.defaults[key] if value is None else value
+    if effort is None:
+        values["effort"] = default_effort(config, values["engine"])
     values["model"] = default_model(config, values["engine"]) if model is None else model
     if lead_template and values["engine"] in LEAD_MODELS:
         lead_model, lead_effort = LEAD_MODELS[values["engine"]]

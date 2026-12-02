@@ -10,8 +10,9 @@ SDK는 `codex app-server`(JSON-RPC)를 띄운다 — 세션 하나에 프로세�
   - 앱(MCP) · 플러그인 · 스킬을 끈다(같이 오는 스킬은 설정 하나로, 찾은 스킬 · MCP 서버는 하나씩)
   - 문은 PreToolUse 훅 하나다: Codex → `.gaf/bin/gaf_hook.py`(gaf/hook.py) → 지휘자 `/api/gate`.
     그 훅만 이 실행에 한해 신뢰하고(`hooks.state` 를 실행 인자로 준다 — `~/.codex` 에 남기지 않는다) 다른 훅은 끈다
-  - 샌드박스 workspace-write(역할의 쓰기 폴더 밖 쓰기 · 네트워크는 OS 가 막는다. 읽기는 못 막는다 — 11-15 실측).
-    맡은 일에 등록된 외부 도구의 명령이 있을 때만 on-request 로 열고, 지휘자가 그 명령 한 줄씩 가려 받는다.
+  - 1.26.0 부터 Claude 역할처럼 OS 샌드박스 없이 돈다(danger-full-access). 쓰기는 문이 막는다.
+    명령 글에 드러나지 않는 쓰기(스크립트 · 프로그램 속)는 문이 못 본다 — 두 엔진 같은 한계다.
+    1.25.x 까지는 workspace-write 였다. 좁히는 엔진의 외부 도구 명령 승인 길은 남겨 둔다.
 지시문은 지휘자가 만든 글(team/공통.md + 역할.md)이 developer_instructions 로 들어간다. 셸 명령은 되돌릴 길로 남긴다.
 
 훅은 실패하면 열린다(훅 명령이 종료 코드 ≠ 0 으로 끝나면 Codex 는 도구를 그냥 돌린다 — 11-12 실측). 그래서 세 겹으로 막는다:
@@ -67,7 +68,8 @@ GATE_DOWN_REASON = GATE_DOWN + ": gate hook program did not run"
 @dataclass
 class CodexEngineOptions:
     codex_bin: str | None = None           # None · 빈 글이면 PATH 다음 딸린 실행 파일을 찾는다
-    sandbox: str = "workspace-write"       # read-only · workspace-write · danger-full-access
+    # 1.26.0 · 12-02 사용자 「그냥 클로드랑 동일하게」 — GPT 역할도 Claude 역할처럼 OS 샌드박스 없이, 쓰기는 문만 막는다.
+    sandbox: str = "danger-full-access"   # read-only · workspace-write 는 시험 · 다시 좁힐 때만(사용자 설정 없음)
     windows_sandbox: str = "unelevated"    # Windows 샌드박스 방식 — 이 PC에서 돌려 본 값(없으면 명령이 모두 막힌다)
     connect_timeout: float = 60.0
 
@@ -439,7 +441,7 @@ def base_overrides(options: CodexEngineOptions, hook: str | None, windows: bool 
            # 잠자기 도구를 끈다: 총괄이 일을 맡긴 뒤 이 도구로 몇 분씩 턴 안에서 기다렸다(11-12 실측 156 · 190 · 346초) —
            # 그동안 역할의 결과 글이 총괄에게 들어가지 못한다. 긴 명령은 셸이 끝날 때까지 돌면 된다.
            "features.sleep_tool=false"]
-    if os.name == "nt" if windows is None else windows:
+    if options.sandbox != "danger-full-access" and (os.name == "nt" if windows is None else windows):
         out.append("windows.sandbox=" + json.dumps(options.windows_sandbox))
     if hook:
         out.append('hooks.PreToolUse=[{matcher="*", hooks=[{type="command", command=' + json.dumps(hook, ensure_ascii=False)
@@ -547,6 +549,8 @@ def models_data(listed: Any) -> list[dict[str, Any]]:
                   if isinstance(item, dict) and isinstance(item.get("reasoningEffort"), str)]
         out.append({"id": raw["id"], "name": str(raw.get("displayName") or raw["id"]),
                     "note": str(raw.get("description") or ""), "efforts": levels})
+        if raw.get("isDefault") is True:
+            out[-1]["default"] = True
     return out
 
 
@@ -1145,7 +1149,6 @@ class CodexEngine(Engine):
     efforts = EFFORTS + ("ultra",)
     compacts = True             # 대화 압축을 청하고 끝을 확인한다(11-27 — CodexSession.compact)
     name = "codex"
-    narrows = True
     shell = "powershell" if os.name == "nt" else "bash"      # Windows 의 Codex 는 명령을 PowerShell 로 친다(11-12 실측)
     commands = "tools"          # 우리 명령을 「클라이언트가 주는 도구」로 붙인다(CodexSession.open — 11-13)
     tool_prefix = ""            # Codex 의 세션은 붙인 도구를 접두어 없이 본다(SendMessage · team …)
@@ -1153,6 +1156,10 @@ class CodexEngine(Engine):
     def __init__(self, options: CodexEngineOptions | None = None) -> None:
         self.options = options or CodexEngineOptions()
         self.models: list[dict[str, Any]] | None = None      # read_account 가 읽어 둔 모델 목록(아직 안 읽었으면 None)
+
+    @property
+    def narrows(self) -> bool:
+        return self.options.sandbox == "workspace-write"
 
     def session(self, spec: SessionSpec) -> CodexSession:
         return CodexSession(spec, self.options)

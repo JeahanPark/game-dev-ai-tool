@@ -225,6 +225,8 @@ _USAGE = """[명령 쓰는 법 — 지휘자가 붙인 글]
 |---|---|
 | `gaf team` | 역할마다 상태 · 들고 있는 일 · 줄 길이 · 마지막 결과 · 쓰기 범위 |
 | `gaf parallel <수> --why "<까닭>"` | PC 상태를 보고 상한 안에서 동시 자리를 조절한다(도는 일은 끝까지 둔다) |
+| `gaf set-limit <키> <값> --why "<까닭>"` | 설정 넷(max_parallel 1~10 · turn_timeout_min 10~240 · compact_above_pct 30~90 · warm_minutes 5~240)을 gaf.json 에 쓰고 바로 쓴다 |
+| `gaf set-default <claude\\|codex> [--model "<모델>"] [--effort <세기>] [--make-default] --why "<까닭>"` | 이 프로젝트의 기본 모델 · 세기를 바꾼다(새 역할과 모델을 안 정한 역할에 — 역할 하나는 role set) |
 | `gaf assign <역할> "<제목>" "<내용>" [--done-when "<끝 기준>"] [--check "<검사 명령>"] [--check-rounds N] [--check-timeout-min N] [--check-shell bash\\|powershell] [--expect "<결과물 경로,…>"] [--review <검토 역할,…>] [--tools "<도구 이름,…>"]` | 일을 맡긴다. 끝나면 「일 끝」 글이 온다 |
 | `gaf check list` · `gaf check add "<이름>" "<명령>" [--when "<글롭,…>"] [--shell bash\\|powershell] [--timeout-min N] --why "<막을 실수>"` · `gaf check remove "<이름>"` | 기본 검사 목록 · 추가/제거 승인 청 |
 | `gaf review list` · `gaf review add "<이름>" --when "<글롭,…>" --reviewers "<검토 역할,…>" [--files "<볼 그림 · 레퍼런스 글롭,…>"] [--brief "<기준>"] [--small-area N] [--small-lines N] [--small-chars N] [--no-keep-going] --why "<왜 늘 검토하나>"` · `gaf review remove "<이름>"` | 기본 검토 목록 · 추가/제거 승인 청 |
@@ -256,7 +258,7 @@ _USAGE = """[명령 쓰는 법 — 지휘자가 붙인 글]
 - 팀장이 있는 업무의 일은 팀장에게 맡긴다(팀원의 결과는 팀장이 받고, 팀장이 묶음 끝에 보고한다).
 - 팀원은 `new_role` 의 `under`(쉬는 역할은 `set_role` 의 `under`)로 팀장 밑에 둔다 — 팀장은 서랍의 역할 틀 `team-lead` 로 만든다.
 - 같은 실수가 되풀이되면 역할 글 · 공통 글에 줄을 더하기 전에 그 실수를 잡는 시험 · lint · 검증 스크립트를 만들게 하고 `gaf check add` 로 기본 검사에 올린다(사람이 승인해야 들어간다). 그 뒤 모든 일에서 바뀐 파일에 맞춰 스스로 돈다.
-- 약속한 파일은 `--expect` 로 적는다. 지휘자는 파일의 존재 · 비어 있지 않음 · 이번 일의 수정을 확인한다(내용은 보지 않는다).
+- `--expect` 는 이 일이 만들거나 고칠 파일 — 있는지만 볼 파일은 적지 않는다(역할이 「바꿀 것 없음」으로 넘길 수 있다). 지휘자는 파일의 존재 · 비어 있지 않음 · 이번 일의 수정을 확인한다(내용은 보지 않는다).
 - 결과의 `[지휘자 확인]` 줄을 본다. 「못 봄」은 통과가 아니다. 확인이 필요하면 검사 명령이나 결과물 경로를 붙여 다시 맡기고, 사람에게도 「확인 못 함」이라고 보고한다.
 - 프레임워크에 **서랍**이 있다 — 미리 써 둔 역할 · 절차 글 · 문서 틀 · 규칙 · 장르 시트 · 엔진 참조다. **프로젝트를 처음 맡았으면 절차 `procedures/project-start` 부터 읽는다**(`gaf library show procedures/project-start`). **게임의 엔진이나 기술 구조를 제안 · 결정하기 전에는 서랍의 엔진 참조부터 읽는다** — `gaf library list --engine <엔진>` 으로 보고 그 엔진의 `read-first` 를 읽는다(웹게임이면 `engines/web/recommended-stack` 을 읽고 그 기본안을 이름으로 제안한다). 네 기억만으로 기술을 고르지 않는다. 새 종류의 일을 받으면 `gaf library list --kind procedures` · `--find <낱말>` 로 맞는 절차 · 틀을 먼저 찾아본다. **다 꺼내지 않는다 — 지금 일에 필요한 것만.** 역할은 `gaf role new <이름> --from <id> --write <범위>` 로 꺼내고(엔진 전문가는 이 프로젝트의 엔진 것만), 절차는 네가 `gaf library show` 로 읽는다. **역할은 서랍을 열지 못한다** — 역할이 볼 틀 · 규칙 · 참조는 `gaf library take` 로 프로젝트 문서(위키가 있으면 `wiki/raw/서랍/…`, 없으면 `docs/서랍/…`)에 먼저 꺼내고, 맡기는 글에 그 경로를 적는다. 서랍 글의 숫자 · 엔진 판 이야기는 시작 값이다 — 프로젝트에서 확인한 값이 앞선다.
 - **기본 검토**(`gaf review list`)가 있으면 그 규칙에 맞는 파일이 바뀐 일에 지휘자가 늘 검토를 붙인다 — 네가 붙일지 정하지 않고 뺄 수도 없다(빼는 것은 사람만).
@@ -315,8 +317,10 @@ _TOOLS_USAGE = """[도구 쓰는 법 — 지휘자가 붙인 글]
 | 도구 | 하는 일 |
 |---|---|
 | `mcp__gaf__team` | 역할마다 상태 · 들고 있는 일 · 줄 길이 · 마지막 결과 · 쓰기 범위 |
+| `mcp__gaf__set_limit`(key · value · why) | 설정 네 가지를 저장하고 바로 쓴다(총괄만) |
+| `mcp__gaf__set_default`(engine · model · effort · make_default · why) | 프로젝트 기본 모델 · 세기를 바꾼다. make_default=true면 기본 엔진도 바꾼다 |
 | `mcp__gaf__set_parallel`(count · why) | PC 상태를 보고 상한 안에서 동시 자리를 조절한다(도는 일은 끝까지 둔다) |
-| `mcp__gaf__assign`(role · title · brief · done_when · check · check_rounds · check_timeout_min · check_shell · expect · review · review_files · review_brief · review_keep_going · tools) | 일을 맡긴다. 끝나면 「일 끝」 글이 온다 |
+| `mcp__gaf__assign`(role · title · brief · done_when · check · check_rounds · check_timeout_min · check_shell · expect · review · review_files · review_brief · review_keep_going · tools · after) | 일을 맡긴다. after 의 일이 모두 끝나면 시작하고 「일 끝」 글이 온다 |
 | `mcp__gaf__check_list`() · `mcp__gaf__check_add`(name · command · when · shell · timeout_min · why) · `mcp__gaf__check_remove`(name) | 기본 검사 목록 · 추가/제거 승인 청 |
 | `mcp__gaf__review_list`() · `mcp__gaf__review_add`(name · when · reviewers · files · brief · small · keep_going · why) · `mcp__gaf__review_remove`(name) | 기본 검토 목록 · 추가/제거 승인 청 |
 | `mcp__gaf__SendMessage`(to · text · reply) | 일을 새로 만들지 않고 그 역할에게 글을 보낸다(보탤 말 · 물음 · 답). 받는 이가 일하는 중이면 다음 도구 차례에, 쉬는 중이면 그 글로 깨어나 읽는다. 답이 필요하면 reply 를 true 로 준다(받은 쪽의 마지막 답이 글로 돌아온다) — 알리기만 하면 빼 둔다 |
@@ -347,7 +351,7 @@ _TOOLS_USAGE = """[도구 쓰는 법 — 지휘자가 붙인 글]
 - 팀원은 `new_role` 의 `under`(쉬는 역할은 `set_role` 의 `under`)로 팀장 밑에 둔다 — 팀장은 서랍의 역할 틀 `team-lead` 로 만든다.
 
 - 같은 실수가 되풀이되면 역할 글 · 공통 글에 줄을 더하기 전에 시험 · lint · 검증 스크립트를 만들게 하고 `mcp__gaf__check_add`로 기본 검사에 올린다(사람이 승인해야 들어간다). 그 뒤 모든 일에서 바뀐 파일에 맞춰 스스로 돈다.
-- 약속한 파일은 expect 로 적는다. 지휘자는 파일의 존재 · 비어 있지 않음 · 이번 일의 수정을 확인한다(내용은 보지 않는다).
+- expect 는 이 일이 만들거나 고칠 파일 — 있는지만 볼 파일은 적지 않는다(역할이 「바꿀 것 없음」으로 넘길 수 있다). 지휘자는 파일의 존재 · 비어 있지 않음 · 이번 일의 수정을 확인한다(내용은 보지 않는다).
 - 결과의 `[지휘자 확인]` 줄을 본다. 「못 봄」은 통과가 아니다. 확인이 필요하면 검사 명령이나 결과물 경로를 붙여 다시 맡기고, 사람에게도 「확인 못 함」이라고 보고한다.
 - 프레임워크에 **서랍**이 있다 — 미리 써 둔 역할 · 절차 글 · 문서 틀 · 규칙 · 장르 시트 · 엔진 참조다. **프로젝트를 처음 맡았으면 절차 `procedures/project-start` 부터 읽는다**(library_show). **게임의 엔진이나 기술 구조를 제안 · 결정하기 전에는 서랍의 엔진 참조부터 읽는다** — `mcp__gaf__library_list`(engine: 엔진)로 보고 그 엔진의 `read-first` 를 `mcp__gaf__library_show`로 읽는다(웹게임이면 `engines/web/recommended-stack` 을 읽고 그 기본안을 이름으로 제안한다). 네 기억만으로 기술을 고르지 않는다. 새 종류의 일을 받으면 `mcp__gaf__library_list`(kind: procedures · find: 낱말)로 맞는 절차 · 틀을 먼저 찾아본다. **다 꺼내지 않는다 — 지금 일에 필요한 것만.** 역할은 `mcp__gaf__new_role`(name · template · write)로 꺼내고(엔진 전문가는 이 프로젝트의 엔진 것만), 절차는 네가 `mcp__gaf__library_show`로 읽는다. **역할은 서랍을 열지 못한다** — 역할이 볼 틀 · 규칙 · 참조는 `mcp__gaf__library_take`로 프로젝트 문서(위키가 있으면 `wiki/raw/서랍/…`, 없으면 `docs/서랍/…`)에 먼저 꺼내고, 맡기는 글에 그 경로를 적는다. 서랍 글의 숫자 · 엔진 판 이야기는 시작 값이다 — 프로젝트에서 확인한 값이 앞선다.
 - **기본 검토**(`mcp__gaf__review_list`)가 있으면 그 규칙에 맞는 파일이 바뀐 일에 지휘자가 늘 검토를 붙인다 — 네가 붙일지 정하지 않고 뺄 수도 없다(빼는 것은 사람만).
@@ -415,18 +419,23 @@ def usage(shell: str = "bash", prefix: str = TOOL_PREFIX) -> str:
                "\n외부 도구(team 끝의 목록)로 만드는 일은 그 일을 맡는 역할에게 assign 의 tools 로 붙여 맡긴다 — 쓰는 법 · 쓰는 법 글의 경로 · "
                "돌리는 명령은 지휘자가 일 글에 붙인다(역할은 목록을 보지 못한다). 팀장에게 맡길 때도 tools 를 붙이고, 팀장이 담당 팀원에게 다시 "
                "tools 로 내려 준다. 네가 배경 일(job_run)로 직접 돌리지 않는다(맡을 역할이 없을 때만 직접 돌리고, 사람에게 그렇게 알린다)."
-               "\n도구 줄에 「역할이 제 셸로 돌린다」가 없는 도구는 GPT 엔진 역할이 돌리지 못한다(샌드박스 안이다) — Claude 엔진 역할에게 맡기거나, "
-               "사람에게 설정의 「외부 도구」에 「역할이 돌릴 명령」을 적어 달라고 한다."
                "\n돈이 드는 도구(크레딧 · 사용료 · 모름)는 쓰기 전에 사람에게 묻는다 — 도구 · 할 일 · 횟수나 상한을 적어서. 승인받으면 일 글에 「사람이 승인했다: <도구> · <상한>」을 적는다. 그 안에서는 되묻지 않고, 범위가 바뀌면 다시 묻는다.")
+    custom += ("\n다음에 할 일이 정해지면 머리에 두지 말고 바로 맡긴다 — 앞선 일이 끝나야 하면 after 로 차례를 건다. "
+               "사람의 답에 따라 달라지는 일만 남겨 둔다."
+               "\n총괄은 set_limit(key, value, why)로 설정을 바로 바꾼다 — max_parallel 1~10 · turn_timeout_min 10~240 · "
+               "compact_above_pct 30~90 · warm_minutes 5~240. set_parallel은 상한 안의 지금 쓰는 자리 수다.")
+    custom += "\n사람이 기본 모델을 바꾸라고 하면 set_default(engine, model, effort, why)를 쓴다. 기본 엔진도 바꾸려면 make_default=true, 역할 하나만 바꾸면 set_role을 쓴다."
     if shell == "tools":
         return _tools_text(_TOOLS_USAGE, prefix) + custom
+    custom += '\n셸에서는 `gaf assign <역할> "<제목>" "<내용>" --after "<일 번호,…>" · `gaf set-limit <key> <value> --why "<까닭>"`로 쓴다.'
+    custom += '\n기본 모델은 `gaf set-default <엔진> [--model …] [--effort …] [--make-default] --why "<까닭>"`로 바꾼다.'
     return _USAGE.replace("{long_text}", _long_text(shell, example='gaf assign 기획 "상점 기획 초안"', file="team/총괄/맡길-글.md",
                                                     pipe="gaf assign", also="`SendMessage` · `gaf ask` 도 같다.")) + custom
 
 
 def team_usage(shell: str = "bash", prefix: str = TOOL_PREFIX) -> str:
-    commands = (f"`{prefix}assign`(role · title · brief · done_when · expect · check_rounds · tools) · `{prefix}result`(task) · `{prefix}team`"
-                if shell == "tools" else ' `gaf assign <팀원> "<제목>" "<내용>" [--done-when "<끝 기준>"] [--expect "<경로,…>"] [--check-rounds N] [--tools "<도구 이름,…>"]` · `gaf result <일 번호>` · `gaf team`')
+    commands = (f"`{prefix}assign`(role · title · brief · done_when · expect · check_rounds · tools · after) · `{prefix}result`(task) · `{prefix}team`"
+                if shell == "tools" else ' `gaf assign <팀원> "<제목>" "<내용>" [--done-when "<끝 기준>"] [--expect "<경로,…>"] [--check-rounds N] [--tools "<도구 이름,…>"] [--after "<일 번호,…>"]` · `gaf result <일 번호>` · `gaf team`')
     return ("[팀장의 일 — 지휘자가 붙인 글]\n쓰는 명령: " + commands + "\n"
             "- 제 팀원에게만 맡긴다. result 는 자기가 맡긴 일만 본다. 검사 명령 · 검토 역할은 붙이지 못한다.\n"
             "- 지금 맡은 일에 붙은 외부 도구만 assign 의 tools 로 팀원에게 내려 준다. 돈이 드는 도구의 승인 문장과 상한도 일 글에 옮긴다.\n"
@@ -669,11 +678,20 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
         return (f"동시 자리 {outcome['before']} → {outcome['value']}(상한 {outcome['ceiling']}) — "
                 f"기다리던 역할 {outcome['waiting']}이 이어서 시작한다")
 
+    async def set_limit(args: dict[str, Any]) -> str:
+        outcome = conductor.set_limit(args.get("key"), args.get("value"), why=args.get("why"), by=sender)
+        return outcome["text"] if outcome.get("ok") else _fail(outcome)
+
+    async def set_default(args: dict[str, Any]) -> str:
+        outcome = conductor.set_default(args.get("engine"), model=args.get("model"), effort=args.get("effort"),
+                                        make_default=args.get("make_default", False), why=args.get("why"), by=sender)
+        return outcome["text"] if outcome.get("ok") else _fail(outcome)
+
     async def assign(args: dict[str, Any]) -> str:
         result = await conductor.assign(args.get("role"), args.get("title"), args.get("brief"),
                                         done_when=str(args.get("done_when") or ""), sender=sender,
                                         **{key: args[key] for key in ("check", "check_rounds", "check_timeout_min", "check_shell",
-                                           "review", "review_files", "review_brief", "review_keep_going", "expect", "default_review", "tools")
+                                           "review", "review_files", "review_brief", "review_keep_going", "expect", "default_review", "tools", "after")
                                            if key in args})
         if not result.get("ok"):
             return _fail(result)
@@ -987,6 +1005,7 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
         ToolDef("team", "역할마다 상태 · 들고 있는 일 · 줄 길이 · 마지막 결과 한 줄 · 쓰기 범위를 본다. 켜 둔 외부 도구도 나온다.",
                 _schema({}, []), _safe(team)),
         ToolDef("assign", "역할에게 일을 맡긴다. 바로 일 번호를 돌려주고, 끝나면 결과 글이 따로 온다. "
+                          "after 의 앞선 일이 모두 done 이어야 시작한다. "
                           "역할은 이 대화를 못 보니 필요한 것(무엇을 · 왜 · 읽을 파일)을 brief 에 다 적는다.",
                 _schema({"role": role_name, "title": _text("일의 제목(한 줄)"),
                          "brief": _text("맡길 내용 — 무엇을 · 왜 · 읽을 파일 · 만들 파일"),
@@ -994,9 +1013,12 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
                          "check_rounds": {"type": "integer", "minimum": 1, "maximum": 10},
                          "check_timeout_min": {"type": "number", "exclusiveMinimum": 0, "maximum": 120},
                          "check_shell": {"type": "string", "enum": ["", "bash", "powershell"]},
-                         "expect": {"type": "array", "items": {"type": "string"}, "maxItems": 20},
+                         "expect": {"type": "array", "items": {"type": "string"}, "maxItems": 20,
+                                    "description": "이 일이 만들거나 고칠 파일 — 있는지만 볼 파일은 적지 않는다(역할이 「바꿀 것 없음」으로 넘길 수 있다)"},
                          "tools": {"type": "array", "items": {"type": "string"}, "maxItems": 6,
                                    "description": "이 일에 붙일 켜진 외부 도구 이름(선택)"},
+                         "after": {"type": "array", "items": {"type": "string"}, "maxItems": 10,
+                                   "description": "모두 done 이 되어야 시작하는 앞선 일 번호(선택)"},
                          "review": {"type": "array", "items": {"type": "string"}, "maxItems": 3},
                          "review_files": {"type": "array", "items": {"type": "string"}, "maxItems": 12},
                          "review_brief": {"type": "string", "maxLength": 4000},
@@ -1056,11 +1078,26 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
         ToolDef("reset_role", "역할을 「새로 시작」하게 한다: 인계를 지난-인계로 옮기고 세션을 비운다. 일하는 중이면 안 된다.",
                 _schema({"name": role_name}, ["name"]), _safe(reset_role)),
         ToolDef("set_parallel", "PC 상태(team)를 보고 상한 안에서 동시 자리를 조절한다. 까닭을 적고 사람에게 묻지 않는다. "
-                "줄여도 도는 일은 끝까지 둔다. 상한은 사람이 gaf.json 의 limits.max_parallel 로 정한다 — "
+                "줄여도 도는 일은 끝까지 둔다. 상한 자체는 set_limit(max_parallel)로 바꾼다. 사람도 gaf.json 으로 정한다 — "
                 "고치면 다시 켜지 않아도 바로 쓴다(다시 켜라고 하지 않는다).",
                 _schema({"count": {"type": "integer", "minimum": 1, "description": "쓰는 자리 수(team 의 상한 이하)"},
                          "why": {"type": "string", "minLength": 1, "maxLength": 200, "description": "바꾸는 까닭(한 줄)"}},
                         ["count", "why"]), _safe(set_parallel)),
+        ToolDef("set_limit", "총괄이 설정을 저장하고 바로 쓴다: max_parallel 1~10 · turn_timeout_min 10~240 · "
+                "compact_above_pct 30~90 · warm_minutes 5~240. 턴 시간은 다음 턴부터 쓴다. "
+                "set_parallel은 지금 쓸 자리 수를 상한 안에서 정한다.",
+                _schema({"key": {"type": "string", "enum": ["max_parallel", "turn_timeout_min", "compact_above_pct", "warm_minutes"]},
+                         "value": {"type": "number", "description": "새 값(max_parallel은 정수)"},
+                         "why": {"type": "string", "minLength": 1, "maxLength": 200, "description": "바꾸는 까닭(한 줄)"}},
+                        ["key", "value", "why"]), _safe(set_limit)),
+        ToolDef("set_default", "총괄만 프로젝트 기본 모델 · 세기를 바꾼다. 주지 않은 값은 그대로, 빈 모델은 계정 기본이다. "
+                "make_default=true면 기본 엔진도 바꾼다. 새 역할과 값이 없는 역할의 다음 세션부터 쓴다. 이미 정한 역할은 set_role로 바꾼다.",
+                _schema({"engine": {"type": "string", "enum": ["claude", "codex"]},
+                         "model": _text("모델 목록의 id · 이름표(선택 · 빈 글은 엔진 기본)"),
+                         "effort": {"type": "string", "enum": list(dict.fromkeys((*EFFORTS, *CodexEngine.efforts)))},
+                         "make_default": {"type": "boolean", "description": "이 엔진을 프로젝트 기본 엔진으로 쓴다"},
+                         "why": {"type": "string", "minLength": 1, "maxLength": 200, "description": "바꾸는 까닭(한 줄)"}},
+                        ["engine", "why"]), _safe(set_default)),
         ToolDef("set_role", "역할의 엔진 · 모델 · 세기를 바꾼다(지휘자가 역할 글 머리말을 고친다 · 주지 않은 것은 그대로). 도는 턴은 그대로 두고 "
                 "다음 일부터 쓴다. 지금 값과 고를 수 있는 모델은 team 에 나온다. 총괄 자신 · 쓰기 범위는 바꾸지 못한다(사람이 화면에서).",
                 _schema({"name": role_name,
