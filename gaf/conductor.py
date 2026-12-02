@@ -7895,7 +7895,8 @@ class Conductor(rea_host.ReaHost):
 
         model 을 주면 그 모델에 걸리는 창만 본다(역할의 문 — 2026-11-30: Fable 주간이 Sonnet 역할을 막던 결함). 주지 않으면 엔진
         전체의 보기다(화면 · 알림 · limit 이벤트): 모델마다의 창도 보이되 누구에게 걸리는지(who)를 싣는다. 모르는 창은 어느 쪽에서도
-        사용률로는 보이지 않는다 — 거절(rejected)일 때만 멈춤으로 든다(gaf/limits.py 의 gates).
+        사용률로는 고르지 않는다 — 거절(rejected)일 때만 멈춤으로 든다(gaf/limits.py 의 gates).
+        엔진 전체 보기의 windows_detail 은 관찰한 모든 창을 기본 주간 · 5시간 · 이름 순으로 싣는다.
         """
         now = self.clock()
         best: tuple | None = None
@@ -7913,6 +7914,14 @@ class Conductor(rea_host.ReaHost):
             if best is None or key > best[0]:
                 best = (key, limit, status)
         windows = {name: item.pct for name, item in sorted(observed.items())}
+        if model is None:
+            details = []
+            for name in sorted(observed, key=lambda name: (0 if name == "seven_day" else 1 if name == "five_hour" else 2, name)):
+                item = observed[name]
+                who = WINDOW_WHO.get(name) if limits_mod.per_model(name, engine) else None
+                details.append({"window": name, "label": WINDOW_WORDS.get(name, name), "pct": item.pct,
+                                "status": self._judge(item, now), "who": f"{who} 쓰는 역할" if who else None})
+            marks["windows_detail"] = details
         if best is None:
             return {"window": "seven_day", "pct": None, "status": "unknown", "resets_at": None,
                     "observed_at": None, "source": "unknown", "windows": windows, "label": WINDOW_WORDS["seven_day"], "who": None,
