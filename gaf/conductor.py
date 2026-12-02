@@ -794,9 +794,9 @@ class Conductor(rea_host.ReaHost):
         self._write_state(final=True)
 
     async def check_once(self) -> None:
-        """점검 한 번: 한도 캐시 · 역할 파일 · 기다리는 줄 · 못 쓴 기록을 다시 본다. 모델을 부르지 않는다."""
-        self._check_logs()
+        """점검 한 번: 설정 파일 · 한도 캐시 · 역할 파일 · 기다리는 줄 · 못 쓴 기록을 다시 본다. 모델을 부르지 않는다."""
         self._refresh_hooks_trust()
+        self._check_logs()
         self._refresh_usage_cache()
         self._restore_limits(_read_json(user_dir() / LIMITS_SEEN_FILE), newer_only=True)
         for engine in list(self._limits):
@@ -815,6 +815,26 @@ class Conductor(rea_host.ReaHost):
     @property
     def parallel_count(self) -> int:
         return min(self._parallel["value"], self.parallel_ceiling) if self._parallel else self.parallel_ceiling
+
+    def _apply_live_limits(self, updated: Config) -> None:
+        """사람이 고친 동시 자리 상한만 바로 쓴다. 이미 도는 일은 끊지 않는다."""
+        old, before = self.parallel_ceiling, self.parallel_count
+        ceiling = updated.limits["max_parallel"]
+        if ceiling == old:
+            return
+        self.config.limits["max_parallel"] = ceiling
+        if ceiling > old:
+            self._parallel = None                   # 사람이 올린 상한이 앞의 자리 선택 · 복원 목표보다 앞선다.
+        elif self._parallel:
+            self._parallel["value"] = min(self._parallel["value"], ceiling)
+            if "restore_to" in self._parallel:
+                self._parallel["restore_to"] = min(self._parallel["restore_to"], ceiling)
+        self._machine_healthy_since = None
+        self.store.emit("parallel.changed", before=before, value=self.parallel_count, ceiling=ceiling,
+                        by="사람(gaf.json)", why=f"상한 {old} → {ceiling}")
+        self._poke()
+        self._touch()
+        self._write_state()
 
     @staticmethod
     def _parallel_why_valid(why) -> bool:
@@ -4551,9 +4571,10 @@ class Conductor(rea_host.ReaHost):
                 "상한은 사람이 gaf.json 의 limits.max_parallel 로)")
 
     def _hold_commands(self, config: Config) -> None:
-        """샌드박스 밖에서 도는 명령(일 앞뒤 명령 · 기본 검사)만 새 설정의 것으로 쥔다 — 사람의 믿음이 지키는 것만이다.
+        """샌드박스 밖에서 도는 명령(일 앞뒤 명령 · 기본 검사 · 기본 검토)만 새 설정의 것으로 쥔다 — 사람의 믿음이 지키는 것만이다.
 
-        그 밖의 설정(`bash_deny` · 한도 · 세션 · 총괄 역할 …)은 켤 때 읽은 것을 쓴다: 문에 쓰이는 값이 믿음 없이 도는 중에
+        `limits.max_parallel` 은 고치면 바로 쓴다(1.25.6) — _apply_live_limits 가 따로 반영한다.
+        그 밖의 설정(`bash_deny` · 나머지 한도 · 세션 · 총괄 역할 …)은 켤 때 읽은 것을 쓴다: 문에 쓰이는 값이 믿음 없이 도는 중에
         바뀌지 않게, 그리고 우체국의 한도처럼 켤 때 한 번 쥔 값과 어긋나지 않게(11-16 최종 검수).
         """
         self.config.hooks = {key: list(config.hooks.get(key, [])) for key in ("before_work", "after_work")}
@@ -4581,6 +4602,7 @@ class Conductor(rea_host.ReaHost):
                 self._config_signature = signature
                 self._clear_notice("config:error")
                 self._hold_commands(updated)
+                self._apply_live_limits(updated)
         self._hooks_trusted = not self._hooks_digest or hooks.trusted(self.paths.root) == self._hooks_digest
         if self._hooks_trusted:
             self._clear_notice("hooks:trust")

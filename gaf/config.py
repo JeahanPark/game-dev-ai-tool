@@ -18,7 +18,7 @@ DEFAULTS = {
     "defaults": {"engine": "claude", "model": "sonnet", "effort": "medium", "permission": "default"},
     # 한도 기준은 엔진마다 따로 본다(<엔진>_hold_pct 에서 새 일을 보류 · <엔진>_stop_pct 에서 멈춤).
     # max_hops = 사람의 말 없이 세션끼리 글이 건너갈 수 있는 횟수. 0 = 한도 없음(11-13 사용자 「빼줘」 — 그 전 기본값은 8).
-    # max_parallel 은 상한이다. 지금 쓰는 자리 수는 총괄이 PC 상태를 보고 그 안에서 조절한다.
+    # max_parallel 은 상한이다. 고치면 바로 쓴다(1.25.6). 지금 쓰는 자리 수는 총괄이 PC 상태를 보고 그 안에서 조절한다.
     "limits": {"claude_hold_pct": 95, "claude_stop_pct": 100, "codex_hold_pct": 95, "codex_stop_pct": 100,
                "min_free_mb": 2048, "max_parallel": 10, "max_hops": 0, "turn_timeout_min": 60},
     # compact_above_pct = 문맥 창의 압축 기준(%) · fresh_above_tokens = 토큰 수로도 기준을 둘 때 쓰는 값(0 이면 쓰지 않는다).

@@ -1056,7 +1056,8 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
         ToolDef("reset_role", "역할을 「새로 시작」하게 한다: 인계를 지난-인계로 옮기고 세션을 비운다. 일하는 중이면 안 된다.",
                 _schema({"name": role_name}, ["name"]), _safe(reset_role)),
         ToolDef("set_parallel", "PC 상태(team)를 보고 상한 안에서 동시 자리를 조절한다. 까닭을 적고 사람에게 묻지 않는다. "
-                "줄여도 도는 일은 끝까지 둔다. 상한은 사람이 gaf.json 의 limits.max_parallel 로 정한다.",
+                "줄여도 도는 일은 끝까지 둔다. 상한은 사람이 gaf.json 의 limits.max_parallel 로 정한다 — "
+                "고치면 다시 켜지 않아도 바로 쓴다(다시 켜라고 하지 않는다).",
                 _schema({"count": {"type": "integer", "minimum": 1, "description": "쓰는 자리 수(team 의 상한 이하)"},
                          "why": {"type": "string", "minLength": 1, "maxLength": 200, "description": "바꾸는 까닭(한 줄)"}},
                         ["count", "why"]), _safe(set_parallel)),
