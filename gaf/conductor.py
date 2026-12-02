@@ -100,16 +100,21 @@ INSTRUCTIONS_MAX = 60000                # 넘으면 기본 글만 「파일을 �
 LOGIN_START_WAIT = 5.0                  # 뜰 때 AI 로그인 확인을 기다리는 상한(초) — 넘으면 뜨고, 확인은 뒤에서 끝난다(1.21.0)
 # 출처: https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f
 WIKI_INSTRUCTIONS = """[위키 쓰는 법 — wiki/ · 지휘자가 붙인 글]
-- 문서 자리: 이 프로젝트의 문서는 wiki/에 둔다. 문서를 쓰라는 일은 docs/ 대신 wiki/pages/에 쓴다. 사람이 다른 자리를 정하면 그 말을 따른다.
-- 원본: wiki/raw/는 사람이 넣은 자료다. 읽기만 하고 고치거나 지우거나 옮기지 않는다. 그림은 wiki/raw/assets/에 있다.
-- 페이지: wiki/pages/는 AI가 쓰고 고치는 곳이다. 한 주제 한 페이지로 쓴다. 다른 페이지는 [[페이지 이름]]으로 잇고, 원본을 근거로 쓴 줄에는 [[raw/파일 이름]]으로 출처를 단다.
-- 목록: wiki/index.md는 모든 페이지의 [[링크]]와 한 줄 설명이다. 페이지를 만들거나 지우면 함께 고친다. 찾을 때 먼저 읽는다.
-- 기록: wiki/log.md는 끝에 덧붙이기만 한다. 「## [YYYY-MM-DD] 넣기|묻기|점검 | 제목」에서 해당 작업 하나를 고르고 한두 줄을 적는다.
-- 넣기(사람이 「넣어」): raw의 새 자료 읽기 → 요약 페이지 → 관련 페이지 고치기 → index · log. 앞 내용과 어긋나면 「어긋남:」으로 적는다.
-- 묻기: index.md → 관련 페이지 → 출처를 붙여 답한다. 다시 쓸 만한 답은 새 페이지로 남기고 index · log에 적는다.
-- 점검(사람이 「점검해」): 어긋난 내용 · 낡은 내용 · 아무 데도 이어지지 않은 페이지 · 이름만 나오고 페이지가 없는 것을 찾아 고치거나 적는다.
-- 크기: 위키가 커져 index.md로 찾기 어려우면 사람에게 알린다. 검색 도구는 사람이 정한다.
+- 읽기: 일 글의 목록(wiki/index.md) → 관련 wiki/pages/페이지 → 출처를 확인한다. [[페이지 이름]]과 [[raw/파일 이름]]을 따라 읽는다.
+- wiki/raw/와 그림 wiki/raw/assets/는 읽기만 한다. 위키를 직접 고치지 않는다. 남길 것은 끝 보고의 「위키: …」 줄로 전한다. 총괄은 tell로 위키관리자에게 전한다.
+- 넣기 · 점검은 지휘자가 위키관리자에게 맡긴다. wiki/index.md · wiki/log.md도 지휘자가 쓴다. 사람은 보기만 한다.
 """
+WIKI_WRITER_INSTRUCTIONS = """[위키 쓰기 — 위키관리자 · 12-02: 쓰는 창구 하나]
+- 위키를 혼자 쓴다. 한 주제 한 페이지이며 같은 주제 페이지에 더한다. 맨 위에 「요약: <한 줄>」을 쓴다.
+- 줄마다 「(출처: 사람 · 날짜 · 「원래 말」)」 또는 「(출처: <역할> · <일 번호>)」를 단다. 원본은 [[raw/파일 이름]]으로 잇는다.
+- 어긋나면 덮지 말고 「어긋남: …」, 옛 결정은 지우지 말고 「바뀜(날짜): 옛 → 새」로 남긴다.
+- wiki/raw/는 읽기만 한다. wiki/index.md · wiki/log.md는 고치지 않는다. 지휘자가 쓴다.
+- wiki/pages/늘-지킬-규칙.md는 요약 아래 본문 3000자 안으로 짧게 쓴다.
+"""
+WIKI_ROLE = roles_mod.WIKI_ROLE
+WIKI_INDEX_START = "<!-- gaf:wiki-index:start -->"
+WIKI_INDEX_END = "<!-- gaf:wiki-index:end -->"
+WIKI_NUDGE = "끝 보고에 「위키: …」 또는 「위키: 없음」 줄이 없다 — 한 줄로 답한다"
 CUSTOM_MAX = 20000                      # 범위 하나에 사람이 저장하거나 총괄이 청할 수 있는 글자 수
 CUSTOM_LABELS = {"all": "전체 프로젝트", "project": "이 프로젝트", "role": "이 역할"}
 # 다시 뜨며 버린 승인 대기 청을 사람 · 총괄에게 알릴 때 붙이는 이름(11-23 사용자: 청이 말없이 사라졌다)
@@ -143,7 +148,7 @@ COMPACT_KEEP = ("team/{role}/인계.md 에 적은 것({handoff_items}) · "
 STATE_RETRY = (0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 15.0, 30.0)     # state.json 을 못 썼을 때 다시 써 보는 간격(초) — 끝 값에서 머문다
 ASK_PENDING_MAX = 10                    # 답을 기다리는 물음 · 커밋 · 푸시 · 기본 검사 · Custom 승인 카드의 합계 한도
 # 총괄이 아닌 역할의 세션도 치는 명령(글 보내기 · 누가 있는지 보기 · 맡은 일 안에서 레퍼런스 조사 청하기 — 1.16.0) — 나머지는 총괄만 쓴다
-ROLE_COMMANDS = ("send", "team", "research")
+ROLE_COMMANDS = ("send", "team", "research", "owner")
 TEAM_COMMANDS = ("assign", "result")
 LEAD_ONLY = ("오류: 이 명령은 총괄만 쓴다 — 필요한 것은 보고(마지막 답)에 적는다. 다른 역할 · 총괄에게 할 말은 "
              '`SendMessage <받는 이> "<글>"` 로 보낸다')
@@ -528,6 +533,7 @@ class Conductor(rea_host.ReaHost):
         self._idle_slots_sent = False
         self._idle_slots_letter: str | None = None
         self._review_waiters: dict[str, asyncio.Future] = {}   # 검토 글 번호 → 그 글을 기다리는 고리다.
+        self._team_queues: dict[str, deque] = {}
         self._decisions: dict[str, dict[str, Any]] = {}
         self._decision_n = 0
         self._limits: dict[str, dict[str, limits_mod.Limit]] = {}      # 엔진 → 창 → 관찰
@@ -597,6 +603,13 @@ class Conductor(rea_host.ReaHost):
         self._research_answers: dict[str, dict] = {}     # 역할의 일이 기다리는 승인 카드 번호 → 답(1.16.0)
         self._research_results: dict[str, dict] = {}     # 역할의 일이 기다리는 조사의 배경 일 번호 → 끝 알림 글
         self._job_since: dict[str, float] = {}
+        # 12-02: 묶음과 원본 지문을 저장해 다시 떠도 같은 자료를 거듭 넣지 않는다.
+        self._wiki = {"pending": [], "raw": {}, "repairs": [], "reviewed": {},
+                      "review_day": "", "conflicts": "", "idle_since": None}
+        self._wiki_raw_bootstrap = True           # 12-02: 처음 켠 기존 위키의 원본을 전부 다시 넣지 않는다.
+        self._wiki_page_cache: dict | None = None # 12-02: 바뀌지 않은 페이지의 읽기와 계산을 되풀이하지 않는다.
+        self._wiki_lock = asyncio.Lock()
+        self._wiki_timer: asyncio.TimerHandle | None = None
 
     # ================================================================== 켜고 끄기
     @property
@@ -615,6 +628,7 @@ class Conductor(rea_host.ReaHost):
             return
         self.paths.ensure()
         self._started, self._closing = True, False
+        self._team_queues.clear()                # 팀 줄은 아래 _recover에서 우편과 일 기록으로 다시 만든다.
         self._update = None
         self._update_shutdown_sent = False
         self._clear_notice("update")
@@ -646,6 +660,7 @@ class Conductor(rea_host.ReaHost):
             self._compactions.clear()
             self._compaction_threshold = self.config.session["compact_above_pct"]
         if not self._memo_loaded:
+            self._restore_wiki(previous.get("wiki"))
             self._restore_held(previous.get("held"), previous.get("human_no"))
             self._restore_parallel(previous.get("parallel"))
             if previous.get("parallel_restore_migrated") is not True:
@@ -675,6 +690,8 @@ class Conductor(rea_host.ReaHost):
         kept = previous.get("artifacts")
         self._artifacts = [item for item in kept if isinstance(item, dict)][:50] if isinstance(kept, list) else []
         self._restore_limits(previous.get("limit_seen"))
+        if roles_mod.ensure_wiki_role(self.paths, self.config):
+            self._system_chat("지휘자: 위키가 있어 위키관리자 역할을 만들었다")
         self._reload_roles(announce=False)
         # 로그인 확인은 뜨는 것을 오래 붙잡지 않는다 — 보통 1초 안에 끝난다(이 PC 실측 0.07 · 0.25초). 확인 명령이 멈추면
         # (한 번의 기다림이 30초다) 뜨기를 기다리는 쪽이 「뜨지 않았다」고 끝내므로, 상한까지만 기다리고 나머지는 뒤에서 끝낸다.
@@ -690,6 +707,9 @@ class Conductor(rea_host.ReaHost):
         self._refresh_usage_cache()
         self._recover()
         self._recover_blocked()
+        self._wiki_recover()
+        self._wiki_maintain()
+        await self._wiki_check()
         self._program_updated(previous)
         watches = self._restore_jobs(previous.get("jobs"))
         shutil.rmtree(self.paths.state_dir / "research" / "tmp", ignore_errors=True)     # 꺼지며 중단된 조사가 일하던 폴더
@@ -740,10 +760,11 @@ class Conductor(rea_host.ReaHost):
         if not self._started or self._closing:
             return
         self._closing = True
-        for handle in (self._update_timer, self._update_check):
+        for handle in (self._update_timer, self._update_check, self._wiki_timer):
             if handle is not None:
                 handle.cancel()
         self._update_timer = self._update_check = None
+        self._wiki_timer = None
         if self._login_task is not None:
             self._login_task.cancel()          # 스레드에서 도는 확인 명령은 제 시간 한도로 끝난다 — 여기서는 기다리지 않는다
             with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -821,6 +842,7 @@ class Conductor(rea_host.ReaHost):
         self._check_update()
         self._check_engines()
         self._check_idle_slots()
+        await self._wiki_check()
         self._poke()
         self._touch()
 
@@ -834,6 +856,7 @@ class Conductor(rea_host.ReaHost):
 
     def _apply_live_limits(self, updated: Config, *, by="사람(gaf.json)") -> None:
         """자리 상한 · 턴 시간 · 압축 기준 · 잇기 시간을 바로 쓴다. 이미 도는 일은 끊지 않는다."""
+        self.config.limits["team_size"] = updated.limits["team_size"]
         for key in ("turn_timeout_min", "compact_above_pct", "warm_minutes"):
             section = LIVE_LIMITS[key][0]
             getattr(self.config, section)[key] = getattr(updated, section)[key]
@@ -1157,6 +1180,7 @@ class Conductor(rea_host.ReaHost):
         """지난 실행의 뒷정리(설계 §6.6): 돌던 일은 중단으로, 확인 안 된 글은 다시 줄에."""
         assert self.post is not None
         pending = self.post.pending()
+        self._team_queues.clear()
         waiting_ids = {letter.id for letter in pending}
         interrupted: list[dict] = []
         # 화면에 보일 최근 일만 읽으면, 더 오래 도는 일을 복구에서 빠뜨린다.
@@ -1169,7 +1193,8 @@ class Conductor(rea_host.ReaHost):
             status = record.get("status")
             if status == "running" or (status == "queued" and record.get("letter") not in waiting_ids):
                 self._close_record(record, "interrupted", "지휘자가 꺼졌다 켜지면서 중단됐다")
-                interrupted.append(record)
+                if record.get("from") != NOTICE or record.get("role") != WIKI_ROLE:
+                    interrupted.append(record)
         for letter in pending:
             if letter.kind == "review":
                 self.post.fail(letter.id, "지휘자가 다시 떴다")
@@ -1181,6 +1206,19 @@ class Conductor(rea_host.ReaHost):
                 if record is None or record.get("status") != "queued":
                     self.post.fail(letter.id, "일 기록이 없거나 이미 끝났다")
                     continue
+                if record.get("team_pending"):
+                    team = record["team"]
+                    self._titles[record["id"]] = str(record.get("title") or "")
+                    self._team_queues.setdefault(team, deque()).append(letter)
+                    continue
+                if record.get("team"):
+                    # 팀 줄에서 배정된 글은 원래 우편 번호를 유지한다. 받는 이는 일 기록으로 복원한다.
+                    w = self._workers.get(record["role"])
+                    if w is not None:
+                        letter = replace(letter, to=w.name, body=self._task_body(record["id"], w.role, record["title"],
+                            record["brief"], record["done_when"], record.get("check", ""), review=record.get("review"),
+                            review_files=record.get("review_files"), expect=record.get("expect"),
+                            tools=record.get("tools"), files=record.get("files")))
             if w is None or w.role.off:
                 why = "받는 역할이 없거나 꺼져 있다"
                 self.post.fail(letter.id, why)
@@ -1189,17 +1227,309 @@ class Conductor(rea_host.ReaHost):
                 self._notice(f"post:{letter.id}", "warn", f"글 {letter.id}({letter.sender} → {letter.to})을 전하지 못했다: {why}")
                 continue
             try:
-                letter = self.post.requeue(letter.id)
+                if not record or not record.get("team"):
+                    self.post.requeue(letter.id)
             except PostError as exc:
                 self.post.fail(letter.id, str(exc))
                 continue
             if record is not None:
                 self._titles[record["id"]] = str(record.get("title") or "")
             self._enqueue(w, letter)
+        self._dispatch_teams()
         if interrupted:
             names = ", ".join(f"{r.get('id')}({r.get('role')} · {_brief(r.get('title'), 40)})" for r in interrupted)
             self._system_chat(f"지휘자가 다시 떴다. 중단된 일: {names}. 필요하면 다시 맡긴다.")
             self._lead_memo.append(f"지휘자가 꺼졌다 켜지면서 이 일들이 중단됐다: {names}. 사람이 다시 하라고 하기 전에는 다시 맡기지 않는다.")
+
+    def _wiki_enabled(self) -> bool:
+        return (self.paths.root / "wiki/index.md").is_file()
+
+    def _wiki_recover(self) -> None:
+        """12-02: 꺼지며 끊긴 묶음만 다시 모으고 이미 맡긴 항목은 중복하지 않는다."""
+        if not self._wiki_enabled():
+            return
+        records = [r for r in self.store.list_tasks(limit=1 << 30)
+                   if r.get("role") == WIKI_ROLE and r.get("from") == NOTICE and isinstance(r.get("wiki_items"), list)]
+        sent = {item["id"] for r in records if r.get("status") != "interrupted"
+                for item in r["wiki_items"] if isinstance(item, dict) and isinstance(item.get("id"), str)}
+        pending = [row for row in self._wiki["pending"] if row.get("id") not in sent]
+        seen = sent | {row.get("id") for row in pending}
+        for record in records:
+            if record.get("status") != "interrupted":
+                continue
+            for row in record["wiki_items"]:
+                if (isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"] not in seen
+                        and all(isinstance(row.get(k), str) for k in ("text", "role", "task"))
+                        and type(row.get("at")) in (int, float) and math.isfinite(row["at"])):
+                    pending.append(row)
+                    seen.add(row["id"])
+        self._wiki["pending"] = sorted(pending, key=lambda row: row["at"])
+
+    def _restore_wiki(self, saved) -> None:
+        """12-02: 옛 상태에는 위키가 없으므로 맞는 값만 잇는다."""
+        if not isinstance(saved, dict):
+            return
+        for key in ("raw", "reviewed"):
+            if isinstance(saved.get(key), dict):
+                self._wiki[key] = saved[key]
+        if isinstance(saved.get("raw"), dict):
+            self._wiki_raw_bootstrap = False
+        for key in ("review_day", "conflicts"):
+            if isinstance(saved.get(key), str):
+                self._wiki[key] = saved[key]
+        self._wiki["repairs"] = [s for s in saved.get("repairs", []) if isinstance(s, str)] if isinstance(saved.get("repairs"), list) else []
+        pending = saved.get("pending")
+        if isinstance(pending, list):
+            self._wiki["pending"] = [row for row in pending if isinstance(row, dict) and isinstance(row.get("text"), str)
+                                      and type(row.get("at")) in (int, float) and math.isfinite(row["at"])
+                                      and all(isinstance(row.get(key), str) for key in ("role", "task"))]
+        moment = saved.get("idle_since")
+        if type(moment) in (int, float) and math.isfinite(moment):
+            self._wiki["idle_since"] = min(moment, self.clock())
+
+    def _wiki_add(self, text: str, *, role=NOTICE, task="") -> None:
+        if not self._wiki_enabled() or not text.strip():
+            return
+        text = text.strip()
+        for start in range(0, len(text), TEXT_MAX - 10000):
+            self._wiki["pending"].append({"id": secrets.token_hex(12), "text": text[start:start + TEXT_MAX - 10000],
+                                          "role": role, "task": task, "at": self.clock()})
+        self._wiki_schedule()
+        self._touch()
+
+    def _wiki_schedule(self) -> None:
+        """12-02: 주기 점검의 시각과 무관하게 첫 항목 뒤 60초에 묶는다."""
+        if self._wiki_timer is not None or self._closing or not self._started or not self._wiki["pending"]:
+            return
+        delay = max(0, self._wiki["pending"][0]["at"] + 60 - self.clock())
+        def ready():
+            self._wiki_timer = None
+            if not self._closing:
+                self._spawn(self._wiki_check())
+        self._wiki_timer = asyncio.get_running_loop().call_later(delay, ready)
+
+    @staticmethod
+    def _wiki_lines(text: str) -> list[str]:
+        return re.findall(r"^위키:[ \t]*(.*)$", text, re.MULTILINE)
+
+    def _wiki_collect(self, text: str, *, role: str, task="") -> None:
+        for line in self._wiki_lines(text):
+            if line.strip() and line.strip() != "없음":
+                self._wiki_add(line, role=role, task=task)
+
+    def _wiki_decision(self, decision: dict, answers: dict) -> None:
+        date = self._iso()[:10]
+        questions = " · ".join(str(q.get("question", "")) for q in decision.get("questions", []))
+        body = " · ".join(f"{q}: {a}" for q, a in answers.items())
+        self._wiki_add(f"결정(사람 · {date}) — 물음: {questions or decision.get('first', '')}\n답: {body}",
+                       role="사람", task=decision["id"])
+
+    def _wiki_safe(self, path: Path) -> bool:
+        """12-02: 위키 자동 쓰기와 읽기가 연결을 따라 밖으로 새지 않게 한다."""
+        try:
+            root = self.paths.root.resolve()
+            if not path.resolve().is_relative_to(root / "wiki"):
+                return False
+            return all(not p.is_symlink() and not p.is_junction()
+                       for p in (path, *path.parents) if p != root and p.is_relative_to(root))
+        except OSError:
+            return False
+
+    def _wiki_files(self, folder: str) -> list[Path]:
+        base = self.paths.root / "wiki" / folder
+        found = []
+        if not self._wiki_safe(base):
+            return found
+        for directory, dirs, files in os.walk(base, followlinks=False):
+            here = Path(directory)
+            dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not (folder == "raw" and here == base and d == "서랍")
+                             and self._wiki_safe(here / d))
+            found.extend(here / f for f in sorted(files) if not f.startswith(".") and self._wiki_safe(here / f)
+                         and (folder != "pages" or Path(f).suffix.lower() == ".md"))
+        return found
+
+    def _wiki_pages(self) -> dict[str, str]:
+        return self._wiki_page_state()["pages"]
+
+    def _wiki_page_state(self) -> dict:
+        """12-02: 경로 · 시각 · 크기가 같으면 본문과 서명 · 어긋남 계산을 재사용한다."""
+        base = self.paths.root / "wiki/pages"
+        paths = self._wiki_files("pages")
+        files = {p.relative_to(base).as_posix(): _file_sig(p) for p in paths}
+        if self._wiki_page_cache is None or self._wiki_page_cache["files"] != files:
+            pages = {p.relative_to(base).as_posix(): self._read_instruction(p) for p in paths}
+            self._wiki_page_cache = {"files": files, "pages": pages, "signature": self._wiki_signature(pages),
+                                     "conflicts": self._wiki_conflicts(pages)}
+        return self._wiki_page_cache
+
+    @staticmethod
+    def _wiki_summary(text: str) -> str:
+        match = re.search(r"^요약:[ \t]*(\S[^\r\n]*)", text, re.MULTILINE)
+        return match[1].strip() if match else ""
+
+    @staticmethod
+    def _wiki_signature(pages: dict) -> dict:
+        return {name: hashlib.sha256(text.encode("utf-8")).hexdigest() for name, text in pages.items()}
+
+    @staticmethod
+    def _wiki_conflicts(pages: dict) -> tuple[int, str]:
+        lines = [f"{name}:{line}" for name, text in sorted(pages.items()) for line in text.splitlines() if "어긋남:" in line]
+        return len(lines), hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest() if lines else ""
+
+    def _wiki_rules(self) -> tuple[str, str]:
+        path = self.paths.root / "wiki/pages/늘-지킬-규칙.md"
+        if not self._wiki_enabled() or not self._wiki_safe(path):
+            return "", ""
+        raw = self._read_instruction(path)
+        lines = raw.splitlines()
+        summary = next((i for i, line in enumerate(lines) if line.startswith("요약:")), -1)
+        body = "\n".join(lines[summary + 1:]).strip()
+        short = body[:3000]
+        if len(body) > 3000:
+            short += "\n뒤는 줄였다 — 위키관리자에게 줄이라고 알린다"
+        return short, raw
+
+    def _wiki_maintain(self, title: str | None = None) -> None:
+        """12-02: 목록과 기록, 형식 점검은 모델을 부르지 않는다."""
+        if not self._wiki_enabled():
+            return
+        index = self.paths.root / "wiki/index.md"
+        log = self.paths.root / "wiki/log.md"
+        if not self._wiki_safe(index) or (title is not None and not self._wiki_safe(log)):
+            self._notice("wiki-path", "warn", "위키 목록 · 기록에 연결 경로가 있어 자동 쓰기를 멈췄다")
+            return
+        try:
+            pages = self._wiki_pages()
+            original = index.read_bytes().decode("utf-8")
+            newline = "\r\n" if "\r\n" in original else "\n"
+            entries = [f"[[{name[:-3]}]] — {self._wiki_summary(text) or '(요약 없음)'}" for name, text in sorted(pages.items())]
+            block = newline + newline.join(entries or ["(아직 없음)"]) + newline
+            head, marker, tail = original.partition(WIKI_INDEX_START)
+            _, end, rest = tail.partition(WIKI_INDEX_END)
+            if marker and end:
+                updated = head + marker + block + end + rest
+            else:
+                updated = original + newline + "## 지휘자가 쓰는 목록" + newline + WIKI_INDEX_START + block + WIKI_INDEX_END + newline
+            if updated != original:
+                _atomic_text(index, updated)
+            # 12-02: 시작 때는 목록과 점검만 하고 일의 끝에만 반영 기록을 남긴다.
+            if title is not None:
+                with log.open("a", encoding="utf-8", newline="\n") as stream:
+                    stream.write(f"\n## [{self._iso()[:10]}] 반영 | {' '.join(title.split())}\n")
+            issues, names = [], {}
+            targets = {name[:-3].casefold() for name in pages} | {Path(name).stem.casefold() for name in pages}
+            for name, text in sorted(pages.items()):
+                if not self._wiki_summary(text):
+                    issues.append(f"요약 줄 없음 — wiki/pages/{name}")
+                key = re.sub(r"[\s_-]", "", Path(name).stem).casefold()
+                names.setdefault(key, []).append(name)
+            for group in names.values():
+                if len(group) > 1:
+                    issues.append("중복 이름 — " + " · ".join(group))
+            for name, text in {"index.md": updated, **{"pages/" + n: t for n, t in pages.items()}}.items():
+                for link in re.findall(r"\[\[([^\]\n]+)\]\]", text):
+                    target = link.split("|", 1)[0].split("#", 1)[0].strip()
+                    if not target:
+                        continue
+                    page = target.removeprefix("pages/").removesuffix(".md").casefold()
+                    candidates = [self.paths.root / "wiki" / target, self.paths.root / "wiki" / Path(name).parent / target]
+                    if page not in targets and not any(self._wiki_safe(p) and p.is_file() for p in candidates):
+                        issues.append(f"없는 페이지 [[{target}]] — wiki/{name}")
+            if "뒤는 줄였다" in self._wiki_rules()[0]:
+                issues.append("늘 지킬 규칙 본문을 3000자 안으로 줄인다")
+            for issue in dict.fromkeys(issues):
+                if issue not in self._wiki["repairs"]:
+                    self._wiki_add("고침: " + issue)
+            self._wiki["repairs"] = list(dict.fromkeys(issues))
+            self._touch()
+        except (OSError, UnicodeError) as exc:
+            self._notice("wiki-io", "warn", f"위키 목록 · 기록을 쓰지 못했다({type(exc).__name__})")
+
+    async def _wiki_check(self) -> None:
+        """12-02: 새 원본은 자주 모으고 판단 점검은 바뀐 위키에만 맡긴다."""
+        if not self._wiki_enabled() or self._closing or self._wiki_lock.locked():
+            return
+        async with self._wiki_lock:
+            references = ""
+            if self._wiki_raw_bootstrap:
+                references = "\n".join(self._wiki_pages().values())
+                log = self.paths.root / "wiki/log.md"
+                if self._wiki_safe(log):
+                    references += "\n" + self._read_instruction(log)
+            for path in self._wiki_files("raw"):
+                signature = _file_sig(path)
+                key = self._rel(path)
+                if signature is not None and self._wiki["raw"].get(key) != list(signature):
+                    names = (path.relative_to(self.paths.root / "wiki/raw").as_posix(), path.name, path.stem)
+                    # 12-02: 최초 대조에서 언급된 원본만 넣은 것으로 기록하고 다음 변경은 그대로 받는다.
+                    if not self._wiki_raw_bootstrap or not any(name in references for name in names):
+                        self._wiki_add("넣기: " + key)
+                    self._wiki["raw"][key] = list(signature)
+                    self._touch()
+            self._wiki_raw_bootstrap = False
+            w = self._workers.get(WIKI_ROLE)
+            if w is None or w.role.off:
+                return
+            if w.busy or w.queue:
+                self._wiki["idle_since"] = self.clock()
+                return
+            if self._wiki["idle_since"] is None:
+                self._wiki["idle_since"] = self.clock()
+            pending = self._wiki["pending"]
+            if pending:
+                if self.clock() - pending[0]["at"] < 60:
+                    self._wiki_schedule()
+                    return
+                # 12-02: 한 일의 글 상한을 지키며 남은 항목은 다음 묶음으로 잇는다.
+                lines, count, size = [], 0, 0
+                for row in pending:
+                    line = f"{row['text']}\n(출처: {row['role']} · {row['task'] or '자동'} · {self._iso(row['at'])})"
+                    if size + len(line) > TEXT_MAX - 6000:
+                        break
+                    lines.append(line)
+                    size += len(line) + 2
+                    count += 1
+                if not count:
+                    return
+                result = await self.assign(WIKI_ROLE, f"위키 반영 {count}건", "\n\n".join(lines),
+                                           _wiki_job=True, _wiki_items=pending[:count])
+                if result.get("ok"):
+                    del pending[:count]
+                    if self._wiki_timer is not None:
+                        self._wiki_timer.cancel()
+                        self._wiki_timer = None
+                    self._touch()
+                return
+            pages = self._wiki_page_state()
+            signature = pages["signature"]
+            conflicts, mark = pages["conflicts"]
+            day = self._iso()[:10]
+            crowded = conflicts >= 3 and mark != self._wiki["conflicts"]
+            resting = (self.clock() - self._wiki["idle_since"] > 1800 and day != self._wiki["review_day"]
+                       and signature != self._wiki["reviewed"])
+            if crowded or resting:
+                result = await self.assign(WIKI_ROLE, "위키 점검", "어긋남 · 낡은 내용 · 이어지지 않은 페이지를 점검한다. 근거를 확인하고 고친다.",
+                                           _wiki_job=True)
+                if result.get("ok"):
+                    self._wiki.update(review_day=day, conflicts=mark)
+                    self._touch()
+
+    async def _wiki_report(self, w, letter, record, out, before) -> None:
+        """12-02: 마지막 답에서 빠진 위키 줄은 파일을 바꾼 일에만 한 번 묻는다."""
+        if not self._wiki_enabled() or w.role.lead or w.name == WIKI_ROLE:
+            return
+        text = out.text
+        if (not self._wiki_lines(text) and not record.get("wiki_nudged") and out.got_result and out.ok
+                and not out.error and not w.stop_requested and not self._closing
+                and await self._changed_files(w, record, out, before)):
+            record["wiki_nudged"] = True
+            self.store.write_task(record)
+            extra = await self._turn(w, letter, WIKI_NUDGE, [])
+            out.absorb(extra)
+            out.wrote.update(extra.wrote)
+            if extra.got_result:
+                text = extra.text
+        record["wiki_lines"] = self._wiki_lines(text)
 
     # ================================================================== 역할
     @property
@@ -1387,6 +1717,7 @@ class Conductor(rea_host.ReaHost):
             if not (self._outside.get(name) or {}).get("blocked") and name in self._workers:
                 self._workers[name].wake.set()
         self._ensure_account_loop()
+        self._dispatch_teams()
 
     def _refresh_folders(self) -> None:
         """떠 있는 동안 고친 이름 선언(gaf.json 의 folders)을 다시 읽는다 — 선언은 권한이 아니라(짝이 권한이다) 믿음 절차 없이 바로 듣는다.
@@ -1707,17 +2038,191 @@ class Conductor(rea_host.ReaHost):
         if self._team_roles()[under].off:
             return "under: 꺼 둔 역할은 팀장으로 두지 않는다"
         found = self._team_roles()
+        members = [r for r in found.values() if r.under == under and r.name != name]
+        if len(members) >= self.config.limits["team_size"] and not (name in found and found[name].under == under):
+            text = "팀원이 상한 — 일을 쪼개 files 로 겹침을 줄이고, 큰 읽기를 줄인다"
+            if self.post is not None:
+                self._lead_notice(text, ref=f"team-size:{under}", to=under)
+            return text
         if any(not role.off and not role.lead and role.under == name and not self._under_error(member, name, found)
                for member, role in found.items()):
             return "팀원을 둔 팀장은 팀원으로 붙이지 않는다(한 층만)"
         return ""
+
+    def _file_pattern(self, pattern: str) -> str:
+        """상대 · 절대 경로와 구분자를 같은 꼴로 견준다."""
+        return scope.norm(pattern.replace("\\", "/"), self.paths.root)[1].replace("\\", "/")
+
+    def _pattern_contains(self, allowed: str, wanted: str) -> bool:
+        """글롭 전체가 범위 안임을 확인한다. 표본 파일만 맞는 것으로 통과시키지 않는다."""
+        allowed, wanted = self._file_pattern(allowed), self._file_pattern(wanted)
+        if not re.search(r"[*?\[]", allowed):
+            if (self.paths.root / allowed).is_dir():
+                allowed = allowed.rstrip("/") + "/**"
+        if not re.search(r"[*?\[]", wanted) and (self.paths.root / wanted).is_dir():
+            wanted = wanted.rstrip("/") + "/**"
+        left, right = scope._case(allowed).split("/"), scope._case(wanted).split("/")
+
+        @functools.lru_cache(None)
+        def covers(i, j):
+            if i == len(left):
+                return j == len(right)
+            if left[i] == "**":
+                return i == len(left) - 1 or covers(i + 1, j) or (j < len(right) and covers(i, j + 1))
+            if j == len(right) or right[j] == "**":
+                return False
+            segment = (left[i] == right[j] or left[i] == "*"
+                       or not re.search(r"[*?\[]", right[j]) and scope.glob_match(right[j], left[i]))
+            return bool(segment and covers(i + 1, j + 1))
+        return covers(0, 0)
+
+    def _files_error(self, role: Role, files) -> str:
+        if files is None:
+            return ""
+        if (not isinstance(files, list) or len(files) > 30
+                or not all(isinstance(p, str) and p.strip() and not any(ord(c) < 32 for c in p) for p in files)):
+            return "files 는 고칠 파일 · 폴더 글롭 0~30개의 목록으로 준다"
+        for path in files:
+            try:
+                allowed = any(self._pattern_contains(pattern, path) for pattern in role.write)
+                if not re.search(r"[*?\[]", path):
+                    allowed = allowed and scope.can_write(path, role.write, self.paths.root)[0]
+                if ".." in path.replace("\\", "/").split("/"):
+                    allowed = False
+            except (OSError, ValueError, RuntimeError):
+                allowed = False
+            if not allowed:
+                return f"files: 「{role.name}」의 쓰기 범위 밖이거나 포함을 확인할 수 없다 — {_brief(path, 80)}"
+        return ""
+
+    def owner(self, files) -> dict:
+        if (not isinstance(files, list) or not files or len(files) > 30
+                or not all(isinstance(p, str) and p.strip() and not any(ord(c) < 32 for c in p) for p in files)):
+            return {"ok": False, "error": "files 는 파일 경로 1~30개의 목록으로 준다"}
+        rows = []
+        for path in files:
+            try:
+                normalized = self._file_pattern(path)
+                scores = {}
+                for name, role in self.roles.items():
+                    if role.lead or name == WIKI_ROLE:
+                        continue
+                    for pattern in role.write:
+                        pattern = self._file_pattern(pattern)
+                        literal = re.split(r"[*?\[]", pattern, maxsplit=1)[0]
+                        match = (scope.glob_match(normalized, pattern) if literal != pattern
+                                 or (self.paths.root / pattern).is_dir() else scope._case(normalized) == scope._case(pattern))
+                        if match:
+                            scores[name] = max(scores.get(name, -1), len(literal))
+                best = max(scores.values(), default=-1)
+                owners = []
+                for name in sorted(n for n, score in scores.items() if score == best):
+                    w = self._workers[name]
+                    owners.append({"role": name, "busy": w.busy, "task": w.task_id,
+                                   "under": self.team_under(name)})
+                rows.append({"file": path, "owners": owners})
+            except (OSError, ValueError, RuntimeError):
+                return {"ok": False, "error": "파일 경로를 확인할 수 없다"}
+        return {"ok": True, "files": rows}
+
+    def _team_candidates(self, team, files=None, expect=None) -> list[_Worker]:
+        return [self._workers[name] for name in self.team_members(team)
+                if not self._files_error(self.roles[name], files)
+                and all(scope.can_write(p, self.roles[name].write, self.paths.root)[0] for p in expect or [])]
+
+    def _file_owner_lines(self, role: Role, files) -> list[str]:
+        """폴더 · 글롭은 파일 이름만 펼친다. 본문은 읽지 않고 안내 다섯 줄에서 멈춘다."""
+        def paths():
+            for pattern in files:
+                path = self.paths.root / pattern
+                prefix = re.split(r"[*?\[]", path.as_posix(), maxsplit=1)[0]
+                if prefix != path.as_posix():
+                    base = Path(prefix.rsplit("/", 1)[0])
+                    matches = base.glob(path.as_posix()[len(base.as_posix().rstrip("/")) + 1:])
+                elif path.is_dir():
+                    matches = path.rglob("*")
+                else:
+                    yield pattern
+                    continue
+                try:
+                    for candidate in matches:
+                        if candidate.is_file():
+                            yield self._file_pattern(candidate.as_posix())
+                except OSError:
+                    continue
+
+        lines, seen = [], set()
+        for path in paths():
+            if scope._case(path) in seen:
+                continue
+            seen.add(scope._case(path))
+            rows = self.owner([path]).get("files", [])
+            owners = rows[0]["owners"] if rows else []
+            if not owners or role.name in {o["role"] for o in owners}:
+                continue
+            names = " · ".join(o["role"] for o in owners)
+            contacts = " · ".join(dict.fromkeys(o["under"] or o["role"] for o in owners))
+            lines.append(_brief(f"{path}: 이 파일의 주인은 「{names}」 — 고치기 전에 그 역할(팀이면 그 팀장)에게 알린다(「{contacts}」).", 200))
+            if len(lines) == 5:
+                break
+        return lines
+
+    def _team_pick(self, members, brief, after) -> _Worker | None:
+        idle = {w.name: w for w in members if not w.busy and not w.queue and not self._is_held(w)}
+        previous = re.findall(r"이어서\s+(t-[\w-]+)", brief) + list(after or [])
+        for task in previous:
+            record = self._read_task(task)
+            if record and record.get("role") in idle:
+                return idle[record["role"]]
+            if record and record.get("status") == "done":
+                finishing = next((w for w in members if w.name == record.get("role") and w.task_id == task), None)
+                if finishing is not None:
+                    return None                 # 결과 기록 뒤 뒷정리까지 끝나면 같은 팀원이 먼저 받는다.
+        return min(idle.values(), key=lambda w: (w.idle_since, w.name), default=None)
+
+    def _dispatch_teams(self) -> None:
+        if self._closing or self.post is None:
+            return
+        for team, queue in list(self._team_queues.items()):
+            manager = self._workers.get(team)
+            if manager is None or manager.role.off or self._is_held(manager) or manager.busy and manager.stop_requested:
+                continue
+            for letter in list(queue):
+                record = self._read_task(letter.ref)
+                if record is None or record.get("status") != "queued":
+                    queue.remove(letter)
+                    continue
+                if self._after_pending(letter, notify=True):
+                    continue
+                members = self._team_candidates(team, record.get("files"), record.get("expect"))
+                worker = self._team_pick(members, record["title"] + "\n" + record["brief"], record.get("after"))
+                if worker is None:
+                    continue
+                body = self._task_body(record["id"], worker.role, record["title"], record["brief"], record["done_when"],
+                                       record.get("check", ""), review=record.get("review"), review_files=record.get("review_files"),
+                                       expect=record.get("expect"), tools=record.get("tools"), files=record.get("files"))
+                record.update(role=worker.name, team_pending=False)
+                self.store.write_task(record)
+                queue.remove(letter)
+                self.store.emit("task.assigned", role=worker.name, task=record["id"], team=team)
+                self._enqueue(worker, replace(letter, to=worker.name, body=body))
+            if not queue:
+                self._team_queues.pop(team, None)
+
+    def team_queues(self) -> dict:
+        return {team: [{"id": letter.ref, "title": self._titles.get(letter.ref, ""), "status": "queued",
+                       "reason": ("앞선 일이 끝나기를 기다림" if self._after_pending(letter) else "팀원이 비기를 기다림")}
+                       for letter in queue] for team, queue in self._team_queues.items() if queue}
 
     def _team_overlap(self, name) -> str:
         under = self.team_under(name)
         if under is None:
             return ""
         def globs(member):
-            return [g for g in self.roles[member].write if g.replace('\\', '/') != f"team/{member}/**"]
+            # 12-02: 팀의 겹침 안내도 위키 담당의 범위를 다른 역할과 견주지 않는다.
+            root = self.paths.root.as_posix().casefold().rstrip("/") + "/"
+            return [g for g in self.roles[member].write if g.replace('\\', '/') != f"team/{member}/**"
+                    and not posixpath.normpath(g.replace('\\', '/')).casefold().removeprefix(root).startswith("wiki/")]
         def prefix(glob):
             return scope._case(re.split(r"[*?\[]", glob.replace('\\', '/'), maxsplit=1)[0])
         for member in self.team_members(under):
@@ -2124,18 +2629,25 @@ class Conductor(rea_host.ReaHost):
 
     async def assign(self, role, title, brief, *, done_when: str = "", check=_UNSET, check_rounds=3,
                      check_timeout_min=_UNSET, check_shell=_UNSET, review=_UNSET, review_files=_UNSET, review_brief=_UNSET,
-                     review_keep_going=_UNSET, expect=None, default_review=True, tools=None, after=None, sender: str | None = None) -> dict:
+                     review_keep_going=_UNSET, expect=None, default_review=True, tools=None, after=None, files=None, sender: str | None = None,
+                     _wiki_job=False, _wiki_items=None) -> dict:
         """일을 만들어 역할의 줄에 넣는다. sender 가 None 이면 사람이 직접 맡긴 것이다.
 
         default_review=False 는 이 일에서 기본 검토(`gaf.json` 의 reviews)를 뺀다 — 사람만 뺀다. 총괄(AI)이 검토를 붙일지
         정하지 않게 한 것이 기본 검토다(사용자 11-20).
         """
-        denied = self.command_error("assign", sender)
+        # 12-02: 자동 위키 일도 같은 줄에 넣되 사람의 새 말이나 총괄 지시로 세지 않는다.
+        if _wiki_job:
+            sender = NOTICE
+        denied = "" if _wiki_job else self.command_error("assign", sender)
         if denied:
             return {"ok": False, "error": denied.removeprefix("오류: ")}
-        if sender is not None and sender != self.lead_name:
+        team = None
+        if sender is not None and sender != self.lead_name and not _wiki_job:
             members = self.team_members(sender)
-            if str(role or "").strip() not in members:
+            if str(role or "").strip() in (sender, "@팀"):
+                team = sender
+            elif str(role or "").strip() not in members:
                 return {"ok": False, "error": "제 팀원에게만 맡긴다 — 팀원: " + (", ".join(members) or "없음")}
             if any(value is not _UNSET for value in (check, check_shell, check_timeout_min, review, review_files, review_brief, review_keep_going)):
                 return {"ok": False, "error": TEAM_CHECK_ERROR}
@@ -2150,7 +2662,7 @@ class Conductor(rea_host.ReaHost):
             return {"ok": False, "error": "default_review 는 true/false 로 준다"}
         if default_review is False and sender is not None:
             return {"ok": False, "error": "기본 검토는 사람만 뺀다 — 총괄은 뺄 수 없다(사람이 맡길 때 --no-default-review)"}
-        name = str(role or "").strip()
+        name = team or str(role or "").strip()
         w = self._workers.get(name) if name in self.roles else None
         if w is None:
             others = ", ".join(n for n, r in self.roles.items() if not r.lead and not r.off) or "없음"
@@ -2170,6 +2682,25 @@ class Conductor(rea_host.ReaHost):
         for task in after:
             if self._read_task(task) is None:
                 return {"ok": False, "error": f"없는 앞선 일 번호다: {_brief(task, 80)} — 새 일 자신도 앞선 일로 삼지 못한다"}
+        queued_team = False
+        if team:
+            # 기능별 옛 팀도 고칠 파일을 쓸 수 있는 팀원에게만 맡긴다.
+            why = self._files_error(w.role, files)
+            if why and not why.startswith("files:"):
+                return {"ok": False, "error": why}
+            if expect is not None and (not isinstance(expect, list) or not all(isinstance(p, str) for p in expect)):
+                return {"ok": False, "error": "expect 는 파일 경로 목록으로 준다"}
+            candidates = self._team_candidates(team, files, expect)
+            if not candidates:
+                return {"ok": False, "error": "files · expect 를 쓸 수 있는 켜진 팀원이 없다 — 팀원의 쓰기 범위를 확인한다"}
+            picked = self._team_pick(candidates, title + "\n" + brief, after)
+            queued_team = picked is None or any(self._read_task(t).get("status") != "done" for t in after)
+            w = picked or candidates[0]
+            name = w.name
+        why = self._files_error(w.role, files)
+        if why:
+            return {"ok": False, "error": why}
+        files = list(dict.fromkeys(self._file_pattern(p) for p in files)) if files is not None else None
         tools = [] if tools is None else tools
         if (not isinstance(tools, list) or len(tools) > 6
                 or not all(isinstance(item, str) and item.strip() for item in tools)):
@@ -2282,7 +2813,7 @@ class Conductor(rea_host.ReaHost):
             # 문을 보는 동안 총괄이 멈추거나 지휘자가 꺼졌을 수 있다.
             if self._closing or not self._started:
                 return {"ok": False, "error": "지휘자가 꺼지는 중이다 — 일을 맡기지 않았다"}
-        refused = self._send_refused(w, sender, "task")
+        refused = self._send_refused(self._workers[team] if team else w, sender, "task")
         if refused:
             return {"ok": False, "error": refused}
         assert self.post is not None
@@ -2298,7 +2829,8 @@ class Conductor(rea_host.ReaHost):
         if task_id in after:
             return {"ok": False, "error": "새 일 자신은 앞선 일로 삼지 못한다"}
         body = self._task_body(task_id, w.role, title, brief, str(done_when or ""), check,
-                               review=review, review_files=review_files, expect=expect, tools=tools)
+                               review=review, review_files=review_files, expect=expect, tools=tools, files=files)
+        name = team if queued_team else name
         try:
             letter = self.post.send(sender=sender or HUMAN, to=name, kind="task", body=body, ref=task_id,
                                     hops=hops, human=human)
@@ -2311,6 +2843,12 @@ class Conductor(rea_host.ReaHost):
                   "started_at": None, "finished_at": None, "result": "", "turns": 0, "cost_usd": 0.0,
                   "usage": {}, "outside": [], "wrote": [], "session": None}
         record.update(expect=expect, expect_ok=None, verify="not_run", default_checks=[], tools=tools, after=after)
+        if files is not None:
+            record["files"] = files
+        if team:
+            record.update(team=team, team_pending=queued_team)
+        if _wiki_job:
+            record["wiki_items"] = list(_wiki_items or [])
         record["default_check_shell"] = getattr(self.engines.get(lead.role.engine), "shell", "bash") if lead else "bash"
         if expect or self.config.checks:
             record.update(check_rounds=check_rounds, checks=[], check_ok=None)
@@ -2335,13 +2873,18 @@ class Conductor(rea_host.ReaHost):
                 self._clear_blocked(blocked_id)
         self.store.emit("task.queued", role=name, task=task_id,
                         data={"title": title, "from": sender or HUMAN, "letter": letter.id})
-        hints = self._assignment_hints(name, title + "\n" + brief)
-        self._enqueue(w, letter)
+        hints = [] if _wiki_job else self._assignment_hints(name, title + "\n" + brief)
+        if queued_team:
+            self._team_queues.setdefault(team, deque()).append(letter)
+            self._touch()
+        else:
+            self._enqueue(w, letter)
         if w.held_by is not None and self._is_held(w) and self.team_under(name) == sender:
             self._lead_notice(f"{sender}이 멈춘 「{name}」에게 일 {task_id} 를 맡겼다 — 줄에서 기다린다. "
                               f"이어 가려면 「{name}」에게 한 줄 보내 멈춤을 푼다(그대로 두려면 답하지 않는다).",
                               ref=f"held-task:{task_id}", to=w.held_by)
-        return {"ok": True, "task": task_id, "position": len(w.queue) + (1 if w.busy else 0), "hints": hints}
+        position = len(self._team_queues[team]) if queued_team else len(w.queue) + (1 if w.busy else 0)
+        return {"ok": True, "task": task_id, "role": name, "team_pending": queued_team, "position": position, "hints": hints}
 
     def _restore_role_hints(self, saved) -> None:
         self._role_hints = {}
@@ -2416,6 +2959,11 @@ class Conductor(rea_host.ReaHost):
         refused = self._send_refused(w, sender, "note")
         if refused:
             return {"ok": False, "error": refused}
+        if name == WIKI_ROLE and self._wiki_enabled() and self._wiki_lines(text):
+            mine = self._workers.get(sender)
+            self._wiki_collect(text, role=sender or "사람", task=(mine.task_id or "") if mine else "")
+            self._flush_now()
+            return {"ok": True, "state": "queued", "wiki": True}
         assert self.post is not None
         hops, human = self._hops(sender)
         mine = self._workers.get(sender) if sender else None
@@ -2488,6 +3036,7 @@ class Conductor(rea_host.ReaHost):
                 w.held, w.held_by = self._human_no, by       # 사람의 멈춤이 걸려 있으면 총괄의 멈춤으로 낮추지 않는다
             while w.queue:
                 dropped.append(w.queue.popleft())
+            dropped.extend(self._team_queues.pop(w.name, ()))
         for letter in dropped:
             self._drop_letter(w, letter, "시작 전에 멈췄다", by)
         if w.busy:
@@ -3170,6 +3719,13 @@ class Conductor(rea_host.ReaHost):
         """그 묶음의 끝나지 않은 일만 멈춘다. 팀원의 다른 일과 멈춤 상태는 건드리지 않는다."""
         running = []
         for child in self._pending_children(record):
+            if child.get("team_pending"):
+                queue = self._team_queues.get(child["team"], deque())
+                for item in list(queue):
+                    if item.ref == child["id"]:
+                        queue.remove(item)
+                        self._drop_letter(self._workers[child["team"]], item, "시작 전에 멈췄다", by)
+                continue
             worker = self._workers.get(child["role"])
             if worker is None:
                 continue
@@ -3541,10 +4097,14 @@ class Conductor(rea_host.ReaHost):
         if not isinstance(answers, dict) or not answers:
             return {"ok": False, "error": "answers 는 {질문: 답} 이어야 한다"}
         clean = {str(key): str(value) for key, value in answers.items()}
-        if "blocked_task" in decision:
-            return await self._answer_blocked(decision, clean)
+        # 12-02: 운영 승인은 위키의 프로젝트 결정으로 쌓지 않는다.
         if "action" in decision:
             return await self._answer_action(decision, clean)
+        if "blocked_task" in decision:
+            result = await self._answer_blocked(decision, clean)
+            if result.get("ok"):
+                self._wiki_decision(decision, clean)
+            return result
         future = decision["future"]
         if future is None:                       # `gaf ask` 로 올린 물음 — 답을 사람의 말로 총괄에게 보낸다
             return await self._answer_asked(decision, clean)
@@ -3553,6 +4113,7 @@ class Conductor(rea_host.ReaHost):
         self._human_no += 1                      # 정할 것의 답도 사람의 새 말이다
         self._poke()
         future.set_result(clean)
+        self._wiki_decision(decision, clean)
         self.store.emit("decision.answered", role=decision["from"], id=decision["id"],
                         question=_brief(decision.get("first"), 200))
         self._touch()
@@ -4041,6 +4602,7 @@ class Conductor(rea_host.ReaHost):
         if not sent.get("ok"):
             return sent
         self._decisions.pop(decision["id"], None)
+        self._wiki_decision(decision, answers)
         self.store.emit("decision.answered", role=decision["from"], id=decision["id"], question=_brief(question, 200))
         self._touch()
         return {"ok": True, "id": decision["id"], "letter": sent.get("letter")}
@@ -4118,6 +4680,8 @@ class Conductor(rea_host.ReaHost):
                 for name in sorted(self.roles, key=lambda n: (not self.roles[n].lead, n)) if name in self._workers]
 
     def snapshot(self) -> dict:
+        from .locks import snapshot as lock_snapshot
+
         tools, tools_error = self.tools_view()
         active_engines = {role.engine for role in self.roles.values() if not role.off}
         # 한도 줄(설정 「사용량」의 스위치가 서는 곳)은 대체(fallback)로만 쓰는 엔진도 싣는다 — 「끝까지 쓰기 켜짐 … 끄기: 설정 「사용량」」
@@ -4137,6 +4701,7 @@ class Conductor(rea_host.ReaHost):
             "conductor": {"pid": os.getpid() if self._started else None,
                           "started_at": self._iso(self._started_at) if self._started_at else None},
             "roles": self.team(),
+            "team_queues": self.team_queues(),
             "parallel": dict(self._parallel) if self._parallel else None,
             "machine": self.machine_view(),
             "machine_notice": self._machine_notice,
@@ -4153,6 +4718,7 @@ class Conductor(rea_host.ReaHost):
             "artifacts": self.artifacts(),
             "tools": tools, "tools_error": tools_error,
             "jobs": self._job_views(),
+            "locks": lock_snapshot(),
             "counters": {"decision": self._decision_n, "job": self._job_n},
         }
 
@@ -4447,6 +5013,8 @@ class Conductor(rea_host.ReaHost):
             await asyncio.sleep(0.01)
 
     def _idle(self, settled: bool) -> bool:
+        if any(self._team_queues.values()) and not settled:
+            return False
         for w in self._workers.values():
             if w.busy and w.awaiting is None:
                 return False
@@ -4459,6 +5027,7 @@ class Conductor(rea_host.ReaHost):
         turns = [{"role": w.name, "task": w.task_id, "title": w.task_title}
                  for w in self._workers.values() if w.busy and w.awaiting is None]
         queued = sum(len(w.queue) for w in self._workers.values() if not (not w.busy and w.wait_reason))
+        queued += sum(map(len, self._team_queues.values()))
         running = [row for row in self._job_views() if row["status"] == "running"]
         jobs = [{key: row[key] for key in ("id", "name", "seconds")} for row in running if not row.get("watch", False)]
         watching = [{key: row[key] for key in ("id", "name", "seconds")} for row in running if row.get("watch", False)]
@@ -4562,6 +5131,7 @@ class Conductor(rea_host.ReaHost):
         self._touch()
 
     def _poke(self) -> None:
+        self._dispatch_teams()
         for w in self._workers.values():
             w.wake.set()
 
@@ -4749,7 +5319,7 @@ class Conductor(rea_host.ReaHost):
         if not w.role.lead and len(self._running) + len(self._resume_waiting) >= self.parallel_count:
             return WAIT_SLOT
         if letter.kind == "task":
-            overlap = self._overlap_reason(w)
+            overlap = self._overlap_reason(w, letter)
             if overlap:
                 return overlap
         if w.session is None or self._resume_id(role) != w.session_id:
@@ -4766,35 +5336,43 @@ class Conductor(rea_host.ReaHost):
                 return f"여유 메모리가 모자라다({int(free)}MB · 기준 {int(floor)}MB)"
         return ""
 
-    def _overlap_reason(self, w: _Worker) -> str:
+    def _overlap_reason(self, w: _Worker, letter: Letter | None = None) -> str:
         if w.role.lead or not self.config.limits.get("overlap_wait", True):
             return ""
 
-        def heads(worker):
+        def heads(worker, task_letter=None):
             own = f"team/{worker.name}".casefold()
             root = self.paths.root.as_posix().casefold().rstrip("/")
             found = set()
-            for pattern in (*worker.role.write, *worker.session_write):
-                prefix = re.split(r"[*?\[]", pattern.replace("\\", "/"), maxsplit=1)[0]
-                folder = posixpath.normpath(prefix.rsplit("/", 1)[0]).casefold() if "/" in prefix else ""
+            record = self._read_task(task_letter.ref) if task_letter and task_letter.kind == "task" else worker.task_record
+            patterns = record["files"] if record and "files" in record else (*worker.role.write, *worker.session_write)
+            for pattern in patterns:
+                pattern = self._file_pattern(pattern)
+                prefix = re.split(r"[*?\[]", pattern, maxsplit=1)[0]
+                wildcard = prefix != pattern
+                is_dir = wildcard or (self.paths.root / pattern).is_dir()
+                folder = (posixpath.normpath(prefix.rsplit("/", 1)[0]).casefold() if "/" in prefix else "") if wildcard else pattern.casefold()
                 if folder.startswith(root + "/"):
                     folder = folder[len(root) + 1:]
                 # 뿌리 전체 글롭은 모든 일을 줄 세우므로 보지 않는다. 제 폴더도 다른 역할과 견주지 않는다.
                 if folder in ("", ".", root) or folder == own or folder.startswith(own + "/"):
                     continue
-                found.add(folder)
+                if folder == "wiki" or folder.startswith("wiki/"):
+                    continue                       # 12-02: 위키는 담당 하나라 다른 역할을 줄 세우지 않는다.
+                found.add((folder, is_dir))
             return sorted(found)
 
-        wanted = heads(w)
+        wanted = heads(w, letter or w.current)
         for name in sorted(self._running):
             other = self._workers.get(name)
             if other is None or other is w or other.role.lead:
                 continue
-            for left in wanted:
-                for right in heads(other):
-                    if left == right or left.startswith(right + "/") or right.startswith(left + "/"):
+            for left, left_dir in wanted:
+                for right, right_dir in heads(other, other.current):
+                    if left == right or right_dir and left.startswith(right + "/") or left_dir and right.startswith(left + "/"):
                         folder = left if len(left) >= len(right) else right
-                        return _brief(f"같은 폴더를 고치는 「{name}」이 끝나기를 기다림 — {folder}", 200)
+                        kind = "폴더" if left_dir and right_dir else "파일"
+                        return _brief(f"같은 {kind}를 고치는 「{name}」이 끝나기를 기다림 — {folder}", 200)
         return ""
 
     def _parallel_slots(self) -> str:
@@ -4902,6 +5480,10 @@ class Conductor(rea_host.ReaHost):
         w.joinable, w.joined, w.join_tried, w.sent_to = False, [], {}, set()
         w.gathered = []
         w.idle_since = time.monotonic()
+        if w.name == WIKI_ROLE and self._wiki_enabled():
+            self._wiki["idle_since"] = self.clock()
+            if not self._closing:
+                self._spawn(self._wiki_check())
         self._running.discard(w.name)
         self._resume_waiting.discard(w.name)
         # 12-02: 마지막 팀원이 자리를 내놓을 때 예약해야 새 일이 먼저 차지하지 않는다.
@@ -5089,6 +5671,8 @@ class Conductor(rea_host.ReaHost):
                 and outcome.got_result and outcome.ok and not outcome.error
                 and not is_blocked_answer(outcome.text) and not w.stop_requested and not self._closing):
             outcome, check_tail = await self._check_loop(w, letter, record, outcome, before=before)
+        if record is not None:
+            await self._wiki_report(w, letter, record, outcome, before)
         if (record is not None and record.get("review_restored") is True and outcome.got_result and outcome.ok
                 and not w.stop_requested and not self._closing):
             best = next(row for row in record["reviews"] if row["n"] == record["review_best"])
@@ -5236,12 +5820,18 @@ class Conductor(rea_host.ReaHost):
     def _split_step(self, name: str) -> str:
         """알림을 보내는 시점의 살아 있는 팀 관계에 맞는 차례 하나."""
         under = self.team_under(name)
+        members = self.team_members(under or name)
+        source = members[0] if not under and members else name
+        stem = re.sub(r"\d+$", "", source) or source
+        number = 2
+        while f"{stem}{number}" in self.roles:
+            number += 1
+        added = f"「{stem}{number}」를 같은 틀·엔진·모델·세기·쓰기 범위로 더한다"
         if under:
-            return f"「{name}」는 「{under}」 팀의 팀원이다 — 같은 팀장 밑에 팀원을 더해 나눈다"
-        if self.team_members(name):
-            return f"「{name}」는 팀장이다 — 제 밑에 팀원을 더해 나눈다"
-        return (f"팀장(`new_role` · 틀 `roles/team-lead`)을 만들고 「{name}」를 `set_role` 의 `under` 로 "
-                "그 밑에 둔 뒤 팀원을 더한다")
+            return f"「{under}」 밑에 {added}"
+        if members:
+            return f"「{name}」 밑에 {added}"
+        return (f"팀장(new_role · roles/team-lead)을 만들고 「{name}」를 set_role under로 붙인다. {added}")
 
     def _record_compaction(self, w: _Worker) -> None:
         """성공한 압축만 센다. 역할의 잦은 압축은 총괄을 따로 깨워 처리하게 한다."""
@@ -5259,14 +5849,20 @@ class Conductor(rea_host.ReaHost):
                 text = ("총괄의 압축이 잦다 — " + detail + "총괄은 나누지 않는다. "
                         "큰 파일을 직접 읽지 말고 역할에게 맡기고, 결과는 `result` 로 필요한 것만 본다.")
             else:
-                text = (f"「{w.name}」의 압축이 잦다(4시간에 {count}번 · 간격 {' · '.join(map(str, gaps))}분). "
-                        f"{self._split_step(w.name)}. 이 턴에 한다 — 판단하지 않고 사람에게 묻지 않는다 · "
-                        f"「{w.name}」의 하던 일은 그대로 · 나눈 뒤 사람에게 한 줄. ")
+                # 12-02: 짧게(1.25.7 사용자 「엄청 쓸데없는말을 많이하거든?」) — 묻지 않기 · 「나누지 마」는 총괄 쓰는 법(lead_tools)에 늘 있다.
+                # 자르지는 않는다 — 이름이 길어도 새 팀원 이름(나누는 차례)이 잘리지 않게(12-02 총괄 검토).
+                text = (f"「{w.name}」의 압축이 잦다(4시간 {count}번). 이 턴에 한다 · 하던 일은 그대로. "
+                        f"{self._split_step(w.name)}. ")
                 if any(right - left <= 15 * 60 for left, right in zip(times, times[1:])):
-                    text += f"15분 안쪽으로 잇달아 압축됐다 — 「{w.name}」에게 큰 읽기를 줄이라고도 한다. "
-                text += f"사람이 「{w.name}」는 나누지 말라고 했으면 나누지 않고 그 사실만 한 줄로 알린다."
+                    text += "15분 안쪽 반복: 큰 읽기를 줄인다."
             lead = self._lead()
-            if lead is not None and not lead.role.off:
+            manager = self.team_under(w.name) or (w.name if self.team_members(w.name) else None)
+            full = manager and sum(r.under == manager for r in self._team_roles().values()) >= self.config.limits["team_size"]
+            if full:
+                self._lead_notice("팀원이 상한 — 일을 쪼개 files 로 겹침을 줄이고, 큰 읽기를 줄인다",
+                                  ref=f"team-size:{manager}", to=manager)
+                self._clear_split(w.name)
+            elif lead is not None and not lead.role.off:
                 if w.role.lead:
                     self._lead_memo.append(text)
                 else:
@@ -5534,9 +6130,8 @@ class Conductor(rea_host.ReaHost):
             if row["letter"] not in read:
                 continue
             if not row["reminded"]:
-                reminder = self._lead_notice(f"앞 글의 「{name}」 압축 잦음을 아직 나누지 않았다 — 지금 나눈다. "
-                                            f"{self._split_step(name)}. "
-                                            f"사람이 「{name}」는 나누지 말라고 했으면 뺀다.",
+                reminder = self._lead_notice(_brief(f"앞 글의 「{name}」 압축 잦음을 아직 나누지 않았다 — 지금 나눈다. "
+                                            f"{self._split_step(name)}. 사람이 나누지 말라고 했으면 뺀다.", 175),
                                             ref=f"crowded:{name}")
                 if reminder is not None:
                     row.update(reminded=True, letter=reminder.id)
@@ -5600,8 +6195,11 @@ class Conductor(rea_host.ReaHost):
         return "\n".join(lines)
 
     def _task_body(self, task_id: str, role: Role, title: str, brief: str, done_when: str, check: str = "",
-                   *, review=None, review_files=None, expect=None, tools=None) -> str:
+                   *, review=None, review_files=None, expect=None, tools=None, files=None) -> str:
         lines = [f"# 일 {task_id}: {title}", brief, ""]
+        if files:
+            lines.append("고칠 파일 · 폴더: " + ", ".join(files))
+            lines.extend(self._file_owner_lines(role, files))
         if done_when.strip():
             lines += [f"끝 기준: {done_when.strip()}", ""]
         if expect:
@@ -5643,6 +6241,12 @@ class Conductor(rea_host.ReaHost):
             f"- 끝나면 team/{role.name}/인계.md 를 고친다(지금 일 · 다음 일 · 검증 · 남은 배경 작업).",
             "- 마지막 답은 짧게: 1) 한 일 2) 바뀐 파일 3) 확인한 것 4) 스스로 정한 것 · 남은 문제.",
         ]
+        if self._wiki_enabled() and not role.lead and role.name != WIKI_ROLE:
+            index = self._read_instruction(self.paths.root / "wiki/index.md")
+            lines += ["[위키 목록 — wiki/index.md]", index[:3000]]
+            if len(index) > 3000:
+                lines.append("목록 전체는 wiki/index.md")
+            lines.append("끝 보고 맨 끝에 위키에 남길 것(정한 것 · 바뀐 사양 · 규칙)을 「위키: …」 줄로 적는다. 없으면 「위키: 없음」.")
         return "\n".join(lines)
 
     def _hops(self, sender: str | None) -> tuple[int, bool]:
@@ -5953,6 +6557,7 @@ class Conductor(rea_host.ReaHost):
         from . import lead_tools
 
         common = self._common_text()
+        wiki_rules, wiki_rules_raw = self._wiki_rules()
         # 줄여도 남기는 것(명령 쓰는 법 — 총괄은 전부 · 다른 역할은 글 보내기) — 그 엔진의 세션이 지휘자에 말을 거는 꼴로 붙인다:
         # 도구를 붙이는 엔진이면 도구 쓰는 법, 아니면 그 엔진의 세션이 명령을 치는 셸의 꼴
         engine = self.engines.get(role.engine)
@@ -5974,6 +6579,8 @@ class Conductor(rea_host.ReaHost):
         shell = "tools" if getattr(engine, "commands", "shell") == "tools" else getattr(engine, "shell", "bash")
         prefix = getattr(engine, "tool_prefix", lead_tools.TOOL_PREFIX)      # 도구 이름의 앞머리는 엔진마다 다르다
         tail = [(lead_tools.usage(shell, prefix) if role.lead else lead_tools.peer_usage(shell, prefix)).strip()]
+        if role.lead and self._wiki_enabled():
+            tail.append(lead_tools.WIKI_LEAD_INSTRUCTIONS.strip())
         members, under = self.team_members(role.name), self.team_under(role.name)
         if members:
             tail.append(lead_tools.team_usage(shell, prefix) + "\n팀원: " + ", ".join(members))
@@ -5989,18 +6596,24 @@ class Conductor(rea_host.ReaHost):
         parts = [intro]
         if common:
             parts.append(f"[프로젝트 공통 규칙 — team/{COMMON_FILE}]\n{common}")
+        rules = ["[늘 지킬 규칙 — wiki/pages/늘-지킬-규칙.md]\n" + wiki_rules] if wiki_rules else []
+        parts += rules
         parts.append(f"[역할 글 — team/{role.name}/역할.md]\n{role.body.strip()}")
-        wiki = [WIKI_INSTRUCTIONS.strip()] if (self.paths.root / "wiki/index.md").is_file() else []
+        wiki = [(WIKI_WRITER_INSTRUCTIONS if role.name == WIKI_ROLE else WIKI_INSTRUCTIONS).strip()] if self._wiki_enabled() else []
         if fingerprints is not None:
             texts = {"프레임워크": "\n\n".join([framework_intro] + wiki + tail), "공통 글": common,
                      "역할 글": role.body.strip(), "Custom": "\n\n".join(custom) + intro[len(framework_intro):]}
             fingerprints.update({name: hashlib.sha256(body.encode("utf-8")).hexdigest() for name, body in texts.items()})
+            if wiki_rules_raw:
+                fingerprints["늘 지킬 규칙"] = hashlib.sha256(wiki_rules_raw.encode("utf-8")).hexdigest()
         text = "\n\n".join(parts + wiki + custom + tail)
+        # 12-02: 상한 뒤만 바뀌어도 다음 일의 지문을 바꾼다. 전문은 모델에 싣지 않는다.
+        digest_text = text + ("\n[늘 지킬 규칙 지문] " + hashlib.sha256(wiki_rules_raw.encode("utf-8")).hexdigest() if wiki_rules_raw else "")
         if len(text) <= INSTRUCTIONS_MAX:
-            return text, text
+            return text, digest_text
         files = (f"team/{COMMON_FILE} 와 " if common else "") + f"team/{role.name}/역할.md"
         short = f"지시문이 길어 여기에 싣지 않았다. 일을 시작하기 전에 {files} 를 읽고 그대로 따른다."
-        return "\n\n".join([intro, short] + wiki + custom + tail), text
+        return "\n\n".join([intro, short] + rules + wiki + custom + tail), digest_text
 
     def _own_tools(self, role: Role) -> frozenset:
         """그 역할의 세션에 엔진이 붙여 주는 우리 도구의 이름들 — 엔진마다 꼴이 다르다(Claude mcp__gaf__… · Codex 접두어 없음).
@@ -7673,6 +8286,19 @@ class Conductor(rea_host.ReaHost):
         self._after_finished(record["id"])
         w.last = self._last_of(record)
         self._titles.pop(record["id"], None)
+        if self._wiki_enabled():
+            if w.name == WIKI_ROLE:
+                self._wiki_maintain(str(record.get("title", "")))
+                if record.get("title") == "위키 점검" and status == "done":
+                    pages = self._wiki_page_state()
+                    self._wiki["reviewed"] = pages["signature"]
+                    self._wiki["conflicts"] = pages["conflicts"][1]
+                self._touch()
+            elif not w.role.lead:
+                for line in record.get("wiki_lines", []):
+                    self._wiki_collect("위키: " + line, role=w.name, task=record["id"])
+        if letter.sender == NOTICE and w.name == WIKI_ROLE and status == "done":
+            return                              # 12-02: 자동 위키 결과로 총괄을 깨워 비용을 늘리지 않는다.
         label = f"{record['id']}({w.name} · {_brief(record.get('title'), 40)})"
         if status == "interrupted":
             body = f"지휘자가 꺼지면서 일 {label}이 중단됐다."
@@ -7773,7 +8399,7 @@ class Conductor(rea_host.ReaHost):
                 lines.append(note)
         body = "\n".join(lines)
         lead = self._lead()
-        if letter.kind == "task" and letter.sender not in (HUMAN, self.lead_name):
+        if letter.kind == "task" and letter.sender not in (HUMAN, NOTICE, self.lead_name):
             manager = self._workers.get(letter.sender)
             primary = (manager.role_file or manager.role) if manager else None
             why = ("꺼져 있어" if primary is None or primary.off else "멈춰 있어" if self._is_held(manager)
@@ -8559,6 +9185,7 @@ class Conductor(rea_host.ReaHost):
             state["split_pending"] = {name: dict(row) for name, row in self._split_pending.items()}
             state["blocked_pending"] = {task: dict(row) for task, row in self._blocked_pending.items()}
             state["role_hints"] = dict(self._role_hints)
+            state["wiki"] = self._wiki
             state["jobs"] = self._job_views(full=True)       # 화면은 300자, 복구 기록은 명령 전문이다.
             # 총괄 역할이 없으면 받는 이가 없다 — 남기지 않는다(나중에 만든 총괄의 첫 턴에 옛 알림이 붙지 않게).
             state["lead_memo"] = self._lead_memo[-KEPT_TEXTS:] if self.config.lead_role in self.roles else []

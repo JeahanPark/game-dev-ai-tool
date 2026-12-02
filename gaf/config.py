@@ -6,7 +6,7 @@ import json
 import math
 import re
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from .paths import Paths
 
@@ -26,7 +26,8 @@ DEFAULTS = {
     # max_hops = 사람의 말 없이 세션끼리 글이 건너갈 수 있는 횟수. 0 = 한도 없음(11-13 사용자 「빼줘」 — 그 전 기본값은 8).
     # max_parallel 은 상한이다. 고치면 바로 쓴다(1.25.6). 지금 쓰는 자리 수는 총괄이 PC 상태를 보고 그 안에서 조절한다.
     "limits": {"claude_hold_pct": 95, "claude_stop_pct": 100, "codex_hold_pct": 95, "codex_stop_pct": 100,
-               "min_free_mb": 2048, "max_parallel": 10, "max_hops": 0, "turn_timeout_min": 60, "overlap_wait": True},
+               "min_free_mb": 2048, "max_parallel": 10, "max_hops": 0, "turn_timeout_min": 60, "overlap_wait": True,
+               "team_size": 4},
     # compact_above_pct = 문맥 창의 압축 기준(%) · fresh_above_tokens = 토큰 수로도 기준을 둘 때 쓰는 값(0 이면 쓰지 않는다).
     "session": {"warm_minutes": 50, "compact_above_pct": 50, "fresh_above_tokens": 0, "linger_seconds": 60, "gather_seconds": 2},
     # 세션(총괄도)이 셸로 하지 않는 것. 명령 글 그대로와, git 을 부르는 곳을 `git <하위 명령> …` 꼴로 고친 글
@@ -49,6 +50,7 @@ DEFAULTS = {
     "reviews": [],
     "server": {"port": 0},
     "tools": [],
+    "unity": {"project": ""},
     # 프로젝트 밖 폴더의 이름 선언(1.14.0 — 이름 → 설명 · 경로는 적지 않는다): 역할 글의 write 에 `@이름/글롭` 으로 쓰고, 진짜 폴더는 PC 마다
     # 사람이 고른다(gaf/outside.py). 선언은 권한이 아니다 — 짝이 없으면 아무것도 열리지 않는다.
     "folders": {},
@@ -105,6 +107,7 @@ class Config:
     checks: list = field(default_factory=list)
     reviews: list = field(default_factory=list)
     folders: dict = field(default_factory=dict)      # 프로젝트 밖 폴더의 이름 → 설명(1.14.0)
+    unity: dict = field(default_factory=lambda: {"project": ""})
 
 
 def _line_name(value) -> bool:
@@ -248,6 +251,8 @@ def _validate(value, sample, key: str) -> None:
     if isinstance(sample, dict):
         if not isinstance(value, dict):
             raise ConfigError(f"{key or 'gaf.json'}: 키와 값이 있는 객체여야 한다")
+        if key == "unity" and set(value) - {"project"}:
+            raise ConfigError("unity: project 글 하나만 적는다")
         for name, default in sample.items():
             if name in value:
                 _validate(value[name], default, f"{key}.{name}".lstrip("."))
@@ -294,8 +299,8 @@ def _validate(value, sample, key: str) -> None:
             raise ConfigError(f"{key}: 1 이상의 유한한 수여야 한다")
     elif type(value) not in (int, float) or not math.isfinite(value) or value < 0:
         raise ConfigError(f"{key}: 0 이상의 유한한 수여야 한다")
-    elif key in ("limits.max_parallel", "limits.max_hops", "session.fresh_above_tokens", "server.port"):
-        if type(value) is not int or (key == "limits.max_parallel" and value < 1):
+    elif key in ("limits.max_parallel", "limits.team_size", "limits.max_hops", "session.fresh_above_tokens", "server.port"):
+        if type(value) is not int or (key in ("limits.max_parallel", "limits.team_size") and value < 1):
             raise ConfigError(f"{key}: 알맞은 정수여야 한다")
         if key == "server.port" and value > 65535:
             raise ConfigError("server.port: 0~65535여야 한다")
@@ -324,6 +329,14 @@ def load_config(paths: Paths) -> Config:
         except re.error as exc:
             raise ConfigError(f"bash_deny[{index}]: 정규식이 잘못됐다: {exc}") from exc
     check_min_version(raw["min_version"])
+    unity_project = raw["unity"]["project"]
+    if unity_project:
+        try:
+            if Path(unity_project).is_absolute() or PureWindowsPath(unity_project).anchor:
+                raise ValueError
+            (paths.root / unity_project).resolve().relative_to(paths.root.resolve())
+        except (ValueError, OSError, RuntimeError) as exc:
+            raise ConfigError("unity.project: 프로젝트 뿌리 안의 상대 경로여야 한다") from exc
     for tool in raw["tools"]:
         if tool.get("guide"):
             try:
@@ -333,7 +346,7 @@ def load_config(paths: Paths) -> Config:
     return Config(raw["project"], raw["lead"]["role"], raw["defaults"], raw["limits"],
                   raw["session"], raw["bash_deny"], raw["claude"], raw["server"], raw["tools"], raw,
                   codex=raw["codex"], hooks=raw["hooks"], checks=validate_checks(raw["checks"]),
-                  reviews=validate_reviews(raw["reviews"]), folders=validate_folders(raw["folders"]))
+                  reviews=validate_reviews(raw["reviews"]), folders=validate_folders(raw["folders"]), unity=raw["unity"])
 
 
 def _replace_setting(text: str, keys: tuple[str, ...], value) -> str:

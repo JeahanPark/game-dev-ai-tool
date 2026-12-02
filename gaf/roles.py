@@ -20,6 +20,7 @@ _TEMPLATES = Path(__file__).parent / "templates"
 # model=…, effort=…, write=…)` 로 바로 채우거나 총괄 틀을 그대로 베껴 쓴다 — 자리가 늘면 그쪽이 깨진다(11-17 진짜 세션 탐침이 잡음).
 HANDOFF_ITEMS = ("지금 일", "다음 일", "검증", "사람이 정한 것", "기다리는 것", "남은 배경 작업")
 LEAD_TEMPLATE_NAME = "총괄"            # 총괄 틀에 적힌 이름 — 총괄 틀은 자리표시 없이 그대로도 역할 글이다
+WIKI_ROLE = "위키관리자"                 # 12-02: 위키 쓰기를 한 역할에 모은다.
 # 계정이 권하는 모델을 따른다. Claude default는 계정 종류에 따라 정해진다(Pro · Max 등은 Opus 5.5).
 # https://code.claude.com/docs/en/model-config
 # Codex는 모델을 지정하지 않으면 CLI의 권장 모델을 쓴다: https://learn.chatgpt.com/docs/models
@@ -264,7 +265,9 @@ def create_role(paths: Paths, config: Config, name: str, *, duty="", engine=None
                 effort=None, write=None, lead=False, template=None, fallback=None, under=None) -> Role:
     _check_name(name)
     directory = paths.role_dir(name)
-    if directory.exists():
+    # 12-02: 위키 담당 폴더만 먼저 생긴 경우도 기존 인계를 보존하며 완성한다.
+    wiki_partial = name == WIKI_ROLE and directory.is_dir() and not (directory / "역할.md").exists()
+    if directory.exists() and not wiki_partial:
         raise RoleError(f"이미 있는 역할 폴더다: {name}")
     lead_template = lead or name == config.lead_role
     values = {"name": name, "duty": duty,
@@ -283,7 +286,8 @@ def create_role(paths: Paths, config: Config, name: str, *, duty="", engine=None
     efforts = CodexEngine.efforts if values["engine"] == "codex" else Engine.efforts
     if values["effort"] and values["effort"] not in efforts:
         raise RoleError(f"모르는 세기다: {values['effort']} ({' · '.join(efforts)})")
-    base = (_TEMPLATES / ("총괄.md" if lead_template else "역할.md")).read_bytes().decode("utf-8")
+    base = (_TEMPLATES / ("총괄.md" if lead_template else
+                         "위키관리자.md" if name == WIKI_ROLE else "역할.md")).read_bytes().decode("utf-8")
     if fallback is None:
         selected = preferences.engines()
         fallback = not selected or set(selected) == {"claude", "codex"}
@@ -318,12 +322,21 @@ def create_role(paths: Paths, config: Config, name: str, *, duty="", engine=None
     if not isinstance(meta.get("write"), list) or not all(isinstance(p, (str, dict)) for p in meta["write"]):
         raise RoleError('write: 글 목록이어야 한다(프로젝트 밖 폴더의 이름은 {"folder": "이름", "glob": "하위/**"} 객체로 적는다)')
     try:
-        directory.mkdir(parents=True, exist_ok=False)
+        directory.mkdir(parents=True, exist_ok=wiki_partial)
     except FileExistsError as exc:
         raise RoleError(f"이미 있는 역할 폴더다: {name}") from exc
     _atomic_text(directory / "역할.md", text)
-    _atomic_text(directory / "인계.md", render_template((_TEMPLATES / "인계.md").read_text(encoding="utf-8"), name=name))
+    if not wiki_partial or not (directory / "인계.md").exists():
+        _atomic_text(directory / "인계.md", render_template((_TEMPLATES / "인계.md").read_text(encoding="utf-8"), name=name))
     return load_role(paths, config, name)
+
+
+def ensure_wiki_role(paths: Paths, config: Config) -> bool:
+    """12-02: 위키가 있는 프로젝트만 기본값으로 쓰는 담당을 둔다."""
+    if not (paths.root / "wiki/index.md").is_file() or (paths.role_dir(WIKI_ROLE) / "역할.md").is_file():
+        return False
+    create_role(paths, config, WIKI_ROLE, write=["wiki/pages/**"])
+    return True
 
 
 def set_role_model(role: Role, model: str, effort: str) -> None:

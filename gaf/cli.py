@@ -32,7 +32,7 @@ from .server import IMAGE_LIMIT, IMAGE_TYPES, Server
 STATUS_WORDS = {"idle": "쉼", "working": "일하는 중", "waiting": "기다림", "blocked": "막힘", "off": "꺼짐"}
 TOOL_TIMEOUT = 90           # 총괄 명령을 기다리는 시간(초) — stop 은 도는 턴이 끝나기를 30초까지 기다린다
 SHUTDOWN_WAIT_STEP = 2.0     # 비었는지 다시 청하는 간격(초)
-SESSION_ONLY = "team · send(= SendMessage) · assign · tell · result · ask · show · commit · push · custom · tool-request · set-limit · set-default · stop <역할> · role new|off|on|reset|set · library list|show|take · check list|add|remove · job run|list|out|stop · research run"
+SESSION_ONLY = "team · owner · send(= SendMessage) · assign · tell · result · ask · show · commit · push · custom · tool-request · set-limit · set-default · stop <역할> · role new|off|on|reset|set · library list|show|take · check list|add|remove · job run|list|out|stop · research run · lock run|status · unity status|open|recompile|test|console|run"
 PORT_IN_USE = (48, 98, 10048)   # 「주소를 이미 쓰고 있다」의 오류 번호(macOS · Linux · Windows)
 START_LOCK_SECONDS = 30          # 같은 프로젝트의 다른 serve 가 뜨는 것을 기다리는 시간
 WIKI_IGNORE = "wiki/.obsidian/workspace*.json"
@@ -70,6 +70,25 @@ def _parser():
         child.add_argument("--root", type=Path, metavar="폴더", help="프로젝트 폴더")
         return child
 
+    lock = commands.add_parser("lock", help="이 PC의 공용 자원 차례를 지킨다")
+    actions = lock.add_subparsers(dest="action", required=True)
+    command("status", "잡힌 잠금과 쥔 이를 본다", actions)
+    lock_run = command("run", "차례를 기다렸다 명령을 돌린다", actions)
+    lock_run.add_argument("name", metavar="이름")
+    lock_run.add_argument("--wait-min", type=float, default=60, metavar="분")
+    lock_run.add_argument("argv", nargs="*", metavar="명령")
+    unity = commands.add_parser("unity", help="공식 유니티 CLI를 프로젝트 차례에 맞춰 쓴다")
+    actions = unity.add_subparsers(dest="action", required=True)
+    for action in ("status", "open", "recompile", "test", "console", "run"):
+        child = command(action, "유니티 " + action, actions)
+        child.add_argument("--wait-min", type=float, default=60, metavar="분")
+        if action == "test":
+            child.add_argument("--mode", choices=("editor", "play"), default="editor")
+        if action == "console":
+            child.add_argument("--tail", type=int, default=50, metavar="N")
+        if action == "run":
+            child.add_argument("argv", nargs="*", metavar="유니티인자")
+
     serve = command("serve", "지휘자와 뷰어를 띄운다")
     serve.add_argument("--port", type=int, default=None, metavar="번호")
     command("status", "저장된 상태를 본다")
@@ -87,6 +106,8 @@ def _parser():
     say.add_argument("text", metavar="글")
     say.add_argument("--image", type=Path, action="append", default=[], metavar="파일")
     command("team", "역할마다 상태 · 들고 있는 일 · 마지막 결과를 본다(총괄이 맡기기 전에 보는 것)")
+    owner = command("owner", "파일의 주인 · 일하는지 · 도는 일 번호를 본다")
+    owner.add_argument("files", nargs="+", metavar="파일")
     parallel = command("parallel", "상한 안에서 동시에 일하는 자리 수를 바꾼다(총괄 · 사람)")
     parallel.add_argument("count", type=int, metavar="수")
     parallel.add_argument("--why", required=True, metavar="까닭")
@@ -148,6 +169,7 @@ def _parser():
     assign.add_argument("--expect", default="", metavar="경로,…")
     assign.add_argument("--tools", default="", metavar="이름,…", help="이 일에 붙일 외부 도구 이름(6개까지)")
     assign.add_argument("--after", default="", metavar="일번호,…", help="모두 끝나야 시작하는 앞선 일 번호(10개까지)")
+    assign.add_argument("--files", default=None, metavar="글롭,…", help="이 일이 고칠 파일 · 폴더 글롭(30개까지)")
     assign.add_argument("--review", default="", metavar="역할,…")
     assign.add_argument("--review-files", default=None, metavar="글롭,…")
     assign.add_argument("--review-brief", default=None, metavar="글")
@@ -686,6 +708,10 @@ def _wiki_init(paths, *, fill=True):
         if fresh:
             print("wiki/ 만듦 — 옵시디언에서 이 폴더를 볼트로 연다")
     _ignore_lines(paths, (WIKI_IGNORE,))
+    # 12-02: 새 위키와 쓰던 위키 모두 쓰는 담당을 함께 둔다.
+    from .roles import ensure_wiki_role
+    if ensure_wiki_role(paths, load_config(paths)):
+        print("team/위키관리자/역할.md · 인계.md 만듦")
     return 0
 
 
@@ -1054,6 +1080,8 @@ def _tool_request(args):
         return "job_stop", {"job": args.job}
     if command == "team":
         return "team", {}
+    if command == "owner":
+        return "owner", {"files": args.files}
     if command == "parallel":
         return "set_parallel", {"count": args.count, "why": args.why}
     if command == "set-limit":
@@ -1066,6 +1094,7 @@ def _tool_request(args):
         return "assign", {"role": args.role, "title": args.title, "brief": _body(args.brief, args.file),
                           "done_when": args.done_when,
                           **({"after": [s.strip() for s in args.after.split(",") if s.strip()]} if args.after else {}),
+                          **({"files": [s.strip() for s in args.files.split(",") if s.strip()]} if args.files is not None else {}),
                           **({"tools": [s.strip() for s in args.tools.split(",") if s.strip()]} if args.tools else {}),
                           **({"expect": [s.strip() for s in args.expect.split(",") if s.strip()],
                               "check_rounds": args.check_rounds} if args.expect else {}),
@@ -1219,6 +1248,8 @@ def _session(args):
 
     세션이 아니면 None. 누가 쳤는지(총괄인지)는 지휘자가 표로 가린다 — 여기서는 보내기만 한다.
     """
+    if args.command in ("lock", "unity"):
+        return None                         # PC의 자원 차례는 지휘자 연결 없이 사람 · 역할 모두 쓴다.
     token = os.environ.get("GAF_SESSION")
     if not token:
         return None
@@ -1519,7 +1550,7 @@ def _remote(args, paths):
         return _shutdown(record, args.wait)
     if command == "inbox":
         return _inbox(record, paths, args)
-    if command in ("team", "parallel", "tell", "send", "result", "job", "commit", "push", "custom", "set-default") or (command == "role" and args.action == "set"):
+    if command in ("team", "owner", "parallel", "tell", "send", "result", "job", "commit", "push", "custom", "set-default") or (command == "role" and args.action == "set"):
         # 사람이 친 총괄 명령(보낸 이 없음) — `role set` 은 총괄의 set_role 과 같은 길이다(1.18.0 · 사람은 총괄도 바꾼다)
         if command == "result" and args.wait is not None:
             waited = _wait_task(record, args.task, args.wait)
@@ -1781,7 +1812,14 @@ def main(argv: list[str] | None = None) -> int:
             pass
     parser = _parser()
     try:
+        argv = list(sys.argv[1:] if argv is None else argv)
+        forwarded = None
+        if argv[:2] in (["lock", "run"], ["unity", "run"]) and "--" in argv:
+            at = argv.index("--")
+            argv, forwarded = argv[:at], argv[at + 1:]
         args = parser.parse_args(argv)
+        if forwarded is not None:
+            args.argv = forwarded
         if args.command == "assign":
             for field, parent, given in (
                     ("check_timeout_min", "check", args.check_timeout_min is not None),
@@ -1848,6 +1886,17 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         paths = Paths(recent)
     try:
+        if args.command == "lock":
+            from . import locks
+
+            if args.action == "status":
+                print(locks.status_text())
+                return 0
+            return locks.run(args.name, args.argv, root=paths.root, wait_min=args.wait_min)
+        if args.command == "unity":
+            from . import unity_cmd
+
+            return unity_cmd.run(paths, args)
         if args.command == "shutdown" and args.wait is not None:
             if not math.isfinite(args.wait * 60) or args.wait <= 0:
                 raise InputError("오류: --wait는 0보다 큰 분이어야 한다(유한한 수)")
