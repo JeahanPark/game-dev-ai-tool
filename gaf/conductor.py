@@ -113,6 +113,12 @@ LIMITS_SEEN_FILE = "limits-seen.json"   # 같은 사람 폴더의 프로젝트�
 # 해도 없는 것으로 친다 · 전처럼). 이 PC 의 사람 폴더에 시험의 시계(2027-01-15)가 적은 Claude 줄이 그날까지 진짜 관찰의 쓰기를 막았다.
 # 이만큼은 시계가 잠깐 뒤로 간 PC 에서 다른 프로젝트가 방금 본 줄로 쳐 둔다(그 시각이 지나면 새 관찰이 덮는다).
 LIMITS_SEEN_SKEW = 300.0
+# 1.28.4: 작업 폴더의 미추적(git 이 모르는) 파일이 이만큼 넘으면 화면과 총괄에게 「.gitignore 에 넣는다」를 알린다. 지휘자는 일마다 일 앞뒤로
+# git status 전부를 읽고 경로마다 stat 한다 — 2026-12-03 이 PC 실측: stat 2만 번 0.43~0.65초 · 사본 2만 줄 약 2.5MB(1.28.4 꼴), CTC 의
+# 17만 9천 줄은 한 번 읽기에 5~7.5초. 2만 줄이면 일 하나에 앞뒤 1~1.5초가 더 들고, 그 위로는 줄 수에 비례해 는다 — 사람이 알아챌
+# 만한 곳에서 알린다.
+UNTRACKED_NOTICE = 20_000
+UNTRACKED_KEY = "git:untracked"
 ENGINE_NAMES = {"claude": "Claude", "codex": "GPT"}
 DEFAULT_USAGE_CACHE = "~/.claude/context-guard/state/_oauth_usage.json"
 COMMON_FILE = "공통.md"                 # team/공통.md — 모든 역할의 지시문에 싣는 프로젝트 규칙(엔진 전용 CLAUDE.md · AGENTS.md 대신)
@@ -564,6 +570,45 @@ def git_status(root: Path) -> dict[str, str] | None:
     """{경로: 상태 두 글자} · git 이 없거나 저장소 뿌리가 아니면 None. 읽기만 한다.
 
     시간 넘김 · 오류도 None 이다 — 그 까닭은 같은 스레드의 `_git_why.text` 에 남는다(git_state 가 「못 읽음」으로 돌려준다 · K8)."""
+    raw = _git_status_raw(root)
+    return None if raw is None else dict(_status_entries(raw))
+
+
+def _status_pairs(root: Path):
+    """git_state 가 읽는 (경로, 두 글자)들 · 못 읽으면 None. 날 출력을 하나씩 푼다(_status_entries). git_status 를 가짜로 바꿔 낀
+    시험(가짜 상태 사전)은 그것을 그대로 받는다 — 판정 시험이 그 자리를 쓴다."""
+    if git_status is not _GIT_STATUS:
+        status = git_status(root)
+        return None if status is None else status.items()
+    raw = _git_status_raw(root)
+    return None if raw is None else _status_entries(raw)
+
+
+def _status_entries(raw: bytes):
+    """`git status --porcelain=v1 -z` 출력 → (경로, 두 글자)를 하나씩(1.28.4 — 출력 전체를 글 하나 · 목록 하나로 펼치지 않는다:
+    CTC 의 17만 줄에서 그 둘만 한때 100MB 를 넘었다). 이름 바꾸기 · 복사는 옛 경로가 한 칸 더 온다."""
+    start, size, skip = 0, len(raw), False
+    while start < size:
+        end = raw.find(b"\0", start)
+        if end < 0:
+            end = size
+        entry, start = raw[start:end], end + 1
+        if skip:
+            skip = False
+            continue
+        if len(entry) < 4:
+            continue
+        text = entry.decode("utf-8", "replace")
+        code, path = text[:2], text[3:]
+        skip = code[0] in "RC"
+        yield path, code
+
+
+_GIT_STATUS = git_status
+
+
+def _git_status_raw(root: Path) -> bytes | None:
+    """git status 의 날 출력 · git 이 없거나 저장소 뿌리가 아니면 None(못 읽은 까닭은 `_git_why.text`)."""
     _git_why.text = ""
     if not (root / ".git").exists():
         return None
@@ -587,19 +632,7 @@ def git_status(root: Path) -> dict[str, str] | None:
         said = (done.stderr or b"").decode("utf-8", "replace").strip().splitlines()
         _git_why.text = f"종료 코드 {done.returncode}" + (f" — {_brief(said[0], 160)}" if said else "")
         return None
-    entries = done.stdout.decode("utf-8", "replace").split("\0")
-    found: dict[str, str] = {}
-    index = 0
-    while index < len(entries):
-        entry = entries[index]
-        index += 1
-        if len(entry) < 4:
-            continue
-        code, path = entry[:2], entry[3:]
-        if code[0] in "RC":             # 이름 바꾸기 · 복사는 옛 경로가 한 칸 더 온다
-            index += 1
-        found[path] = code
-    return found
+    return done.stdout or b""
 
 
 def _action_word(kind: str) -> str:
@@ -610,18 +643,193 @@ def _action_word(kind: str) -> str:
             "레퍼런스 조사" if kind == "research" else "REA 켜기" if kind == "rea" else "REA 도구 쓰기" if kind == "rea_tool" else "푸시")
 
 
-class GitState(dict):
+_CODE_IDS: dict[str, int] = {}          # git 상태 두 글자 → 번호(모든 사본이 같이 쓴다 · 1.28.4)
+_CODE_LIST: list[str] = []
+_CODE_LOCK = threading.Lock()            # 사본은 다른 스레드에서 만든다
+_HAS_SIG = 1 << 8                        # 묶은 값에서 (수정 시각 · 크기)가 있다는 표시 — 아래 8비트는 두 글자의 번호
+_MTIME_BIAS = 1 << 96                    # 수정 시각(ns)이 음수여도 묶을 수 있게 더한다(파이썬 정수라 폭 제한이 없다 — 1601 · 1650년 파일도 · 1.28.4 검수 ①)
+_SIZE_BITS = 64
+
+
+def _code_id(code: str) -> int:
+    found = _CODE_IDS.get(code)
+    if found is None:
+        with _CODE_LOCK:
+            found = _CODE_IDS.get(code)
+            if found is None:
+                if len(_CODE_LIST) >= 255:
+                    raise ValueError("git 상태 두 글자의 갈래가 너무 많다")
+                found = _CODE_IDS[code] = len(_CODE_LIST)
+                _CODE_LIST.append(code)
+    return found
+
+
+def _split_path(path: str) -> tuple[str, str]:
+    """git 경로 → (폴더, 이름). 끝이 「/」인 폴더 줄(미추적 폴더)도 그 앞의 「/」로 가른다 — 폴더 + "/" + 이름 이 원래 경로다."""
+    cut = path.rfind("/", 0, len(path) - 1)
+    return (path[:cut], path[cut + 1:]) if cut >= 0 else ("", path)
+
+
+class _SigView:
+    """GitState 의 (수정 시각 · 크기) — 읽기만 하는 {경로: (st_mtime_ns, st_size)} 처럼 읽힌다."""
+
+    __slots__ = ("_state",)
+
+    def __init__(self, state: "GitState"):
+        self._state = state
+
+    def __getitem__(self, path):
+        value = self._state._value(path)
+        if value is None or not value & _HAS_SIG:
+            raise KeyError(path)
+        odd = self._state._odd
+        return odd[path] if odd and path in odd else _unpack_sig(value)
+
+    def get(self, path, default=None):
+        try:
+            return self[path]
+        except KeyError:
+            return default
+
+    def __contains__(self, path) -> bool:
+        value = self._state._value(path)
+        return value is not None and bool(value & _HAS_SIG)
+
+    def __iter__(self):
+        for path, value in self._state._rows():
+            if value & _HAS_SIG:
+                yield path
+
+    def __len__(self) -> int:
+        return self._state._signed
+
+    def __bool__(self) -> bool:
+        return self._state._signed > 0
+
+
+def _unpack_sig(value: int) -> tuple[int, int]:
+    body = value >> 9
+    return (body >> _SIZE_BITS) - _MTIME_BIAS, body & ((1 << _SIZE_BITS) - 1)
+
+
+class GitState:
     """git 상태({경로: 두 글자})에 고친 채 남은 파일마다 (바뀐 시각 · 크기)를 곁들인다. 커밋 전에 이미 고친 파일을 스크립트가
     또 고치면 두 글자가 그대로라 「바뀐 파일」에서 빠졌다(11-20 기본 검토를 만들며 고침 — 기본 검사도 같이 쓴다).
 
     12-03 전수 조사: failed 는 못 읽은 까닭(K8 — 시간 넘김 · 오류. 그러면 비어 있다), seq · known 은 읽기 시작한 때의 지휘자 쓰기
     차례와 지휘자가 고쳐 쓰는 파일(역할 글 · 인계 · 세션 기록 · Custom · 위키 목록과 기록)의 상태(지문 · 내용 sha256)다(K2 — 일 앞
-    상태로만 쓴다)."""
+    상태로만 쓴다).
 
-    stats: dict
-    failed: str = ""
-    seq: int | None = None
-    known: dict
+    1.28.4(12-03 CTC 지휘자 539MB): 읽기만 하는 사전처럼 읽히되(`[경로]` · `in` · `get` · 돌기 · `items` · `len` · `stats[경로]`) 속은
+    폴더마다 한 번만 쥐고 이름마다 (두 글자 · 수정 시각 · 크기)를 정수 하나로 묶는다 — 미추적 파일 17만 개(폴더 863개 · 한글 경로라
+    글자마다 2바이트)의 사본 하나가 81MB → 22MB(같은 입력 실측). 쥐는 값 · 판정은 그대로다(stat 을 빼지 않는다)."""
+
+    __slots__ = ("_dirs", "_len", "_signed", "_odd", "failed", "seq", "known", "untracked", "untracked_top", "__weakref__")
+
+    def __init__(self, status=None):
+        self._dirs: dict[str, dict[str, int]] = {}
+        self._odd: dict[str, tuple[int, int]] = {}  # 정수 하나로 묶지 못한 (시각 · 크기) — 버리지 않고 그대로(1.28.4 검수 ①)
+        self._len = self._signed = 0
+        self.failed, self.seq, self.known = "", None, {}
+        self.untracked = 0                       # 미추적(??) 줄의 수 — 많으면 화면에 알린다(1.28.4)
+        self.untracked_top: list[tuple[str, int]] = []      # 미추적 줄이 많은 곳(경로 앞 세 마디 · 수) — 알릴 때만 센다
+        for path, code in (status or {}).items():
+            self._put(path, code, None)
+
+    def _put(self, path: str, code: str, sig: tuple[int, int] | None) -> None:
+        folder, name = _split_path(path)
+        names = self._dirs.get(folder)
+        if names is None:
+            names = self._dirs[folder] = {}
+        value = _code_id(code)
+        self._odd.pop(path, None)
+        if sig is not None:
+            if 0 <= sig[1] < (1 << _SIZE_BITS) and sig[0] + _MTIME_BIAS >= 0:
+                value |= ((((sig[0] + _MTIME_BIAS) << _SIZE_BITS) | sig[1]) << 9) | _HAS_SIG
+            else:
+                # 묶을 수 없는 값(-2⁹⁶ns 보다 앞선 시각 · 이상한 크기)도 버리지 않는다 — 묶음 밖에 그대로 쥔다(판정을 지킨다 · 검수 ①)
+                self._odd[path] = sig
+                value |= _HAS_SIG
+        old = names.get(name)
+        if old is None:
+            self._len += 1
+        elif old & _HAS_SIG:
+            self._signed -= 1
+        if value & _HAS_SIG:
+            self._signed += 1
+        if code == "??" and (old is None or _CODE_LIST[old & 0xFF] != "??"):
+            self.untracked += 1
+        names[name] = value
+
+    def count_untracked_top(self, limit: int = 3, depth: int = 3) -> list[tuple[str, int]]:
+        """미추적 줄이 많은 곳 — 경로 앞 depth 마디마다 센 수의 큰 차례(알림에 싣는다). 다른 스레드에서 돈다."""
+        counts: dict[str, int] = {}
+        untracked = _CODE_IDS.get("??")
+        for folder, names in self._dirs.items():
+            hits = sum(1 for value in names.values() if value & 0xFF == untracked)
+            if hits:
+                head = "/".join(folder.split("/")[:depth]) or "(맨 위)"
+                counts[head] = counts.get(head, 0) + hits
+        return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:limit]
+
+    def _value(self, path) -> int | None:
+        if not isinstance(path, str) or not path:
+            return None
+        folder, name = _split_path(path)
+        names = self._dirs.get(folder)
+        return None if names is None else names.get(name)
+
+    def _rows(self):
+        for folder, names in self._dirs.items():
+            head = folder + "/" if folder else ""
+            for name, value in names.items():
+                yield head + name, value
+
+    @property
+    def stats(self) -> _SigView:
+        return _SigView(self)
+
+    def __getitem__(self, path) -> str:
+        value = self._value(path)
+        if value is None:
+            raise KeyError(path)
+        return _CODE_LIST[value & 0xFF]
+
+    def get(self, path, default=None):
+        value = self._value(path)
+        return default if value is None else _CODE_LIST[value & 0xFF]
+
+    def __contains__(self, path) -> bool:
+        return self._value(path) is not None
+
+    def __iter__(self):
+        for path, _ in self._rows():
+            yield path
+
+    def keys(self):
+        return iter(self)
+
+    def items(self):
+        for path, value in self._rows():
+            yield path, _CODE_LIST[value & 0xFF]
+
+    def __len__(self) -> int:
+        return self._len
+
+    def __bool__(self) -> bool:
+        return self._len > 0
+
+    def __eq__(self, other) -> bool:
+        if isinstance(other, GitState):
+            return dict(self.items()) == dict(other.items())
+        if isinstance(other, dict):
+            return dict(self.items()) == other
+        return NotImplemented
+
+    __hash__ = None
+
+    def __repr__(self) -> str:
+        return f"GitState({self._len} 경로 · 폴더 {len(self._dirs)}" + (f" · 못 읽음: {self.failed}" if self.failed else "") + ")"
 
 
 def _known_states(root: Path) -> dict:
@@ -651,27 +859,31 @@ def _git_before(root: Path) -> GitState | None:
     state = git_state(root)
     if isinstance(state, GitState) and not state.failed:
         state.seq, state.known = seq, known
+        if state.untracked >= UNTRACKED_NOTICE:
+            state.untracked_top = state.count_untracked_top()      # 알릴 때만 센다(루프 밖에서)
     return state
 
 
 def git_state(root: Path) -> GitState | None:
     _git_why.text = ""
-    status = git_status(root)
-    if status is None:
+    pairs = _status_pairs(root)
+    if pairs is None:
         why = getattr(_git_why, "text", "")
         if not why:
             return None
         state = GitState()                          # 12-03 전수 조사 K8: 못 읽음을 「git 없음」과 가른다
-        state.stats, state.failed, state.known = {}, why, {}
+        state.failed = why
         return state
-    state = GitState(status)
-    state.stats, state.known = {}, {}             # 지휘자 쓰기 차례 · 상태는 일 앞 상태만 곁들인다(_git_before)
-    for path in status:
+    state = GitState()                            # 지휘자 쓰기 차례 · 상태는 일 앞 상태만 곁들인다(_git_before)
+    base = os.fspath(root)
+    for path, code in pairs:
         try:
-            info = (Path(root) / path).stat()
-        except OSError:
+            # 1.28.4: Path 를 만들지 않고 바로 stat 한다(17만 번 — 같은 값 · 약 3분의 1 빠르다 · 실측)
+            info = os.stat(os.path.join(base, path))
+        except (OSError, ValueError):
+            state._put(path, code, None)
             continue
-        state.stats[path] = (info.st_mtime_ns, info.st_size)
+        state._put(path, code, (info.st_mtime_ns, info.st_size))
     return state
 
 
@@ -688,29 +900,60 @@ def _read_after(root: Path, before, why: str, cached):
         return cached, None, why
     after = git_state(root)
     reason = getattr(after, "failed", "") if after is not None else "git 저장소를 찾지 못했다"
-    return (cached, None, reason) if reason else (after, after, "")
+    if reason:
+        return cached, None, reason
+    # 1.28.4: 일 뒤 사본은 여기서 견주고 버린다 — 이 일 동안 쥐는 것은 바뀐 경로와 지금 파일로 다시 볼 후보뿐이다(_GitDiff). 그 앞에는
+    # 일 뒤 사본을 통째로(CTC 95MB) 일이 끝날 때까지 쥐었다(못 읽을 때 앞서 읽은 상태로 견주려고 — K8). 그 판정은 _GitDiff 가 그대로 한다.
+    diff = _diff(before, after)
+    return diff, diff, ""
 
 
-def _moved_paths(root: Path, before, after) -> list[tuple[str, str]]:
-    """일 앞뒤 git 상태에서 이 일 동안 바뀐 경로 → [(경로, "new" · "changed" · "gone")]. 다른 스레드에서 돈다.
+@dataclass
+class _GitDiff:
+    """일 앞 사본과 일 뒤 사본을 견준 것(1.28.4). fixed 는 일 뒤 사본으로 이미 정해진 (경로, 종류, 일 뒤 두 글자)다. live 둘은
+    일 뒤 사본만으로 정하지 못해 볼 때마다 지금 파일의 지문으로 다시 보는 것이다 — 일 뒤 사본에 지문이 없던 경로(두 글자는 같다)와
+    일 앞 사본에만 있던 경로. 그래서 이것을 앞서 읽은 상태(K8 — 끝에서 git 을 못 읽음)로 다시 써도 일 뒤 사본을 그대로 쥐고 다시
+    견준 것과 답이 같다."""
 
-    두 글자가 같아도 시각 · 크기가 달라졌으면 바뀐 것이다(11-20). 12-03 전수 조사 K1 · K4: 앞 상태에만 있던 경로(되돌림 · 미추적 파일
-    지움 · 커밋)도 본다 — 지금 파일의 지문이 일 앞과 다를 때만(되돌림 · 지움) 센다. 내용을 그대로 둔 채 커밋만 한 파일은 세지 않는다."""
+    fixed: list[tuple[str, str, str]]
+    live_changed: list[tuple[str, str, tuple[int, int] | None]]
+    live_gone: list[tuple[str, tuple[int, int] | None]]
+
+
+def _diff(before, after) -> _GitDiff:
+    """일 앞뒤 git 상태 → _GitDiff. 다른 스레드에서 돈다. 두 글자가 같아도 시각 · 크기가 달라졌으면 바뀐 것이다(11-20)."""
     old_stats, new_stats = getattr(before, "stats", None) or {}, getattr(after, "stats", None) or {}
-    found = []
+    fixed, live_changed, live_gone = [], [], []
     for path, code in after.items():
         old = before.get(path)
         if old is None:
-            found.append((path, "new"))
+            fixed.append((path, "new", code))
         elif old != code:
-            found.append((path, "changed"))
+            fixed.append((path, "changed", code))
         elif path in old_stats:
-            now = new_stats[path] if path in new_stats else _file_sig(Path(root) / path.rstrip("/"))
-            if now != old_stats[path]:
-                found.append((path, "changed"))
+            if path in new_stats:
+                if new_stats[path] != old_stats[path]:
+                    fixed.append((path, "changed", code))
+            else:
+                live_changed.append((path, code, old_stats[path]))
     for path in before:
-        if path not in after and _file_sig(Path(root) / path.rstrip("/")) != old_stats.get(path):
-            found.append((path, "gone"))
+        if path not in after:
+            live_gone.append((path, old_stats.get(path)))
+    return _GitDiff(fixed, live_changed, live_gone)
+
+
+def _moved_paths(root: Path, diff: _GitDiff) -> list[tuple[str, str, str | None]]:
+    """이 일 동안 바뀐 경로 → [(경로, "new" · "changed" · "gone", 일 뒤 두 글자 — 사라졌으면 None)]. 다른 스레드에서 돈다.
+
+    12-03 전수 조사 K1 · K4: 앞 상태에만 있던 경로(되돌림 · 미추적 파일 지움 · 커밋)도 본다 — 지금 파일의 지문이 일 앞과 다를 때만
+    (되돌림 · 지움) 센다. 내용을 그대로 둔 채 커밋만 한 파일은 세지 않는다."""
+    found = list(diff.fixed)
+    for path, code, old in diff.live_changed:
+        if _file_sig(Path(root) / path.rstrip("/")) != old:
+            found.append((path, "changed", code))
+    for path, old in diff.live_gone:
+        if _file_sig(Path(root) / path.rstrip("/")) != old:
+            found.append((path, "gone", None))
     return found
 
 
@@ -737,11 +980,11 @@ def _own_write(root: Path, before, code, relative: str) -> bool:
 def _scope_changes(root: Path, before, after, write, made) -> set[str]:
     """쓰기 범위 안에서 이 일 동안 바뀐 경로(늘 막는 곳 · 같은 때 다른 역할이 올린 결과물 · 지휘자의 쓰기는 뺀다). 다른 스레드에서 돈다."""
     found = set()
-    for path, _ in _moved_paths(root, before, after):
+    for path, _, code in _moved_paths(root, after):          # after: _read_after 가 돌려준 _GitDiff(1.28.4)
         relative = path.rstrip("/")
         if (any(scope.glob_match(relative, glob) for glob in write)
                 and not any(scope.glob_match(relative, glob) for glob in scope.ALWAYS_DENY)
-                and relative.casefold() not in made and not _own_write(root, before, after.get(path), relative)):
+                and relative.casefold() not in made and not _own_write(root, before, code, relative)):
             found.add(relative)
     return found
 
@@ -751,14 +994,14 @@ def _outside_changes(root: Path, before, after, write, others, made) -> tuple[li
 
     made: 같은 때 다른 역할이 올린 결과물(casefold)."""
     outside: list[str] = []
-    created: list[str] = []
-    for path, kind in _moved_paths(root, before, after):
+    fresh: list[tuple[bool, str, str]] = []
+    for path, kind, code in _moved_paths(root, after):       # after: _read_after 가 돌려준 _GitDiff(1.28.4)
         relative = path.rstrip("/")
         if relative == ".gaf" or relative.startswith(".gaf/"):
             continue
         if kind == "new":
-            created.append(relative)
-        if _own_write(root, before, after.get(path), relative):
+            fresh.append((code == "??", path, relative))
+        if _own_write(root, before, code, relative):
             continue
         if any(scope.glob_match(relative, glob) for glob in scope.ALWAYS_DENY):
             # 지휘자가 직접 남긴 세션 기록도 위의 내용 검증으로만 뺀다 — 12-03 GPT 마지막 확인 K2-R1: 세션 기록 전용의 시각 · 크기 예외가
@@ -770,7 +1013,9 @@ def _outside_changes(root: Path, before, after, write, others, made) -> tuple[li
         if any(scope.glob_match(relative, glob) for glob in others):
             continue
         outside.append(relative)
-    # 내 쓰기 범위 안에 새로 생긴 결과물만 — 화면의 결과물은 쉰 개까지라 마지막 쉰 개만 올려도 같다(그림 수만 장이 알림 수만 줄이 됐다)
+    # 내 쓰기 범위 안에 새로 생긴 결과물만 — 화면의 결과물은 쉰 개까지라 마지막 쉰 개만 올려도 같다(그림 수만 장이 알림 수만 줄이 됐다).
+    # 1.28.4 검수 ②: 사본은 폴더마다 묶어 돌므로 git 출력 차례(추적 줄 먼저 · 그 안은 경로 차례 → 미추적 줄)로 다시 세운 뒤 자른다
+    created = [relative for _, _, relative in sorted(fresh)]
     created = [path for path in created
                if not path.startswith("team/") and ARTIFACT_KINDS.get(Path(path).suffix.lower()) is not None
                and path.casefold() not in made and any(scope.glob_match(path, glob) for glob in write)][-50:]
@@ -984,6 +1229,7 @@ class Conductor(rea_host.ReaHost):
         self._blocked_pending: dict[str, dict] = {}  # 일 id → 총괄에게 간 결과 회신 · 막힌 까닭 · 사람 카드. 다시 켜도 잇는다.
         self._followthrough_pending: dict[str, str] = {}  # 알림 글 id → 문장. 아래 기록은 이 프로세스에만 둔다.
         self._followthrough_seen: deque[str] = deque(maxlen=20)
+        self._untracked_told = False                 # 미추적 파일이 많다고 이 실행에서 총괄에게 알렸나(1.28.4 — 일마다 다시 보내지 않는다)
         self._followthrough_at: float | None = None
         self._followthrough_n = 0
         self._update: dict | None = None             # 올림 대기는 이 프로세스에만 있다.
@@ -7956,6 +8202,7 @@ class Conductor(rea_host.ReaHost):
         before = handoff = None
         if record is not None:
             before = await asyncio.to_thread(_git_before, self.paths.root)     # 지휘자 쓰기 기록의 일 앞 상태까지(K2)
+            self._untracked_notice(before)
             if w.stop_requested or self._closing:
                 self._give_up(w, letter, record, "멈췄다")
                 return
@@ -8454,6 +8701,29 @@ class Conductor(rea_host.ReaHost):
                             "kinds": kinds, "tasks": len(tasks), "queued": queued, "action": action})
             self._talk(w, "system", text=f"지휘자: 압축이 잦다(4시간 안 {count}번) — {told}")
         self._touch()
+
+    def _untracked_notice(self, before) -> None:
+        """1.28.4: 작업 폴더에 미추적 파일이 UNTRACKED_NOTICE 를 넘으면 화면 알림을 세우고 총괄에게 한 번 알린다 · 줄면 거둔다."""
+        if not isinstance(before, GitState) or before.failed:
+            return
+        count = before.untracked
+        if count < UNTRACKED_NOTICE:
+            if self._untracked_told or any(item["key"] == UNTRACKED_KEY for item in self._notices):
+                self._clear_notice(UNTRACKED_KEY)
+                self._untracked_told = False
+            return
+        where = " · ".join(f"{folder} {hits:,}" for folder, hits in before.untracked_top)
+        text = (f"작업 폴더에 git 이 모르는 파일이 {count:,}개 — 지휘자가 일마다 앞뒤로 모두 훑어 셈이 느리고 메모리를 쓴다. "
+                "일의 결과물 · 임시 파일 폴더를 .gitignore 에 넣는다" + (f"(많은 곳: {where})" if where else ""))
+        self._notice(UNTRACKED_KEY, "warn", text)
+        if not self._untracked_told:
+            # 1.28.4 검수 ③: 총괄이 꺼져 있으면 글이 가지 않는다(_lead_notice 가 아무것도 하지 않는다) — 알렸다고 적지 않고 켜진 뒤의
+            # 일에서 알린다. 총괄이 프로젝트 밖이면(우편함으로 간다) 알린 것이다 — 일마다 우편함에 다시 쌓지 않는다
+            lead = self._lead()
+            if lead is not None and lead.role.off:
+                return
+            self._untracked_told = True
+            self._lead_notice(text, ref=UNTRACKED_KEY)
 
     def _lead_notice(self, text: str, *, ref: str, to: str | None = None):
         body = "[지휘자 알림 — 사람의 말이 아니다] " + text
@@ -9879,7 +10149,7 @@ class Conductor(rea_host.ReaHost):
     def _changes_of(self, w: _Worker, task_id) -> dict:
         """이 일의 바뀐 파일 셈 — 일마다 새로 만든다(일꾼 하나에 도는 일 하나 · 끝맺기가 비운다). 12-03 전수 조사:
         observed 는 셸 · 스크립트로 바뀐 것까지 모은 전체(기록에는 앞부분만 — K3) · changed 는 도구로 쓴 것까지 합친 열쇠(_expect_key —
-        K5 · K7) · after 는 마지막으로 읽은 일 뒤 상태 · why 는 git 상태를 못 읽은 까닭(K8) · picked 는 후보가 넘친 회차의 후보 수(K5)."""
+        K5 · K7) · after 는 마지막으로 읽은 일 뒤 상태를 일 앞과 견준 것(_GitDiff — 1.28.4 부터 일 뒤 사본은 쥐지 않는다) · why 는 git 상태를 못 읽은 까닭(K8) · picked 는 후보가 넘친 회차의 후보 수(K5)."""
         state = w.changes
         if state is None or state["task"] != task_id:
             state = w.changes = {"task": task_id, "observed": frozenset(), "changed": frozenset(), "after": None,
