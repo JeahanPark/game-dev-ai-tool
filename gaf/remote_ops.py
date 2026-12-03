@@ -281,17 +281,29 @@ def _on_locked(paths, funnel_port, find, run) -> dict:
     rows = projects.known_entries()
     door = door_row(paths.root, rows)
     if door is not None:
-        # 공개 길은 PC 하나에 문 하나다 — 다른 프로젝트에서 켜 두었어도 새 주소를 만들지 않는다(Tailscale 을 부르지 않는다).
+        # 공개 길은 PC 하나에 문 하나다 — 다른 프로젝트에서 켜 두었어도 새 주소를 만들지 않는다.
         if funnel_port is not None and funnel_port != door["serve"]:
             return failed(f"공개 길이 이미 {door['serve']}번 포트로 켜져 있다 — 포트를 바꾸려면 먼저 끈다: python -m gaf remote off")
         address = address_of(paths, rows)
+        # 1.28.2(12-03 사고): 공개 줄만 보고 「이미 켜져 있다」로 끝내지 않는다 — 지금 Tailscale 설정을 읽어(읽기만) 비었으면 다시 걸고,
+        # 다르면 건드리지 않고 알린다. 12-03 07:2x 시험 사고로 Tailscale 의 넘김만 지워졌는데 켜기가 공개 줄을 보고 그냥 끝났다.
+        check = public_check(door, find=find, run=run)
+        if check["state"] == "missing":
+            return _reapply(paths, door, address, check["exe"], run, failed)
+        if check["state"] == "changed":
+            return failed(f"공개 길 기록은 켜져 있는데 Tailscale 의 {door['serve']} 설정이 gaf 가 건 넘김(→ 127.0.0.1:"
+                          f"{door['public_port']})과 다르다 — 건드리지 않았다(확인: tailscale funnel status · 다시 걸려면 "
+                          "python -m gaf remote off 뒤 on)")
         try:
             gen = gen_of(door["serve"], strict=True)
         except OSError:
             gen = None                                   # 세대를 모른다 — 되돌릴 일이 생기면 스스로 지우지 않는다(원칙 ②)
+        lines = ["공개 길이 이미 켜져 있다 — 주소: " + address,
+                 "이 PC 에 켜져 있는 프로젝트는 모두 이 주소 하나로 연다(화면의 프로젝트 목록에서 고른다)"]
+        if check["state"] == "unknown":
+            lines.append("Tailscale 의 지금 설정은 확인하지 못했다(확인: tailscale funnel status)")
         return {"ok": True, "address": address, "public_port": door["public_port"], "funnel_port": door["serve"], "gen": gen,
-                "lines": ["공개 길이 이미 켜져 있다 — 주소: " + address,
-                          "이 PC 에 켜져 있는 프로젝트는 모두 이 주소 하나로 연다(화면의 프로젝트 목록에서 고른다)"]}
+                "route": check["state"], "lines": lines}
     exe = find()
     if exe is None:
         return failed("Tailscale 을 찾지 못했다 — 이 PC에 Tailscale 을 깔고 로그인한 뒤 다시 한다")
@@ -374,6 +386,57 @@ def _on_locked(paths, funnel_port, find, run) -> dict:
         "이 주소는 인터넷 어디서나 열린다. 들어오는 것은 등록한 기기뿐이다 — 등록한 기기는 이 PC 에 켜져 있는 프로젝트를 모두 연다",
         "이 PC 의 Tailscale 기기 이름이 공개 인증서 기록에 남는다(지울 수 없다)",
         "다음: 폰 · 다른 컴퓨터에서 주소를 열고, PC 화면의 「설정 → 기기 등록」 이 보여 주는 코드를 넣는다"]}
+
+
+def public_check(door=None, *, find=None, run=subprocess.run, rows=None) -> dict:
+    """공개 길 기록(문 줄)과 지금 Tailscale 설정을 견준다 — 읽기만(`tailscale serve status --json`). 1.28.2(12-03 사고).
+
+    → {"state": "none"(공개 줄 없음 — Tailscale 을 부르지 않는다) · "ok"(gaf 가 건 넘김 그대로) · "missing"(그 https 포트의 넘김이
+    없다) · "changed"(gaf 꼴이 아닌 넘김) · "unknown"(목록 · 설정을 못 읽었다 · Tailscale 을 못 찾았다), "https", "target", "exe"}.
+    모르는 것을 「없다」로 보지 않는다(12-03 확인 S6) — unknown 이면 부른 쪽은 아무것도 바꾸지 않는다."""
+    if door is None:
+        try:
+            door = door_row(rows=rows)
+        except OSError:                                  # Unknown 도 OSError 다 — 목록을 확실히 못 읽었다
+            return {"state": "unknown", "https": 0, "target": 0, "exe": None}
+        if door is None:
+            return {"state": "none", "https": 0, "target": 0, "exe": None}
+    https, target = door["serve"], door["public_port"]
+    exe = (find or tailnet.find)()
+    current = tailnet.funnel_state(exe, https, run=run) if exe and target else None
+    state = ("unknown" if current is None or current.get("unknown") else "missing" if current == {}
+             else "ok" if current == tailnet.gaf_forward(target) else "changed")
+    return {"state": state, "https": https, "target": target, "exe": exe}
+
+
+def _reapply(paths, door, address, exe, run, failed) -> dict:
+    """공개 줄은 있는데 Tailscale 에 그 넘김이 없다 — 같은 앞문으로 다시 건다(사람이 켜기를 불렀을 때만 · 잠금 안). 켜기와 같은 차례:
+    앞문을 다른 프로그램이 쥐었으면 걸지 않는다 → 의도 · 새 세대를 먼저 적는다 → 건다 → 결과를 모르면 의도를 남긴다(12-03 확인 S5 · S6)."""
+    https, target = door["serve"], door["public_port"]
+    if not doors.port_free(target) and not doors.front_held(target):
+        return failed(f"공개 길 기록은 켜져 있는데 Tailscale 에 넘김이 없다 — 앞문 포트 {target} 을 다른 프로그램이 쓰고 있어 다시 걸지 "
+                      "않았다(그 프로그램이 인터넷에 열린다 · 먼저 끈다: python -m gaf remote off 뒤 다시 켠다)")
+    before = observe()
+    state = {"gen": dict(before["gen"]), "undo": list(before["undo"])}
+    state["gen"][str(https)] = state["gen"].get(str(https), 0) + 1
+    was = [port for item in before["undo"] if item["https"] == https for port in (item["target"], *item.get("was", ()))]
+    _intend(state, https, target, _now(), why="다시 거는 중", on=True, was=was)
+    _save(state)
+    ok, said = tailnet.funnel(exe, target, https, run=run)
+    if ok is None:
+        raise Unknown("\n".join(part for part in (said, "Tailscale 이 다시 걸기를 끝냈는지 모른다(확인: tailscale funnel status)") if part),
+                      [{"https": https, "target": target, "gen": state["gen"][str(https)]}])
+    if not ok:
+        with contextlib.suppress(OSError):               # 걸지 못했다(확실함) — 적은 것을 되돌린다
+            _save(before)
+        return failed(said or "공개 길을 다시 걸지 못했다")
+    with contextlib.suppress(OSError):                   # 다시 걸었다 — 켜는 의도를 거둔다(공개 줄이 있으니 못 거둬도 문지기가 거둔다)
+        _forget(state, https, on=True)
+        _save(state)
+    return {"ok": True, "address": address, "public_port": target, "funnel_port": https, "gen": state["gen"][str(https)],
+            "route": "reapplied", "lines": [
+        "공개 길 기록은 켜져 있는데 Tailscale 에 넘김이 없어 다시 걸었다 — 주소: " + address,
+        "이 PC 에 켜져 있는 프로젝트는 모두 이 주소 하나로 연다(화면의 프로젝트 목록에서 고른다)"]}
 
 
 def public_off(paths, *, find=None, run=subprocess.run, expect=None, wait: float = ROUTE_WAIT, last=()) -> dict:

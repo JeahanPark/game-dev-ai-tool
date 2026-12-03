@@ -808,6 +808,7 @@ async def _serve_locked(paths, port, starting):
         starting.close()                       # 적었다 — 이제 다른 serve 는 「이미 떠 있다」를 본다
         install_commands(app, server.port)
         await app.conductor.start()
+        server.watch_public_route()            # 1.28.2: 공개 길 기록과 진짜 Tailscale 설정을 켤 때 · 10분마다 견준다(알리기만)
         if not projects.remember(paths.root, app.config.project):      # 이 PC에서 연 프로젝트 목록(프로젝트 밖)
             # 12-03 전수 조사 C10: 목록을 못 읽었으면 덮어쓰지 않고(다른 프로젝트 줄 · 원격 설정을 지키려고) 알리기만 한다
             print("이 PC 의 프로젝트 목록을 고치지 못했다 — 다른 줄은 그대로 두었다(다음에 켤 때 다시 적는다)", file=sys.stderr, flush=True)

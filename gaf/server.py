@@ -44,6 +44,10 @@ UNDO_FAILED = "공개 길을 되돌리지 못했다 — 공개 주소가 그 포
 UNDO_UNSURE = ("공개 길 기록(public-route.json)을 지금 읽지 못한다 — 마지막으로 본 것만 보인다(못 지운 공개 넘김이 더 있을 수 있다 · "
                "확인: tailscale funnel status)")
 UNDO_NOTICE = "remote:public-undo"                      # PC 화면에만(원격 기기는 끌 수 없다) · 다시 지우는 때는 remote_ops.UNDO_RETRY
+# 1.28.2(12-03 사고): 공개 길 기록은 켜짐인데 진짜 Tailscale 에 그 넘김이 없거나 다르다 — 지휘자는 알리기만 한다(스스로 다시 걸지 않는다:
+# 사람이 Tailscale 에서 손으로 끈 공개 길을 도로 열면 안 된다). 다시 거는 것은 사람의 켜기(remote_ops.public_on)다.
+ROUTE_NOTICE = "remote:public-missing"                  # PC 화면에만
+ROUTE_CHECK_SECONDS = 600.0                             # 켤 때 한 번 · 그 뒤 이 간격(초)으로 견준다(읽기만 — `tailscale serve status --json`)
 DRAIN_SECONDS, DRAIN_BYTES = 3.0, 64 * 1024 * 1024      # 오류 답 뒤에 읽지 않은 본문을 받아 버리는 한도
 STOP_WAIT = 3.0                                         # 멎을 때 듣는 소켓이 다 닫히기를 기다리는 시간(초)
 TICKET_SECONDS = 60.0                                   # 프로그램 창에 준 한 번 쓰는 표가 사는 시간(초 · 12-03 전수 조사 S12)
@@ -195,6 +199,7 @@ class Server:
         self._door_rows: list[dict] = []
         self._routes: dict[str, tuple[int, object, float]] = {}  # 표 → (뒷문 포트, 그때의 문 파일 모습, 본 시각)
         self._keeper = None
+        self._route_watcher = None                   # 공개 길 기록과 진짜 Tailscale 설정을 견주는 일(watch_public_route · 1.28.2)
         self._door_told = False                      # 화면에 마지막으로 알린 「듣는 중인가」
         self._door_lock = asyncio.Lock()             # 문을 여닫는 일은 한 번에 하나(문지기 · 켜기 · 손으로 열기가 겹치지 않게)
         self._public_clients: set[asyncio.Task] = set()
@@ -483,6 +488,35 @@ class Server:
             else:
                 self.app.conductor._clear_notice(UNDO_NOTICE)
 
+    def watch_public_route(self) -> None:
+        """공개 길 기록과 진짜 Tailscale 설정을 견주는 일을 띄운다 — 지금 한 번, 그 뒤 ROUTE_CHECK_SECONDS 마다(`gaf serve` 가 켤 때 부른다).
+        시험이 띄운 서버는 부르지 않으면 Tailscale 을 읽지 않는다."""
+        if self._route_watcher is None or self._route_watcher.done():
+            self._route_watcher = asyncio.create_task(self._watch_route(), name="gaf-public-route")
+
+    async def _watch_route(self) -> None:
+        while True:
+            with contextlib.suppress(Exception):         # 한 번 틀려도 멎지 않는다
+                await self._check_public_route()
+            await asyncio.sleep(ROUTE_CHECK_SECONDS)
+
+    async def _check_public_route(self) -> None:
+        """1.28.2(12-03 사고): 공개 줄은 있는데 진짜 Tailscale 에 그 넘김이 없거나(missing) gaf 가 건 꼴과 다르면(changed) PC 화면에 알린다.
+        그대로면(ok) · 공개 줄이 없으면(none) 거둔다. 못 읽었으면(unknown) 세운 알림을 거두지도 새로 세우지도 않는다(12-03 확인 S6)."""
+        check = await asyncio.to_thread(remote_ops.public_check, find=tailnet.find)
+        self._route_notice(check["state"], check["https"], check["target"])
+
+    def _route_notice(self, state, https=0, target=0) -> None:
+        c = self.app.conductor
+        if state == "missing":
+            c._notice(ROUTE_NOTICE, "warn", f"공개 길이 켜진 것으로 적혀 있는데 Tailscale 에 그 넘김({https} → 127.0.0.1:{target})이 없다 — "
+                      "폰 · 다른 PC 에서 열리지 않는다. 다시 걸려면 PC 화면의 원격 켜기나 `python -m gaf remote on`")
+        elif state == "changed":
+            c._notice(ROUTE_NOTICE, "warn", f"공개 길이 켜진 것으로 적혀 있는데 Tailscale 의 {https} 설정이 gaf 가 건 넘김(→ 127.0.0.1:"
+                      f"{target})과 다르다 — 건드리지 않았다(확인: tailscale funnel status · 다시 걸려면 원격 끄기 뒤 켜기)")
+        elif state in ("ok", "none", "reapplied"):
+            c._clear_notice(ROUTE_NOTICE)
+
     async def _keep_watch(self) -> None:
         while True:
             await asyncio.sleep(DOOR_SECONDS)
@@ -525,6 +559,10 @@ class Server:
         if keeper is not None:
             keeper.cancel()
             await asyncio.gather(keeper, return_exceptions=True)
+        watcher, self._route_watcher = self._route_watcher, None
+        if watcher is not None:
+            watcher.cancel()
+            await asyncio.gather(watcher, return_exceptions=True)
         await self.close_public()
         listener, self._server = self._server, None
         try:
@@ -1310,6 +1348,7 @@ class Server:
                     del self._undo_wanted[front]             # 사람이 다시 켠다 — 앞서 못 끝낸 사람의 끄기는 거둔다(새 말이 앞선다)
                 result = await asyncio.to_thread(remote_ops.public_on, self.app.paths, funnel_port=port, find=tailnet.find)
                 if result["ok"]:
+                    self._route_notice(result.get("route", "ok"))     # 켰거나 · 다시 걸었거나 · 그대로였다(못 읽었으면 알림을 둔다)
                     await self._keep_doors()                 # 뒷문을 열고 빈 앞문을 잡는다(다른 지휘자가 쥐고 있으면 그대로 둔다)
                     front = result["public_port"]
                     if front in self._homes:
@@ -1343,6 +1382,8 @@ class Server:
                 self.public_port = 0
                 await self.close_public()
                 self._undo_notice()
+                if result["ok"]:
+                    self._route_notice("none")               # 껐다 — 견줄 공개 길이 없다
             return {"ok": result["ok"], "address": result.get("address", ""), "lines": result["lines"],
                     "warn": result.get("warn", "")}
 
