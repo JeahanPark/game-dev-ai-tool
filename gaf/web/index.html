@@ -193,6 +193,7 @@ dialog[open]{display:flex;flex-direction:column}.dialog-head{display:flex;align-
 .phone-only{display:inline-grid}.tabs{gap:2px}.tabs button{padding:6px 7px}.tabs .wide{display:none}.column{padding:0 14px}.bar-title{display:grid;gap:0}.bar-title h2{max-width:100%}.side-list{padding-bottom:20px}}
 @media(max-width:899px),(pointer:coarse){button,.link,.tools>summary,input,select,.model-pill,.menu-chip{min-height:44px}button{min-width:44px}.icon-button,.round{width:44px;height:44px}.tools>summary{padding:0}#text{min-height:44px;padding:10px 4px}.change>summary{min-height:44px}}
 @media(max-width:899px),(pointer:coarse){.row .pick,.attention{min-height:44px}.row .more,.row .team-toggle{width:44px;min-width:44px;height:44px;min-height:44px}}  /* 1.25.3 시안 A 의 32px 줄도 폰 · 터치에서는 44px(탐침 「폰: 단추가 44px 이상」) */
+@media(max-width:899px){#notices>.notice{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}#notices>.notice[aria-expanded=true]{white-space:pre-wrap}}  /* 1.27.1: 폰은 알림 한 줄 · 눌러 펼침 · 12-03 전수 조사 S17: 로그인 띠는 접지 않는다 */
 </style>
 </head>
 <body>
@@ -237,7 +238,7 @@ dialog[open]{display:flex;flex-direction:column}.dialog-head{display:flex;align-
 <div class="dock"><div class="column">
 <section id="decisions" hidden aria-label="내가 정할 것"><div id="decision-list"></div></section>
 <div id="live" class="live" hidden><span class="live-dots" aria-hidden="true"><i>•</i><i>•</i><i>•</i></span><span id="live-text"></span></div>
-<form id="composer" class="composer"><label id="text-label" for="text" class="sr">총괄에게</label><textarea id="text" rows="1" placeholder="맡길 일이나 보탤 말을 적는다"></textarea><div id="attachments"></div><input id="image-files" type="file" accept="image/*" multiple hidden><div class="composer-row"><button id="image-add" type="button" class="icon-button" aria-label="그림 넣기" data-icon="image"></button><span class="model-slot"><button id="model-edit" type="button" class="model-pill" aria-haspopup="menu" aria-expanded="false" aria-label="모델 · 세기 바꾸기" hidden><span id="model"></span></button></span><div class="mic-control"><span id="mic-status" class="live" hidden><span id="mic-meter" aria-hidden="true"></span><span id="mic-dots" class="live-dots" aria-hidden="true" hidden><i>•</i><i>•</i><i>•</i></span><span id="mic-text"></span></span><button id="mic" type="button" class="icon-button" aria-label="음성 입력" aria-pressed="false" data-icon="mic" hidden></button></div><button id="stop" type="button" class="round stop" aria-label="멈춤" data-icon="stop" hidden></button><button id="send" type="submit" class="round send" aria-label="보내기" data-icon="up"></button></div></form>
+<form id="composer" class="composer"><label id="text-label" for="text" class="sr">총괄에게</label><textarea id="text" rows="1" placeholder="맡길 일이나 보탤 말을 적는다"></textarea><div id="attachments"></div><input id="image-files" type="file" accept="image/*" multiple hidden><div class="composer-row"><button id="image-add" type="button" class="icon-button" aria-label="그림 넣기" data-icon="image"></button><span class="model-slot"><button id="model-edit" type="button" class="model-pill" aria-haspopup="menu" aria-expanded="false" aria-label="모델 · 세기 바꾸기" hidden><span id="model"></span></button></span><span id="full-mode" class="tag warn" hidden></span><div class="mic-control"><span id="mic-status" class="live" hidden><span id="mic-meter" aria-hidden="true"></span><span id="mic-dots" class="live-dots" aria-hidden="true" hidden><i>•</i><i>•</i><i>•</i></span><span id="mic-text"></span></span><button id="mic" type="button" class="icon-button" aria-label="음성 입력" aria-pressed="false" data-icon="mic" hidden></button></div><button id="stop" type="button" class="round stop" aria-label="멈춤" data-icon="stop" hidden></button><button id="send" type="submit" class="round send" aria-label="보내기" data-icon="up"></button></div></form>
 <p id="message" class="message" role="status"></p>
 </div></div>
 </section>
@@ -341,6 +342,8 @@ async function api(path, data) {
   let response, result;
   try { response = await fetch(door.via(path), options); result = await response.json(); }
   catch (_) {
+    // 12-03 전수 조사 S19: 원래 느린 읽기(git 을 여러 번 부르는 바뀐 코드 · 엔진에 묻는 모델 목록)는 그 칸에만 알린다 — 멀쩡한 흐름까지 다시 잇지 않는다
+    if (timedOut && /^\/api\/(changes|change|models)(\?|$)/.test(path)) throw new Error('20초 넘게 답이 없다 — 잠시 뒤 다시 본다');
     if (timedOut) { reconnectLater(); throw new Error('20초 넘게 답이 없다 — 연결을 다시 잇는다'); }
     throw new Error('서버에 연결하지 못했다');
   }
@@ -589,7 +592,8 @@ function renderPending() {
   const box = $('outbox'); box.replaceChildren();
   for (const item of outboxes.get(selected) || []) {
     const row = node('div', null, 'msg user pending'), bubble = node('div', item.text, 'bubble'), meta = node('div', null, 'meta');
-    if (item.pictures && item.pictures.length) bubble.append(node('small', '그림 ' + item.pictures.length + '장'));
+    // 12-03 전수 조사 S24: 그림 수는 말풍선 밖에 — ↑ 다시 불러오기가 말풍선의 글만 읽는다(받은 내 글의 그림도 말풍선 밖이다)
+    const pictures = item.pictures && item.pictures.length ? node('small', '그림 ' + item.pictures.length + '장', 'meta') : null;
     if (item.status === 'failed') meta.append(button('못 보냄 — 다시 보내기', () => sendPending(item), 'link'));
     else {
       meta.textContent = item.status === 'received' ? '받음 · 차례를 기다리는 중' : '보냄 · 기다리는 중';
@@ -598,7 +602,7 @@ function renderPending() {
         meta.append(take);
       }
     }
-    row.append(bubble, meta); box.append(row);
+    row.append(bubble, ...(pictures ? [pictures] : []), meta); box.append(row);
   }
   if (box.children.length) $('empty').hidden = true;
 }
@@ -1051,15 +1055,22 @@ function updateClock() {
   }, 1000);
 }
 function updateLimits() {
-  const windows = {seven_day:'주간',five_hour:'5시간'}, parts = [], titles = []; let tight = false;
+  const windows = {seven_day:'주간',five_hour:'5시간'}, parts = [], titles = [], fulls = []; let tight = false;
+  // 12-03 전수 조사 S25: 엔진은 설정 · 로그인과 같은 이름으로 · 원격 기기에서는 끄는 곳이 PC 화면이다
+  const names = {claude:'Claude', codex:'GPT'}, off = state.remote?.via === 'remote' ? '끄기: PC 화면의 설정 「사용량」' : '끄기: 설정 「사용량」';
   for (const [engine, limit] of Object.entries(state.limits || {})) {
-    const all = limit.windows_detail || [], main = all.find(w => w.window === 'seven_day') || limit;
+    const name = names[engine] || engine, all = limit.windows_detail || [], main = all.find(w => w.window === 'seven_day') || limit;
     const text = w => (w.label || windows[w.window] || w.window) + ' ' + (w.pct == null ? '?' : Math.round(w.pct)) + '%';
-    titles.push(...(all.length ? all : limit.pct == null ? [] : [limit]).map(w => (all.length && w.who ? '' : engine + ' ') + text(w)));
-    if (main.pct == null) continue;
-    parts.push(engine + ' ' + text(main));
+    titles.push(...(all.length ? all : limit.pct == null ? [] : [limit]).map(w => (all.length && w.who ? '' : name + ' ') + text(w)));
+    const full = limit.mode === 'full';
+    if (full) { fulls.push(name); titles.push(name + ' 끝까지 쓰기 켜짐 — 한도가 찰 때까지 계속한다(계정에 사용 크레딧이 켜져 있으면 100% 뒤 돈이 들 수 있다) · ' + off); }
+    if (main.pct == null) { if (full) parts.push(name + ' 끝까지'); continue; }
+    parts.push(name + ' ' + text(main) + (full ? ' · 끝까지' : ''));
     if (['hold','stop'].includes(main.status)) tight = true;
   }
+  // 12-03 전수 조사 S13: 사용량 줄은 목록을 접거나 폰 대화 화면 · 좁은 폭에서 안 보인다 — 끝까지 쓰기는 입력칸 줄에도 둔다(돈이 들 수 있는 모드)
+  const mark = $('full-mode'); mark.hidden = !fulls.length; mark.textContent = fulls.length ? '끝까지 쓰기 · ' + fulls.join(' · ') : '';
+  mark.title = fulls.length ? '한도가 찰 때까지 계속한다(계정에 사용 크레딧이 켜져 있으면 100% 뒤 돈이 들 수 있다) · ' + off : '';
   $('limits').textContent = parts.join(' · '); $('limits').title = titles.join(' · '); $('limits').classList.toggle('warn', tight);
 }
 // 12-02: 한 번에 일할 수 있는 AI 수(총괄은 따로)
@@ -1241,11 +1252,24 @@ function updateNotices() {
   const signature = JSON.stringify(state.notices);
   if (signature === noticeSignature) return;
   noticeSignature = signature; $('notices').replaceChildren();
-  for (const notice of state.notices) {
-    const row = node('p', notice.text, 'notice');
+  const open = updateNotices.open || (updateNotices.open = new Set());   // 펼친 알림 — 다시 그려도 그대로
+  // 12-03 전수 조사 S18: 글 대신 열쇠(key · 없으면 뜬 시각 + 수를 뺀 글)로 기억한다 — 수가 바뀌는 알림(한도 %)도 펼친 채 · 없어진 알림은 잊는다
+  const seen = new Map(), ids = state.notices.map(notice => {
+    const base = notice.key || (notice.since || '') + '|' + String(notice.text || '').replace(/\d+(?:\.\d+)?/g, '#'), n = seen.get(base) || 0;   // 열쇠 없는 옛 서버 — 소수도 수로 본다
+    seen.set(base, n + 1); return base + '#' + n;
+  });
+  for (const id of [...open]) if (!ids.includes(id)) open.delete(id);
+  state.notices.forEach((notice, at) => {
+    const row = node('p', notice.text, 'notice'), id = ids[at];
     if (notice.hold) row.append(node('small', ' — ' + notice.hold, 'muted'));
+    if (phone.matches) {                                                  // 접는 것은 폰뿐 — PC 에서는 다 보여 누를 것이 없다
+      row.tabIndex = 0; row.setAttribute('role', 'button'); row.setAttribute('aria-expanded', String(open.has(id)));
+      const toggle = () => { if (!open.delete(id)) open.add(id); row.setAttribute('aria-expanded', String(open.has(id))); };
+      row.addEventListener('click', toggle);
+      row.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggle(); } });
+    }
     $('notices').append(row);
-  }
+  });
   if (state.notices.some(notice => !notice.hold)) $('notices').append(button('알림 지우기', () => act('/api/notices', {clear:true})));
 }
 // ── 설정 · 프로젝트 ──
@@ -1548,7 +1572,9 @@ async function showRemote() {
         try { const started = await api('/api/pair/start', {}); code.textContent = '등록 코드: ' + started.code + ' — ' + Math.floor(started.seconds / 60) + '분 안에 폰 화면에 넣는다'; }
         catch (error) { code.textContent = error.message; }
       }), code);
-      if (remote.public) rows.push(publicSwitch('off'));
+      // 12-03 확인 S8-3: 공개인지 모르면 숨기지 않고 알린다
+      if (remote.public || remote.unknown) rows.push(publicSwitch('off'));
+      if (remote.unknown) rows.unshift(node('p', '공개 길인지 모른다 — 이 PC 의 프로젝트 목록을 읽지 못했다(끄기는 할 수 있다)', 'message'));
       if (remote.public && !remote.listening) rows.unshift(node('p', '공개 문이 닫혀 있다 — 이 PC의 포트를 열지 못했다', 'message'));
       if (remote.public && remote.listening) {
         const address = node('p', remote.address, 'message'), qr = node('div');
@@ -2100,7 +2126,7 @@ $('side-open').addEventListener('click', () => { if (phone.matches) show('list')
 $('side-close').addEventListener('click', () => show('chat'));
 $('panel-open').addEventListener('click', () => { if (phone.matches) show('panel'); else { app.dataset.panel = app.dataset.panel === 'off' ? '' : 'off'; refreshDetail(); refreshChanges(); updateJobs(); } });
 $('panel-close').addEventListener('click', () => { if (phone.matches) show('chat'); else { app.dataset.panel = 'off'; updateJobs(); } });
-phone.addEventListener('change', () => { closeMenu(); refreshDetail(); refreshChanges(); if (state) { updateJobs(); updateComposer(); } });
+phone.addEventListener('change', () => { closeMenu(); refreshDetail(); refreshChanges(); if (state) { updateJobs(); updateComposer(); noticeSignature = ''; updateNotices(); } });  // 12-03 전수 조사 S18: 알림의 접기 단추도 폭을 따른다
 // 배경 일의 출력 대화상자(패널 묶음에는 함수만 둔다 — 듣는 것은 여기서 건다)
 $('job-reload').addEventListener('click', readJob);
 $('job-output').addEventListener('close', () => { if (!$('job-output').open) { outputJob = null; outputVersion++; } });
@@ -2199,6 +2225,8 @@ function takeCarried() {
 }
 function reloadBlocked() {
   return sending || !!(listening || recording || converting) || attachments.length > 0 || !!menuAnchor        // Custom 고치기는 그 창(dialog)이 열려 있는 것으로 본다
+    // 12-03 전수 조사 S6: 못 보낸(보내는 중인) 그림은 그 줄에만 있다 — 다시 보낼 때까지 새로 열지 않는다
+    || [...outboxes.values()].some(items => items.some(item => item.pictures?.length && ['failed','sending'].includes(item.status)))
     || !!document.querySelector('dialog[open], .decision-card [aria-pressed="true"]')
     || [...document.querySelectorAll('.decision-card input')].some(input => input.value.trim());
 }
@@ -2233,9 +2261,11 @@ function render() {
   if (panelVisible() && detailSignature !== detailKey()) refreshDetail();
 }
 async function receiveState() {
-  const version = visibilityVersion;
+  const version = visibilityVersion, asked = ++receiveState.asked;
   const received = await api('/api/state');
   if (programStopped || document.hidden || version !== visibilityVersion) return;
+  if (asked < receiveState.used) return;                                     // 12-03 전수 조사 S20: 뒤에 청한 답을 이미 그렸다 — 늦게 온 옛 상태는 버린다
+  receiveState.used = asked;
   state = received; jobsAt = performance.now(); $('project').textContent = state.project; document.title = state.project;
   clockPausedAt = connectionLost || document.hidden ? jobsAt : null;
   if (checkVersion()) return;                                               // 새 판이 깔렸다 — 화면을 새로 연다
@@ -2252,6 +2282,7 @@ async function receiveState() {
   if (carried) restoreCarried();
   render();
 }
+receiveState.asked = receiveState.used = 0;
 function scheduleState(withTalk = false) {
   if (programStopped) return;
   stateDirty = true; if (withTalk) talkDirty = true;
@@ -2653,7 +2684,8 @@ function micBase64(buffer) {
   return btoa(binary);
 }
 function micAppend(before, heard) {
-  return before.trimEnd() ? before.trimEnd() + ' ' + heard : heard;
+  // 12-03 전수 조사 S11: 앞 글의 줄바꿈 · 들여쓰기는 그대로 두고, 끝이 빈칸류가 아닐 때만 한 칸 띄운다
+  return before && !/\s$/.test(before) ? before + ' ' + heard : before + heard;
 }
 function micDraw(capture, heard, final = false) {
   const head = heard ? micAppend(capture.before, heard) : capture.before;
@@ -2764,7 +2796,7 @@ function micStart(byKey = false) {
   }
   // 브라우저 음성 인식 길은 데우지 않고 소리 막대도 두지 않는다 — 같은 마이크를 두 번 잡으면 폰 브라우저의 듣기가 끊길 수 있다(권장 · 못 재 봄)
   if (!Speech || !window.isSecureContext) return;
-  const recognition = new Speech(), before = text.value ? text.value.replace(/\s+$/, '') + ' ' : '';
+  const recognition = new Speech(), before = micAppend(text.value, '');       // 12-03 전수 조사 S11: PC 길과 같은 규칙
   recognition.session = selected; recognition.byKey = byKey;
   recognition.lang = navigator.language || 'ko-KR';
   recognition.interimResults = true;
@@ -2808,6 +2840,16 @@ $('pair').addEventListener('submit', async event => {
 });
 async function begin() {
   if (!['127.0.0.1','localhost','[::1]'].includes(location.hostname)) $('no-key').textContent = 'PC의 「설정 → 원격 기기」에서 공개 길이 켜져 있는지 확인하고, 그 화면의 주소로 다시 연다';
+  // 12-03 전수 조사 S12: 창 · 탭은 명령 줄 · 방문 기록에 남는 주소에 한 번 쓰는 표(t)만 받는다 — 접근 값으로 바꾸고 주소에서 지운다
+  const ticket = new URLSearchParams(location.search).get('t');
+  if (ticket) {
+    try {
+      const response = await fetch('/api/app/ticket', {method:'POST', headers:{'Content-Type':'application/json'}, cache:'no-store', body:JSON.stringify({redeem:ticket})});
+      const result = await response.json();
+      if (response.ok && typeof result.key === 'string') { key = result.key; try { sessionStorage.setItem('gaf-key', key); } catch (_) {} }
+    } catch (_) {}
+    history.replaceState(null, '', location.pathname + (appWindow ? '?app=1' : ''));
+  }
   if (!key) {
     if (!door.id && door.saved()) { location.replace('/?p=' + door.saved()); return; }              // 이 기기가 마지막에 쓰던 프로젝트로 간다
     let response;

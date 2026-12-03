@@ -8,7 +8,7 @@ from collections import deque
 from pathlib import Path
 from typing import AsyncIterator, Sequence
 
-from .base import Engine, EngineEvent, EngineSession, NotRunning, SessionSpec
+from .base import Engine, EngineEvent, EngineSession, NotRunning, OnLimit, SendRefused, SessionSpec
 
 
 class FakeEngine(Engine):
@@ -35,6 +35,10 @@ class FakeEngine(Engine):
         self.compact_log: list[dict] = []
         self.fail_open = 0          # 시험용: 남은 횟수만큼 open() 이 실패한다
         self.fail_send = 0          # 시험용: 남은 횟수만큼 send() 가 NotRunning 을 낸다(턴이 막 끝난 것처럼)
+        # 시험용: 다음 턴이 글을 받기(turn_log) 전에 먼저 내줄 밀린 사건 — 진짜 엔진이 보내기 전에 밀린 한도 · 세션 사건을 내주는 꼴(12-03 전수 조사 N9)
+        self.pending_events: list[EngineEvent] = []
+        # 시험용: 턴이 글을 받기 전에 이것이 켜지기를 기다린다 — 밖의 턴이 끝나기를 기다리는 Claude 처럼(그 사이 다른 곳이 한도를 바꾼다 · D1)
+        self.send_wait: asyncio.Event | None = None
         self._number = 0
 
     def session(self, spec: SessionSpec) -> FakeSession:
@@ -56,6 +60,7 @@ class FakeSession(EngineSession):
         self._arrived = asyncio.Event()             # 도는 턴에 글이 들어왔다(`!wait` 를 깨운다)
         self._context_hidden = False                # 압축 뒤 다음 턴까지 문맥 크기를 모른다(compact_blind)
         self._later: list[str] = []                 # `!later` 로 다음 턴에 미뤄 둔 줄
+        self.turn_sent = False                      # 이번 턴의 글을 받았는가(밀린 사건을 내주는 사이 False — base.turn_sent)
 
     @property
     def running(self) -> bool:
@@ -89,6 +94,15 @@ class FakeSession(EngineSession):
         async with self._lock:
             if self._closed:
                 raise RuntimeError("이미 닫은 세션이다")
+            self.turn_sent = False
+            pending, self.engine.pending_events = list(self.engine.pending_events), []
+            for event in pending:                    # 보내기 전에 밀린 사건을 먼저 내준다(여기서 끊으면 이 글은 받지 않는다)
+                yield event
+            if self.engine.send_wait is not None:
+                await self.engine.send_wait.wait()
+            if self.spec.send_gate is not None and not self.spec.send_gate():
+                yield EngineEvent("unsent", {"message": "한도가 차 보내지 않았다"})     # 12-03 전수 조사 D1: 받기 바로 앞의 문
+                return
             self._interrupted.clear()
             self._arrived.clear()
             self._context_hidden = False             # 턴이 돌면 문맥 크기를 다시 안다
@@ -96,6 +110,7 @@ class FakeSession(EngineSession):
             self._lines = deque([*self._later, *text.splitlines()])
             self._later = []
             started = time.monotonic()
+            self.turn_sent = True
             self.engine.turn_log.append({"role": self.spec.role, "session_id": self.session_id,
                                          "text": text, "images": list(images)})
             yield EngineEvent("session", {"session_id": self.session_id, "model": self.spec.model or "fake",
@@ -221,6 +236,8 @@ class FakeSession(EngineSession):
             raise NotRunning("가짜 엔진: 턴이 막 끝났다")
         if self._lines is None or self._closed:
             raise NotRunning("도는 턴이 없다")
+        if self.spec.send_gate is not None and not self.spec.send_gate():
+            raise SendRefused("한도가 차 도는 턴에 넣지 않았다")      # 12-03 전수 조사 D1: 받기 바로 앞의 문
         self.engine.send_log.append({"role": self.spec.role, "session_id": self.session_id,
                                      "text": text, "images": list(images)})
         self._lines.extend(text.splitlines())
@@ -235,11 +252,21 @@ class FakeSession(EngineSession):
         return {"tokens": self.engine.context_tokens, "max": 200000,
                 "pct": self.engine.context_tokens / 200000 * 100}
 
-    async def compact(self, keep: str = "") -> dict | None:
+    async def compact(self, keep: str = "", *, on_limit: OnLimit | None = None) -> dict | None:
         async with self._lock:
             if not self._opened or self._closed:
                 raise RuntimeError("세션이 열려 있지 않다")
             engine = self.engine
+            # 진짜 엔진(Claude)처럼 압축 명령을 보내기 전에 밀린 사건을 먼저 비운다 — 한도 사건은 on_limit 으로 알리고, 멈추라면 압축 명령을
+            # 받지 않는다(compact_log 에 없다 · 12-03 전수 조사 N10)
+            self.turn_sent = False
+            pending, engine.pending_events = list(engine.pending_events), []
+            for event in pending:
+                if event.kind == "limit" and on_limit is not None and on_limit(dict(event.data)):
+                    return None
+            if self.spec.send_gate is not None and not self.spec.send_gate():
+                return None                          # 12-03 전수 조사 D1: 압축 명령을 받기 바로 앞의 문
+            self.turn_sent = True
             engine.compact_log.append({"role": self.spec.role, "session_id": self.session_id, "keep": keep})
             await asyncio.sleep(engine.compact_wait)
             if engine.compact_fail:

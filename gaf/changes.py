@@ -17,6 +17,9 @@ git 을 **읽기만** 부른다. 바꾸는 명령(add · commit · checkout · s
 """
 from __future__ import annotations
 
+import codecs
+import contextlib
+import locale
 import os
 import subprocess
 from pathlib import Path
@@ -54,6 +57,27 @@ def _git(root: Path, *args: str) -> tuple[int, bytes]:
 
 def _text(raw: bytes) -> str:
     return raw.decode("utf-8", "replace")
+
+
+def _local_encoding() -> str:
+    """이 PC 의 글자 판(한국어 Windows 는 cp949) — UTF-8 모드(-X utf8)로 떠도 OS 의 것을 준다."""
+    getter = getattr(locale, "getencoding", None)
+    return getter() if getter is not None else locale.getpreferredencoding(False)
+
+
+def _content(raw: bytes) -> str:
+    """파일 내용 · 차이 글을 푼다. 12-03 전수 조사 S26: UTF-8 이 아닌 글(엑셀이 쓴 cp949 CSV 등)은 깨진 글자로 보였다 —
+    UTF-8 로 안 풀리면 이 PC 의 글자 판으로 다시 푼다. 읽기 한도에서 잘린 끝 글자는 UTF-8 의 잘못으로 보지 않는다."""
+    try:
+        return codecs.getincrementaldecoder("utf-8")().decode(raw, final=False)
+    except UnicodeDecodeError:
+        pass
+    with contextlib.suppress(LookupError, UnicodeDecodeError):
+        encoding = _local_encoding()
+        if codecs.lookup(encoding).name != "utf-8":
+            # GPT 검토 뒤: 이 판도 읽기 한도에서 두 바이트 글자 가운데로 잘릴 수 있다 — 끝의 반쪽은 버리고 앞을 푼다(UTF-8 과 같게)
+            return codecs.getincrementaldecoder(encoding)().decode(raw, final=False)
+    return _text(raw)
 
 
 def _empty(git: bool = False, branch: str = "", **more) -> dict:
@@ -243,6 +267,19 @@ def _changed(root: Path, *paths: str) -> dict[str, dict]:
     return found
 
 
+def _in_scope(path: str, globs: Sequence[str], base: str) -> bool:
+    """그 역할의 쓰기 범위 안인가 — 문(scope)처럼 글롭을 풀어 견준다. 12-03 전수 조사 S16: `./src/**` · 프로젝트 안의 절대 글롭으로 적은
+    범위의 파일이 그 역할의 「바뀐 코드」에서 빠졌다(문은 쓰게 해 준다)."""
+    for glob in globs:
+        pattern = scope.plain_glob(glob)
+        if Path(pattern).is_absolute():
+            if scope.glob_match(base + "/" + path, os.path.normpath(pattern).replace("\\", "/")):
+                return True
+        elif scope.glob_match(path, pattern):
+            return True
+    return False
+
+
 def listing(root, *, globs: Sequence[str] | None = None) -> dict:
     """바뀐 파일 목록 → {"git", "branch", "files": [{"path", "status": A|M|D, "adds", "dels", "binary"}], "more", "adds", "dels"}.
 
@@ -259,7 +296,8 @@ def listing(root, *, globs: Sequence[str] | None = None) -> dict:
         return _empty(error=FAILED)
     paths = sorted(found)
     if globs is not None:
-        paths = [path for path in paths if any(scope.glob_match(path, glob) for glob in globs)]
+        base = root.resolve().as_posix()
+        paths = [path for path in paths if _in_scope(path, globs, base)]
     shown = paths[:LIST_LIMIT]
     files = [{"path": path, **_counted(root, path, found[path])} for path in shown]
     return {"git": True, "branch": branch, "files": files, "more": len(paths) - len(shown),
@@ -303,7 +341,7 @@ def file_diff(root, path) -> dict | None:
                 return {**base, "binary": True}
             with source.open("rb") as handle:
                 data = handle.read(DIFF_BYTES * 2 + 1)
-            body = _text(data)
+            body = _content(data)
             lines = body.split("\n")
             if lines and lines[-1] == "":
                 lines.pop()
@@ -316,7 +354,7 @@ def file_diff(root, path) -> dict | None:
         code, out = _git(root, "diff", "HEAD", "-U3", *_DIFF, "--", relative)
         if code != 0:
             return None
-        whole = _text(out).replace("\r\n", "\n")
+        whole = _content(out).replace("\r\n", "\n")
         start = whole.find("\n@@ ")
         if start < 0:
             return {**base, "binary": "Binary files " in whole}

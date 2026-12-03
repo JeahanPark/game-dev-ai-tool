@@ -15,6 +15,8 @@ import contextlib
 import hashlib
 import os
 import re
+import socket
+import struct
 from pathlib import Path
 
 from .paths import _atomic_json, _read_json, run_dir
@@ -64,6 +66,152 @@ def born(pid) -> int | None:
         return int(text.rsplit(")", 1)[1].split()[19])          # 22번째 칸(starttime) — 이름에 빈칸 · 괄호가 있어도 맞게 센다
     except (OSError, ValueError, IndexError):
         return None
+
+
+def port_free(port) -> bool:
+    """이 PC 의 127.0.0.1 에서 그 포트를 지금 아무도 쥐고 있지 않나(잠깐 묶어 본다 — 12-03 전수 조사 S1 · S4)."""
+    with socket.socket() as probe:
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
+def port_holders(port) -> set[int] | None:
+    """이 PC 에서 그 TCP 포트를 듣는 프로세스 번호들(127.0.0.1 · 모든 주소) → 읽지 못하면 None.
+
+    12-03 전수 조사 S1 · S4(GPT 재검토): 포트가 쓰이고 있다는 것만으로는 그 지휘자가 떠 있다는 · 앞문을 쥐었다는 증거가 아니다(그 pid 를
+    받은 다른 프로그램 · 그 포트를 쥔 또 다른 프로그램). 「누가 쥐었나」를 OS 에서 읽어 「그 지휘자인가」와 가른다 — 읽기만 한다.
+    Windows 는 GetExtendedTcpTable, /proc 이 있는 OS 는 /proc/net/tcp(6) 과 /proc/<pid>/fd 를 읽는다. 그 밖의 OS 는 None."""
+    if type(port) is not int or not 0 < port <= 65535:
+        return None
+    try:
+        return _holders_windows(port) if os.name == "nt" else _holders_proc(port)
+    except (OSError, ValueError, struct.error):
+        return None
+
+
+def _holders_windows(port: int) -> set[int] | None:
+    import ctypes
+    from ctypes import wintypes
+
+    table = ctypes.WinDLL("iphlpapi").GetExtendedTcpTable
+    table.argtypes = (ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), wintypes.BOOL, wintypes.ULONG, ctypes.c_int, wintypes.ULONG)
+    table.restype = wintypes.DWORD
+    holders = set()
+    # (주소 갈래, 줄 크기, 이 PC 주소 칸 · 크기, 포트 칸, pid 칸, 들을 주소) — TCP_TABLE_OWNER_PID_LISTENER(3) 의 MIB_TCP(6)ROW_OWNER_PID
+    for family, size, address, port_at, pid_at, local in (
+            (2, 24, (4, 4), 8, 20, {bytes([127, 0, 0, 1]), bytes(4)}),
+            (23, 56, (0, 16), 20, 52, {bytes(15) + b"\x01", bytes(16)})):
+        need = wintypes.DWORD(0)
+        for _ in range(5):                               # 읽는 사이 표가 커지면 다시 잰다
+            buffer = ctypes.create_string_buffer(max(need.value, 4))
+            code = table(buffer, ctypes.byref(need), False, family, 3, 0)
+            if code == 0:
+                break
+            if code != 122:                              # ERROR_INSUFFICIENT_BUFFER 가 아니면 읽지 못한 것이다
+                return None
+        else:
+            return None
+        data = buffer.raw
+        count = struct.unpack_from("<I", data, 0)[0]
+        for index in range(count):
+            row = 4 + index * size
+            start, length = address
+            if data[row + start:row + start + length] not in local:
+                continue
+            value = struct.unpack_from("<I", data, row + port_at)[0]
+            if ((value & 0xFF) << 8 | (value >> 8) & 0xFF) == port:
+                holders.add(struct.unpack_from("<I", data, row + pid_at)[0])
+    return holders
+
+
+def _read_proc(path: str) -> str:
+    return Path(path).read_text(encoding="ascii", errors="replace")
+
+
+def _listen_inodes(port: int, read_text=_read_proc) -> set[str] | None:
+    """/proc/net/tcp(6) 에서 그 포트를 127.0.0.1 · 모든 주소로 듣는 소켓들 → 표를 다 읽지 못했으면 None(IPv6 표가 없는 것은 다 읽은 것)."""
+    inodes = set()
+    for name, local in (("/proc/net/tcp", {"0100007F", "00000000"}),
+                        ("/proc/net/tcp6", {"00000000000000000000000001000000", "0" * 32})):
+        try:
+            lines = read_text(name).splitlines()[1:]
+        except FileNotFoundError:
+            if name.endswith("6"):
+                continue                                 # IPv6 가 없는 PC
+            return None
+        except OSError:
+            return None
+        for line in lines:
+            fields = line.split()
+            if len(fields) < 10 or fields[3] != "0A":   # 0A = LISTEN
+                continue
+            address, _, hexport = fields[1].partition(":")
+            if address.upper() in local and int(hexport, 16) == port:
+                inodes.add(fields[9])
+    return inodes
+
+
+def _proc_held_by(port: int, pid: int, *, read_text=_read_proc, listdir=os.listdir, readlink=os.readlink) -> bool | None:
+    """/proc 이 있는 OS: 그 pid 가 그 포트를 듣나 → 그 pid 를 가려낼 만큼 다 읽었을 때만 True · False, 아니면 None.
+
+    12-03 세 번째 검토 S1: 표 하나를 못 읽거나 · 듣는 소켓을 못 찾거나 · 그 pid 의 fd 를 못 읽으면 「안 쥐었다(죽은 기록)」로
+    확정하지 않는다."""
+    inodes = _listen_inodes(port, read_text)
+    if not inodes:
+        return None                                      # 못 읽었다 · 포트는 쓰이는데 듣는 소켓이 안 보인다
+    try:
+        fds = listdir(f"/proc/{pid}/fd")
+    except OSError:
+        return None
+    for fd in fds:
+        try:
+            link = readlink(f"/proc/{pid}/fd/{fd}")
+        except FileNotFoundError:
+            continue                                     # 그 사이 닫힌 fd
+        except OSError:
+            return None
+        if link.startswith("socket:[") and link[8:-1] in inodes:
+            return True
+    return False
+
+
+def port_held_by(port, pid) -> bool | None:
+    """그 pid 가 이 PC 에서 그 TCP 포트를 듣나 → True · False(그 pid 를 가려낼 만큼 다 읽었다) · None(모른다 — 읽지 못한 OS · 부분 실패).
+    12-03 전수 조사 S1 · S4(세 번째 검토): 기록의 pid 를 배제할 수 있는 완전한 조회일 때만 False 다."""
+    if type(port) is not int or not 0 < port <= 65535 or type(pid) is not int or pid <= 0:
+        return None
+    if os.name == "nt":
+        holders = port_holders(port)
+        return None if holders is None else pid in holders
+    try:
+        return _proc_held_by(port, pid)
+    except (OSError, ValueError):
+        return None
+
+
+def _holders_proc(port: int) -> set[int] | None:
+    """/proc 이 있는 OS 의 듣는 프로세스들 — 듣는 소켓마다 주인을 다 찾았을 때만 그 집합, 아니면 None."""
+    inodes = _listen_inodes(port)
+    if inodes is None:
+        return None
+    holders, found = set(), set()
+    for entry in os.listdir("/proc") if inodes else ():
+        if not entry.isdigit():
+            continue
+        try:
+            fds = os.listdir(f"/proc/{entry}/fd")
+        except OSError:
+            continue                                     # 다른 사용자의 프로세스 — 아래에서 다 찾았는지 본다
+        for fd in fds:
+            with contextlib.suppress(OSError):
+                link = os.readlink(f"/proc/{entry}/fd/{fd}")
+                if link.startswith("socket:[") and link[8:-1] in inodes:
+                    holders.add(int(entry))
+                    found.add(link[8:-1])
+    return holders if found == inodes else None
 
 
 def _read(file: Path) -> tuple[dict | None, bool]:
@@ -130,7 +278,10 @@ def port_of(value) -> int:
 
 
 def front_held(port: int) -> bool:
-    """그 앞문 포트를 살아 있는 지휘자가 쥐고 있나(다른 프로그램이 쓰는 것과 가린다)."""
+    """그 앞문 포트를 살아 있는 지휘자가 쥐고 있나(다른 프로그램이 쓰는 것과 가린다).
+
+    12-03 전수 조사 S4(GPT 재검토): 문 파일에 적혀 있다는 것만 믿지 않는다 — 그 포트를 듣는 프로세스가 적은 지휘자인지 OS 에서 본다
+    (뜬 시각이 없는 옛 문 파일 · 다시 쓰인 pid). 누가 쥐었는지 못 읽는 OS 에서는 뜬 시각까지 맞는 문 파일만 믿는다."""
     try:
         files = list(run_dir().glob("door-*.json"))
     except OSError:
@@ -138,6 +289,9 @@ def front_held(port: int) -> bool:
     for file in files:
         record, alive = _read(file)
         fronts = record.get("fronts") if record and alive else None
-        if isinstance(fronts, list) and port in fronts:
+        if not (isinstance(fronts, list) and port in fronts):
+            continue
+        held = port_held_by(port, record.get("pid"))
+        if held or (held is None and record.get("born") is not None):
             return True
     return False

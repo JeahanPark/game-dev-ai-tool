@@ -19,7 +19,7 @@ from pathlib import Path
 from . import hooks, preferences
 from .config import ConfigError, load_config
 from .engines.codex import CODEX_NOT_RUNNABLE, resolve_codex
-from .paths import Paths, run_dir
+from .paths import Paths, path_which, run_dir
 from .roles import RoleError, has_roles, load_roles
 
 CLI_TIMEOUT = 30            # 로그인 확인 명령 하나를 기다리는 시간(초)
@@ -66,7 +66,9 @@ def _claude_cli(spec, which):
         bundled = Path(origin).parent / "_bundled" / ("claude.exe" if os.name == "nt" else "claude")
         if bundled.is_file():
             cli = str(bundled)
-    return cli or which("claude")
+    # 12-03 전수 조사 밖-1: 기본 찾기(shutil.which)는 Windows 에서 지금 폴더를 PATH 보다 먼저 본다 — 번들이 빠진 PC 에서 프로젝트 뿌리의
+    # claude.exe 를 골라 `auth status` 로 돌렸다. PATH 의 온전한 폴더만 본다(Codex · REA 와 같은 찾기). 시험이 갈아 끼운 찾기는 그대로
+    return cli or (path_which if which is None or which is shutil.which else which)("claude")
 
 
 def _claude_login(run, which, spec) -> Check:
@@ -157,14 +159,20 @@ def _claude_used(paths: Paths | None) -> bool:
         return False
 
 
+def _codex_choice(paths: Paths | None) -> dict:
+    """gaf.json 의 codex.bin 을 쓸지(12-03 전수 조사 E1 — 이 PC 의 사람 믿음 · 꼴을 본다). 못 읽으면 기본값."""
+    if paths is None:
+        return hooks.engine_choice(Path.cwd(), None)
+    try:
+        return hooks.engine_choice(paths.root, load_config(paths))
+    except (ConfigError, OSError, ValueError):
+        return hooks.engine_choice(paths.root, None)
+
+
 def _codex_resolution(paths: Paths | None, which, *, bundled=None, run=None,
                       refresh_path=False, read_registry_path=None, verify_version=True):
-    configured = ""
-    if paths is not None:
-        try:
-            configured = str(load_config(paths).codex.get("bin") or "")
-        except (ConfigError, OSError, ValueError):
-            configured = ""
+    # 12-03 전수 조사 E1: 믿지 않은 codex.bin 은 판 확인(--version)으로도 돌리지 않는다 — 믿은 것만 실제로 띄울 파일로 넘긴다
+    configured = _codex_choice(paths)["codex_bin"] or ""
     return resolve_codex(configured=configured, which=which, bundled=bundled,
                          run=run or real_login_run, install_root=Path(__file__).resolve().parent.parent,
                          refresh_path=refresh_path, read_registry_path=read_registry_path, verify_version=verify_version)
@@ -196,19 +204,19 @@ def _obsidian_installed(run, which) -> bool:
 
 def _codex_engine(paths, which, find_spec, version, run) -> tuple[Check, str | None]:
     name = "Codex 엔진"
-    if paths is not None:
-        try:
-            configured = load_config(paths).codex.get("bin")
-            if configured and not Path(configured).is_file():
-                return Check(name, "fail", "codex.bin 경로에 실행 파일이 없다", "gaf.json 의 codex.bin 경로를 확인한다"), None
-        except (ConfigError, OSError, ValueError):
-            pass
+    choice = _codex_choice(paths)
+    dropped = choice["dropped"].get("codex.bin")
+    if dropped:
+        # 적어 둔 codex.bin 을 믿어도 못 쓰는 꼴이다(없는 파일 · 상대 · 네트워크 · 프로젝트 안) — 다른 설치로 바꾸지 않고 알린다
+        return Check(name, "fail", f"codex.bin 을 쓰지 않는다({dropped})", "gaf.json 의 codex.bin 경로를 확인한다"), None
+    untrusted = (" · gaf.json 의 codex.bin 은 이 PC 에서 믿기 전에는 쓰지 않는다(python -m gaf hooks trust)"
+                 if "codex.bin" in choice["untrusted"] else "")
     sdk = find_spec("openai_codex") is not None
     resolved = _codex_resolution(paths, which, run=run)
     cli = resolved.path
     if sdk and cli:
         detail = (f" · 딸린 CLI {resolved.version}" if resolved.source == "부품에 딸림" else " · CLI 있음")
-        return Check(name, "ok", _version(version, "openai-codex", "있음") + detail + " · " + resolved.detail), cli
+        return Check(name, "ok", _version(version, "openai-codex", "있음") + detail + " · " + resolved.detail + untrusted), cli
     if resolved.reason == CODEX_NOT_RUNNABLE:
         return Check(name, "fail", resolved.reason + " · " + resolved.detail), None
     if not _codex_used(paths):

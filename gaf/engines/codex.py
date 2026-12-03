@@ -23,6 +23,7 @@ SDK는 `codex app-server`(JSON-RPC)를 띄운다 — 세션 하나에 프로세�
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 import json
 import os
@@ -37,12 +38,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Sequence
 
-from .base import EFFORTS, Engine, EngineEvent, EngineSession, NotRunning, SessionSpec, ToolDef, session_tools, tool_label
+from ..paths import file_sha256, path_which  # noqa: F401 — 12-03 전수 조사 E3 · 밖-1: PATH 의 온전한 폴더만 보는 찾기(점검 · REA 와 같이 쓴다)
+from .base import (EFFORTS, Engine, EngineEvent, EngineSession, NotRunning, SendRefused, SessionSpec, ToolDef, failure_parts,
+                   session_tools, tool_label)
 
 HOOK_TIMEOUT = 30               # 훅 하나의 제한 시간(초) — gaf/hook.py 의 기다림(20초)보다 길게
 ARGS_LIMIT = 24000              # 실행 인자(설정 덮어쓰기)의 글자 수 한도 — Windows 명령줄은 약 32KB 다
 STEER_TIMEOUT = 30              # 도는 턴에 글을 넣는 요청(turn/steer)의 답을 기다리는 시간(초)
 TOOL_TIMEOUT = 90.0             # 우리 도구 하나(지휘자의 handler)의 답을 기다리는 시간(초) — 셸 명령 길(gaf/cli.py)과 같다
+TOOL_STOP_WAIT = 5.0            # 시간을 넘긴 도구 부름의 취소를 청한 뒤 handler 가 정말 끝나는지 더 기다려 보는 시간(초)
 ACCOUNT_TIMEOUT = 30.0          # 세션 없는 계정 조회의 읽기 제한 시간(초)
 ACCOUNT_CLOSE_TIMEOUT = 10.0    # 그 뒤 app-server 를 닫는 데 적어도 주는 시간(초) — 읽기가 시간을 다 써도 프로세스를 남기지 않게(30분마다 돈다)
 COMPACT_FIND = 30.0             # 압축을 청한 뒤 그 턴의 첫 알림을 기다리는 시간(초) — 진짜 세션에서는 곧바로 왔다(11-27 실측 17.58)
@@ -54,9 +58,13 @@ WINDOWS = {10080: "seven_day", 300: "five_hour"}        # 한도 창 길이(분)
 # Windows 에서 Codex 의 셸은 Windows PowerShell 5.1 이다. BOM 없는 UTF-8 파일을 ANSI 로 읽고, Set-Content 는 ANSI 로 쓴다 —
 # 11-12 진짜 세션에서 역할이 인계 파일을 「글자가 깨져 보인다」며 통째로 갈아 썼다. 그래서 지시문 끝에 이 글을 붙인다.
 # 파일을 apply_patch 로 쓰게 하면 쓰기 범위 확인(문)도 거친다 — 셸로 쓴 것은 문이 경로를 보지 못한다.
+# 12-03 전수 조사 E8: 1.26.0 부터 문은 셸 명령 글에 드러난 쓰기(Copy-Item · Move-Item · `>` …)도 본다 — 「apply_patch 로만」은 낡아 큰 파일을
+# 조각 패치로 옮겨 쓰게 했다(CTC 12-02). 글 고치기는 apply_patch, 통째 복사 · 옮기기는 경로를 글로 적은 Copy-Item · Move-Item 으로 가르친다.
 WINDOWS_NOTE = """[이 PC의 셸 — 엔진이 붙인 글]
 셸은 Windows PowerShell 5.1 이다. 이 프로젝트의 글 파일은 UTF-8 이다.
-- 파일을 만들거나 고칠 때는 apply_patch 를 쓴다. 셸의 Set-Content · Out-File · `>` 로 쓰지 않는다(한글이 깨지거나 BOM 이 붙고, 쓰기 범위 확인을 거치지 않는다).
+- 글 파일을 만들거나 고칠 때는 apply_patch 를 쓴다. 셸의 Set-Content · Out-File · `>` 로 글을 쓰지 않는다(한글이 깨지거나 BOM 이 붙는다).
+- 파일을 통째로 복사하거나 옮길 때(큰 파일도)는 Copy-Item · Move-Item 에 두 경로를 글 그대로 적는다 — 쓰기 범위 확인(문)이 그 경로를 본다. 큰 파일을 조각 패치로 나눠 옮겨 쓰지 않는다.
+- 변수 · 스크립트 · 프로그램(python 등) 안에서 쓰는 파일은 문이 경로를 못 본다 — 그 길로 쓰기 범위 밖에 쓰지 않는다.
 - 파일을 읽을 때는 `Get-Content -Encoding UTF8 <파일>` 로 읽는다(-Encoding 을 빼면 한글이 깨져 보인다 — 파일이 깨진 것이 아니다)."""
 FILE_TOOLS = {"add": "Write", "update": "Edit", "delete": "Delete"}
 # 훅 명령이 스스로 내는 거부의 표시(훅 프로그램이 못 떴거나 죽었을 때). 엔진이 이 표시를 보면 턴을 멈춘다.
@@ -68,10 +76,21 @@ GATE_DOWN_REASON = GATE_DOWN + ": gate hook program did not run"
 @dataclass
 class CodexEngineOptions:
     codex_bin: str | None = None           # None · 빈 글이면 PATH 다음 딸린 실행 파일을 찾는다
+    # 12-03 전수 조사 E1-a(GPT 재검토 뒤): 사람이 믿은 codex_bin 의 내용 지문(sha256) — 있으면 띄우기 직전마다 대조하고, 다르면(켠 뒤 같은
+    # 자리의 파일이 바뀜) codex_bin 을 쓰지 않고 기본 찾기로 간다(configured_bin · 다시 믿기 전까지)
+    codex_sha256: str | None = None
     # 1.26.0 · 12-02 사용자 「그냥 클로드랑 동일하게」 — GPT 역할도 Claude 역할처럼 OS 샌드박스 없이, 쓰기는 문만 막는다.
     sandbox: str = "danger-full-access"   # read-only · workspace-write 는 시험 · 다시 좁힐 때만(사용자 설정 없음)
     windows_sandbox: str = "unelevated"    # Windows 샌드박스 방식 — 이 PC에서 돌려 본 값(없으면 명령이 모두 막힌다)
     connect_timeout: float = 60.0
+
+
+def configured_bin(options: CodexEngineOptions) -> str | None:
+    """띄울 때 쓸 codex_bin — 믿은 내용 지문이 있으면 지금 파일과 대조해 다르면 None(기본 찾기로 · 12-03 전수 조사 E1-a)."""
+    binary = options.codex_bin or None
+    if binary and options.codex_sha256 and file_sha256(binary) != options.codex_sha256:
+        return None
+    return binary
 
 
 class _Raw:
@@ -309,7 +328,8 @@ def resolve_codex(*, configured=None, which=None, bundled=None, run=None, instal
     설치·점검만 판을 확인하고 낮은 외부 판을 동반 사본으로 대체한다. 실행 탐색은 파일 존재만 본다.
     명시 설정은 실패해도 다른 설치로 바꾸지 않는다. venv·winget·npm 찾기는 경로 목록을 돌려주는 함수다.
     """
-    which = which or shutil.which
+    # 12-03 전수 조사 E3: 기본 찾기(넘기지 않았거나 shutil.which — 점검이 넘기는 기본값)는 PATH 의 온전한 폴더만 본다
+    which = path_which if which is None or which is shutil.which else which
     run = run or real_codex_run
     environ = os.environ if environ is None else environ
     root = Path(install_root) if install_root is not None else Path(__file__).resolve().parents[2]
@@ -582,6 +602,15 @@ def usage_data(first: dict | None, last: dict | None) -> dict[str, int]:
     return out
 
 
+def compaction_usage(before: dict | None, after: dict | None) -> dict[str, int] | None:
+    """압축 턴이 쓴 토큰 — 스레드 누적(total)의 앞뒤 차(12-03 전수 조사 E13). 압축 턴의 last 는 줄인 대화의 크기라 쓰지 않는다.
+    앞뒤 어느 쪽이든 누적을 모르면 None(지어내지 않는다)."""
+    if not all(isinstance(value, dict) and isinstance(value.get("total"), dict) for value in (before, after)):
+        return None
+    start = {"total": before["total"], "last": {}}         # usage_data 의 「턴 전의 누적」 = 앞 누적
+    return usage_data(start, after)
+
+
 def _short(value: Any, limit: int = 160) -> str:
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
     text = " ".join(text.split())
@@ -612,7 +641,13 @@ def item_events(item: Any, done: bool, root: str, turn: _Turn) -> list[EngineEve
             out.append(EngineEvent("tool", data))
         if done:
             turn.open_tools.discard(tool_id)
-            out.append(EngineEvent("tool_result", {"id": tool_id, "ok": bool(ok), "excerpt": _short(excerpt, 300)}))
+            # 12-03 전수 조사 E4-새1 · E5-새2: 실패의 앞부분은 줄 경계를 지킨 채 비밀 값을 가린 뒤 한 줄로 만들고, 가린 글(줄 경계 그대로)도
+            # `failure` 로 넘긴다 — 지휘자의 기록이 합쳐진 한 줄을 다시 읽어 다음 줄의 설명을 삼키지 않게(base.failure_parts)
+            if ok:
+                out.append(EngineEvent("tool_result", {"id": tool_id, "ok": True, "excerpt": _short(excerpt, 300)}))
+            else:
+                masked, line = failure_parts(excerpt, 300)
+                out.append(EngineEvent("tool_result", {"id": tool_id, "ok": False, "excerpt": line, "failure": masked}))
 
     if kind == "agentMessage":
         text = item.get("text")
@@ -669,7 +704,14 @@ class CodexSession(EngineSession):
         self._resumed = bool(spec.resume)
         self._hook: str | None = None
         self._limit: dict | None = None            # 열 때 읽은 한도 — 첫 턴 머리에 낸다
+        self.turn_sent = False                     # 이번 턴의 글을 앱 서버로 보냈는가(머리의 세션 · 한도 사건을 내는 사이 False — base.turn_sent · 12-03 전수 조사 N9)
         self._usage: dict | None = None            # 마지막 사용량 알림(문맥 크기)
+        # 12-03 전수 조사 E4: 도는 우리 도구 부름(지휘자 루프의 handler) — 시간을 넘기거나 세션을 닫으면 거둔다(SDK 의 읽기 스레드와 같이 쓴다)
+        self._tool_jobs: set = set()
+        self._tool_lock = threading.Lock()
+        self._tools_closed = False
+        # 12-03 전수 조사 E4 · 밖-3(GPT 교차 검토 뒤): 그 부름들의 루프 쪽 일(handler · 사람 질문) — 닫을 때 끝나기를 잠깐 기다린다(루프에서만 만진다)
+        self._tool_tasks: set = set()
 
     # ------------------------------------------------------------------ 열기
     async def open(self) -> None:
@@ -680,7 +722,7 @@ class CodexSession(EngineSession):
         spec = self.spec
         if spec.effort and spec.effort not in CodexEngine.efforts:
             raise ValueError(f"모르는 세기: {spec.effort}")
-        codex_bin = self.options.codex_bin or find_codex()
+        codex_bin = configured_bin(self.options) or find_codex()      # 12-03 전수 조사 E1-a: 믿은 내용인지 띄우기 직전에 대조
         if not codex_bin:
             raise RuntimeError("Codex CLI 실행 파일을 찾지 못했다 — gaf.json 의 codex.bin 에 경로를 적는다")
         self._hook = self._hook_command()
@@ -831,11 +873,59 @@ class CodexSession(EngineSession):
             text = f"오류: 없는 도구다: {name}"
         else:
             args = params.get("arguments")
+            future = None
+            ended = threading.Event()                  # handler 가 정말 끝났다(돌려줬든 · 오류든 · 취소가 먹었든)
             try:
-                text = asyncio.run_coroutine_threadsafe(tool.handler(args if isinstance(args, dict) else {}), loop).result(TOOL_TIMEOUT)
+                future = self._schedule(lambda: tool.handler(args if isinstance(args, dict) else {}), ended)
+                if future is None:
+                    text = "오류: 세션이 닫혀 그 도구를 부르지 않았다"
+                else:
+                    text = future.result(TOOL_TIMEOUT)
+            except concurrent.futures.TimeoutError as exc:
+                if future is None or future.done():   # handler 가 스스로 낸 시간 초과
+                    text = f"오류: {type(exc).__name__}: {exc}"
+                else:
+                    # 12-03 전수 조사 E4: 실패로 알린 뒤에도 handler 가 돌아 그 일을 해냈다 — 취소를 청하고, 정말 멈췄는지 조금 더 본다.
+                    # GPT 교차 검토 뒤: 취소를 청한 것만으로 「멈췄다」고 하지 않고, 다시 부르기를 권하지 않는다(멈추기 전에 한 일 · 뒤에서
+                    # 이어지는 일이 있을 수 있다 — 오래 걸리는 도구는 제 번호로 결과를 본다: rea_call 의 c-N · job_run)
+                    future.cancel()
+                    if ended.wait(TOOL_STOP_WAIT):
+                        text = (f"오류: 지휘자가 {TOOL_TIMEOUT:g}초 안에 답하지 않아 그 도구 부름을 거뒀다(handler 가 멈춘 것을 확인했다 — "
+                                "멈추기 전에 한 일은 남아 있을 수 있다). 다음을 정하기 전에 그 일의 결과를 확인한다")
+                    else:
+                        text = (f"오류: 지휘자가 {TOOL_TIMEOUT:g}초 안에 답하지 않아 그 도구 부름의 취소를 청했다 — 멈췄는지는 아직 모른다"
+                                "(뒤에서 이어질 수 있다). 다음을 정하기 전에 그 일의 결과를 확인한다")
+            except concurrent.futures.CancelledError:
+                text = "오류: 세션이 닫혀 그 도구 부름을 거뒀다(취소를 청했다 — 멈추기 전에 한 일은 남아 있을 수 있다)"
             except Exception as exc:  # noqa: BLE001 — 도구 오류는 모델에게 글로 돌려준다
                 text = f"오류: {type(exc).__name__}: {exc}"
+            finally:
+                if future is not None:
+                    with self._tool_lock:
+                        self._tool_jobs.discard(future)
         return {"contentItems": [{"type": "inputText", "text": text}], "success": not text.startswith("오류:")}
+
+    def _schedule(self, make, ended: threading.Event | None = None):
+        """우리 쪽 일(도구 handler · 사람 질문)을 지휘자의 루프에 예약하고 세션이 쥔다 — 닫혔으면 None(시작하지 않는다).
+
+        12-03 전수 조사 E4 · 밖-3(GPT 교차 검토 뒤): 닫힘 검사 · 등록 · 시작 예약을 한 잠금 안에서 한다 — 예약부터 하고 닫힘을 보면
+        루프가 먼저 handler 를 돌려 닫힌 세션에서 일이 났다. 코루틴은 루프에서 시작할 때 만든다(시작 전에 거두면 만들지도 않는다)."""
+        with self._tool_lock:
+            if self._tools_closed or self._loop is None:
+                return None
+            future = asyncio.run_coroutine_threadsafe(self._owned(make, ended), self._loop)
+            self._tool_jobs.add(future)
+            return future
+
+    async def _owned(self, make, ended: threading.Event | None):
+        task = asyncio.current_task()
+        self._tool_tasks.add(task)
+        try:
+            return await make()
+        finally:
+            self._tool_tasks.discard(task)
+            if ended is not None:
+                ended.set()
 
     def _ask(self, params: dict) -> dict:
         """Codex 의 「사용자에게 묻기」 → 지휘자의 「정할 것」. 답이 올 때까지 이 스레드가 기다린다."""
@@ -845,12 +935,19 @@ class CodexSession(EngineSession):
                                   for o in q.get("options") or [] if isinstance(o, dict)],
                       "multiSelect": False} for q in asked]
         answers: dict[str, str] | None = None
-        asker, loop = self.spec.asker, self._loop
-        if asker is not None and loop is not None and questions:
-            try:
-                answers = asyncio.run_coroutine_threadsafe(asker(questions), loop).result()
-            except Exception:  # noqa: BLE001
-                answers = None
+        asker = self.spec.asker
+        if asker is not None and questions:
+            # 12-03 전수 조사 밖-3: 사람에게 묻는 것도 세션이 쥔다 — 닫으면 거두고(지휘자의 _ask 가 「정할 것」 카드를 거둔다 · 이 스레드가
+            # 풀린다), 닫은 뒤의 물음은 사람에게 보내지 않는다. 사람의 답은 도구의 90초와 달리 시간 제한 없이 기다린다
+            future = self._schedule(lambda: asker(questions))
+            if future is not None:
+                try:
+                    answers = future.result()
+                except Exception:  # noqa: BLE001 — 거둔 물음(세션을 닫았다) · 오류는 「물을 수 없다」로 답한다
+                    answers = None
+                finally:
+                    with self._tool_lock:
+                        self._tool_jobs.discard(future)
         out = {}
         for q in asked:
             answer = (answers or {}).get(str(q.get("question") or ""))
@@ -919,14 +1016,20 @@ class CodexSession(EngineSession):
                   "thread/compacted", "turn/completed")
         async with self._lock:
             started = time.monotonic()
+            self.turn_sent = False
             yield EngineEvent("session", {"session_id": self.session_id, "model": self.model, "engine": "codex",
                                           "permission": self.options.sandbox, "resumed": self._resumed})
             if self._limit is not None:
                 limit, self._limit = self._limit, None
                 yield EngineEvent("limit", limit)
             turn = _Turn()
+            if self.spec.send_gate is not None and not self.spec.send_gate():
+                # 12-03 전수 조사 D1: turn/start 바로 앞의 문(사이에 await 없음) — 한도 멈춤이면 청하지 않는다
+                yield EngineEvent("unsent", {"message": "한도가 차 보내지 않았다"})
+                return
             try:
                 options = {"effort": self.spec.effort} if self.spec.effort else {}
+                self.turn_sent = True              # 여기서부터 이 글은 앱 서버로 간다(보내다 실패해도 보낸 것으로 본다 — 끊지 않는 쪽)
                 handle = await self._thread.turn(self._input(text, images), **options)
             except asyncio.CancelledError:
                 raise
@@ -985,6 +1088,8 @@ class CodexSession(EngineSession):
         handle = self._handle
         if handle is None:
             raise NotRunning("도는 턴이 없다")
+        if self.spec.send_gate is not None and not self.spec.send_gate():
+            raise SendRefused("한도가 차 도는 턴에 넣지 않았다")      # 12-03 전수 조사 D1: turn/steer 바로 앞의 문
         try:
             await asyncio.wait_for(handle.steer(self._input(text, images)), STEER_TIMEOUT)
         except (asyncio.CancelledError, asyncio.TimeoutError):
@@ -1018,8 +1123,11 @@ class CodexSession(EngineSession):
         percent = round(tokens / limit * 100, 1) if type(limit) in (int, float) and limit > 0 else None
         return {"tokens": tokens, "max": limit, "pct": percent}
 
-    async def compact(self, keep: str = "") -> dict[str, Any] | None:
+    async def compact(self, keep: str = "", *, on_limit: Any = None) -> dict[str, Any] | None:
         """쉬는 대화를 압축하고, 끝난 것을 확인한 뒤 압축 전후의 문맥 크기를 돌려준다(압축 항목 없이 끝났으면 None).
+
+        on_limit 은 받기만 한다(base.compact · 12-03 전수 조사 N10) — 이 엔진의 압축은 청하기 전에 밀린 한도 사건을 내주는 길이 없다
+        (열 때 읽은 한도는 첫 턴 머리에서 이미 냈다).
 
         `thread/compact/start` 는 빈 답만 준다(턴 번호가 없다). 그래서 청하기 **전에** SDK 라우터의 `pending_turn` 으로 이 스레드의
         턴 알림을 붙들어 둔다 — SDK 가 턴을 시작할 때 쓰는 것과 같은 길이고, 그 안에 있는 동안 라우터는 구독자가 없는 턴의 알림도
@@ -1039,6 +1147,9 @@ class CodexSession(EngineSession):
             if not all(hasattr(router, name) for name in ("pending_turn", "_lock", "_turn_states")):
                 raise RuntimeError("이 SDK 에서 압축 턴의 알림을 붙들 길을 찾지 못했다 — 청하지 않았다")
             before = await self.context()
+            prior, began = self._usage, time.monotonic()        # 12-03 전수 조사 E13: 압축 턴이 쓴 토큰 · 시간을 셀 앞 값
+            if self.spec.send_gate is not None and not self.spec.send_gate():
+                return None                                     # 12-03 전수 조사 D1: thread/compact/start 바로 앞의 문(뒤로 await 없이 청한다)
             watch = _Compaction()
             try:
                 with router.pending_turn(self.session_id):         # 들어갈 때 · 나올 때만 잠깐 잠근다 — 그 사이의 알림이 남는다
@@ -1068,7 +1179,9 @@ class CodexSession(EngineSession):
             # 「지금 문맥」으로는 쓰지 않는다: 다음 턴의 사용량 알림이 올 때까지 context() 는 모름(None)이다. 압축 전의 값도 남기지 않는다.
             usage, self._usage = watch.usage, None
             post = ((usage or {}).get("last") or {}).get("totalTokens") if isinstance((usage or {}).get("last"), dict) else None
-            return {"pre_tokens": (before or {}).get("tokens"), "post_tokens": post if type(post) in (int, float) else None}
+            # 12-03 전수 조사 E13: 압축 호출의 사용량(스레드 누적의 앞뒤 차 — 모르면 None) · 비용(Codex 는 주지 않는다 — None) · 시간
+            return {"pre_tokens": (before or {}).get("tokens"), "post_tokens": post if type(post) in (int, float) else None,
+                    "usage": compaction_usage(prior, usage), "cost_usd": None, "seconds": round(time.monotonic() - began, 1)}
 
     def _compact_notes(self, router: Any, known: set, watch: _Compaction) -> list[tuple[str, Any]]:
         """압축 턴의 알림 가운데 아직 안 본 것(이름 · 내용). 압축 턴을 아직 못 찾았으면 여기서 찾는다.
@@ -1142,6 +1255,19 @@ class CodexSession(EngineSession):
             await self._quiet_close(codex)
 
     async def close(self) -> None:
+        # 12-03 전수 조사 E4: 도는 우리 도구 부름을 거둔다 — 닫힌 세션의 handler 가 뒤에서 일을 이어 가지 않게
+        with self._tool_lock:
+            self._tools_closed = True
+            jobs = list(self._tool_jobs)
+        for job in jobs:
+            job.cancel()
+        # 12-03 전수 조사 E4 · 밖-3(GPT 교차 검토 뒤): 사람 질문도 거두고, 루프 쪽 일이 정리(「정할 것」 카드 거두기 등)를 마치기를 잠깐
+        # 기다린다 — 시간을 넘겨 거둔 뒤에도 끝나지 않은 handler 도 한 번 더 거둔다
+        tasks = [task for task in self._tool_tasks if not task.done()]
+        if tasks and asyncio.get_running_loop() is self._loop:
+            for task in tasks:
+                task.cancel()
+            await asyncio.wait(tasks, timeout=TOOL_STOP_WAIT)
         await self._drop()
 
 
@@ -1175,7 +1301,7 @@ class CodexEngine(Engine):
         try:
             import openai_codex as sdk
 
-            codex_bin = self.options.codex_bin or find_codex()
+            codex_bin = configured_bin(self.options) or find_codex()  # 12-03 전수 조사 E1-a: 믿은 내용인지 띄우기 직전에 대조
             if not codex_bin:
                 return None
             client = sdk.AsyncCodex(sdk.CodexConfig(
@@ -1218,8 +1344,9 @@ class CodexEngine(Engine):
                 # project_doc_max_bytes=0 은 프로젝트의 AGENTS.md 만 뺀다 — 전역 것은 그래도 실린다(11-12 실측)
                 return False, (f"Codex 전역 지시 파일이 있다({(home / name).as_posix()}) — 이 프레임워크는 엔진 전용 지시 파일을 "
                                "싣지 않는다. 그 파일의 이름을 바꾸면 쓸 수 있다")
-        if self.options.codex_bin:
-            if not Path(self.options.codex_bin).is_file():
+        configured = configured_bin(self.options)          # 믿은 뒤 바뀐 파일이면 None — 띄울 때처럼 기본 찾기를 본다(E1-a)
+        if configured:
+            if not Path(configured).is_file():
                 return False, "codex.bin 의 실행 파일이 없다"
         elif not find_codex():
             return False, "Codex CLI 실행 파일을 찾지 못했다"

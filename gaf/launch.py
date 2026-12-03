@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -16,7 +17,7 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
-from .app import read_server
+from .app import check_server, read_server, unknown_server_text
 from . import desktop, preferences, projects
 from .envclean import SESSION_ENV
 from .paths import Paths, file_lock, run_dir
@@ -41,6 +42,46 @@ def app_show(record, root=None) -> dict:
         return result if isinstance(result, dict) and type(result.get("windows")) is int else {"windows": 0}
     except Exception:
         return {"windows": 0}
+
+
+_TICKET = re.compile(r"[A-Za-z0-9_-]{16,64}")
+
+
+def app_ticket(record) -> str:
+    """창 · 탭의 주소에 실을 한 번 쓰는 표(12-03 전수 조사 S12) → 못 받으면 빈 글. 접근 값은 머리에만 싣는다."""
+    if not record.get("key"):
+        return ""                                    # 접근 값이 없으면 표도 못 받는다 — 묻지 않는다
+    request = urllib.request.Request(f"http://127.0.0.1:{record['port']}/api/app/ticket", data=b'{"issue":true}',
+                                     headers={"X-GAF-Key": str(record.get("key") or ""), "Content-Type": "application/json"})
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(request, timeout=2) as response:
+            result = json.loads(response.read(4096))
+        ticket = result.get("ticket") if isinstance(result, dict) else None
+        return ticket if isinstance(ticket, str) and _TICKET.fullmatch(ticket) else ""
+    except Exception:
+        return ""
+
+
+TICKET_TRIES = 3                   # 표를 청하는 횟수(지휘자가 잠깐 바쁠 수 있다)
+TICKET_WAIT = 0.5                  # 그 사이 쉬는 초
+TICKET_FAILED = ("화면을 열 한 번 쓰는 표를 지휘자에게서 받지 못해 열지 않았다(접근 값이 든 주소로는 열지 않는다) — 잠시 뒤 다시 연다 · "
+                 "계속 안 되면 python -m gaf shutdown --root \"{root}\" 로 끈 뒤 python -m gaf open --root \"{root}\" 로 다시 연다"
+                 "(옛 판의 지휘자일 수 있다)")
+
+
+def _page_url(record) -> str:
+    """창 · 탭으로 열 주소 — 접근 값 대신 한 번 쓰는 표(12-03 전수 조사 S12). 못 받으면 빈 글이다.
+
+    창(Edge --app)의 명령 줄과 기본 브라우저의 방문 기록에 남는 것은 이 주소다 — 같은 계정의 프로세스 보기 명령으로 읽혀도 이미 쓴 표다.
+    GPT 검토 뒤: 표를 못 받을 때 접근 값 주소로 돌아가면 처음의 노출이 그대로 남는다 — 몇 번 더 청하고, 끝내 못 받으면 열지 않는다."""
+    for attempt in range(TICKET_TRIES):
+        ticket = app_ticket(record)
+        if ticket:
+            return f"http://127.0.0.1:{record['port']}/?t={ticket}"
+        if attempt + 1 < TICKET_TRIES and TICKET_WAIT:
+            time.sleep(TICKET_WAIT)
+    return ""
 
 
 def _live_apps():
@@ -128,6 +169,18 @@ def continue_setup(*, popen=subprocess.Popen) -> int:
     return 0
 
 
+_KEPT_ENV: dict | None = None
+
+
+def keep_env(environ) -> None:
+    """지휘자가 제 환경을 정리하기 전의 사본을 쥔다 — 그 지휘자가 띄우는 다른 프로젝트의 지휘자에게 준다(12-03 전수 조사 S15).
+
+    정리된 환경을 물려주면 화면에서 켠 프로젝트에는 그 프로젝트의 `claude.pass_env` 변수 · GPT 받아쓰기 키 같은 값이 없었다 —
+    아이콘으로 켠 같은 프로젝트에는 있다. 받은 지휘자는 제 gaf.json 대로 다시 정리한다."""
+    global _KEPT_ENV
+    _KEPT_ENV = dict(environ)
+
+
 def spawn(root, *, popen=subprocess.Popen):
     """`python -m gaf serve --root <폴더>` 를 창 없이 띄운다 → 띄운 프로세스."""
     root = Path(root).resolve()
@@ -135,8 +188,9 @@ def spawn(root, *, popen=subprocess.Popen):
     state.mkdir(parents=True, exist_ok=True)
     command = [_python(), "-X", "utf8", "-m", "gaf", "serve", "--root", str(root)]
     # 세션 안에서 띄워도 사람이 띄운 지휘자여야 한다 — 세션에 준 값은 물려주지 않는다.
+    base = os.environ if _KEPT_ENV is None else _KEPT_ENV
     options = dict(cwd=str(Path(__file__).resolve().parent.parent), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                   env={key: value for key, value in os.environ.items() if key not in SESSION_ENV}, close_fds=True)
+                   env={key: value for key, value in base.items() if key not in SESSION_ENV}, close_fds=True)
 
     def run(**extra):
         with (state / LOG).open("wb") as log:          # 띄운 쪽은 제 손잡이를 따로 쥔다 — 여기 것은 바로 닫는다
@@ -182,6 +236,10 @@ def start(root, *, popen=subprocess.Popen, probe=probe, sleep=time.sleep, clock=
         if record.get("url"):
             return record, "", False
         return None, f"떠 있는 지휘자(pid {record.get('pid')})의 접근 값 파일을 읽지 못했다 — 지휘자를 띄운 계정으로 한다", False
+    seen, raw = check_server(paths)
+    if seen == "unknown":
+        # 12-03 전수 조사 S1(GPT 재검토): 그 지휘자인지 가리지 못한 기록 — 살아 있는 지휘자일 수 있어 둘째를 띄우지 않는다
+        return None, unknown_server_text(paths, raw), False
     if not paths.config.is_file():
         return None, f"gaf 프로젝트가 아니다: {paths.root} — 먼저 python -m gaf init --root <폴더>", False
     try:
@@ -243,6 +301,7 @@ def _open_project(root, *, browser, app, app_opener, popen, last, serialized):
         return 1
     _report(root, record, started, app)
     if browser is not None:
+        page = ""
         if app:
             if live:
                 with contextlib.suppress(Exception):
@@ -265,14 +324,31 @@ def _open_project(root, *, browser, app, app_opener, popen, last, serialized):
                     except Exception:
                         break
                     time.sleep(.05)
+            page = _page_url(record)
+            if not page:
+                return _ticket_failed(root)              # 12-03 전수 조사 S12(GPT 검토 뒤): 접근 값 주소로 돌아가지 않는다
             with contextlib.suppress(Exception):
-                url = record["url"]
+                url = page
                 if sys.platform == "win32":
                     url += ("&" if "?" in url else "?") + "app=1"
                 if (app_opener or desktop.open_app)(url, profile=profile):
                     if serialized:
                         _wait_app(profile, record)
                     return 0
+        page = page or _page_url(record)                 # 창을 못 열었으면 같은 표(아직 안 썼다)로 탭을 연다
+        if not page:
+            return _ticket_failed(root)
         with contextlib.suppress(Exception):
-            browser(record["url"])
+            browser(page)
     return 0
+
+
+def _ticket_failed(root) -> int:
+    # 12-03 전수 조사 S12-2(GPT 재검토): 공용 아이콘 · --last 로 다른 폴더의 프로젝트를 열었을 때 안내의 shutdown 이 그 프로젝트를
+    # 가리키지 않으면 옛 지휘자가 그대로 남는다 — 열려던 프로젝트의 --root 를 넣는다(접근 값 주소로 돌아가지는 않는다)
+    text = TICKET_FAILED.format(root=Path(root).resolve())
+    if sys.stderr is None:
+        desktop.message_box("Game Dev AI Tool", text)
+    else:
+        print(text, file=sys.stderr)
+    return 1

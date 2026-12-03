@@ -20,22 +20,28 @@ from pathlib import Path
 from . import __version__, cloudvoice, desktop, doctor, firstrun, hooks, launch, library, outside, projects, remote, remote_ops, tailnet
 from . import preferences
 from .remote_ops import fixed_port as _fixed_port
-from .app import build, install_commands, pid_alive, read_server
+from .app import (build, check_server, install_commands, pid_alive, read_server, server_state, unknown_record,
+                  unknown_server_text)
 from .config import ConfigError, change_folders, load_config
 from .dictation import Dictation
 from .envclean import clean_env
-from .paths import Paths, _atomic_json, _atomic_text, _read_json, file_lock, find_root, run_dir
+from .paths import Paths, Unknown, _atomic_json, _atomic_text, _read_json, file_lock, find_root, run_dir
 from .roles import RoleError, _role_folders, create_role, has_roles, load_role
 from .server import IMAGE_LIMIT, IMAGE_TYPES, Server
+from .wiki_setup import WIKI_IGNORE, ignore_lines, init_wiki
 
 # 사람이 보는 표의 말(화면의 상태 알약과 같다). 총괄이 읽는 말은 lead_tools.STATUS_WORDS 다 — 더 길게 풀어 쓴 것.
 STATUS_WORDS = {"idle": "쉼", "working": "일하는 중", "waiting": "기다림", "blocked": "막힘", "off": "꺼짐"}
 TOOL_TIMEOUT = 90           # 총괄 명령을 기다리는 시간(초) — stop 은 도는 턴이 끝나기를 30초까지 기다린다
 SHUTDOWN_WAIT_STEP = 2.0     # 비었는지 다시 청하는 간격(초)
-SESSION_ONLY = "team · owner · send(= SendMessage) · assign · tell · result · ask · show · commit · push · custom · tool-request · set-limit · set-default · stop <역할> · role new|off|on|reset|set · library list|show|take · check list|add|remove · job run|list|out|stop · research run · lock run|status · unity status|open|recompile|test|console|run"
+# 12-03 전수 조사 C22: _tool_request · _session 이 받는 것과 맞춘다(parallel · role rename · review · outside path 가 빠져 있었다 — tests/test_audit_c.py 가 견준다)
+SESSION_ONLY = ("team · owner · parallel · send(= SendMessage) · assign · tell · result · ask · show · commit · push · custom · tool-request · "
+                "set-limit · set-default · stop <역할> [--drop] · withdraw · set-after · role new|off|on|reset|set|rename · "
+                "library list|show|take · check list|add|remove · review list|add|remove · job run|list|out|stop · research run · "
+                "outside path · lock run|status · unity status|open|recompile|test|console|run")
 PORT_IN_USE = (48, 98, 10048)   # 「주소를 이미 쓰고 있다」의 오류 번호(macOS · Linux · Windows)
 START_LOCK_SECONDS = 30          # 같은 프로젝트의 다른 serve 가 뜨는 것을 기다리는 시간
-WIKI_IGNORE = "wiki/.obsidian/workspace*.json"
+SESSION_ONLY += " · wiki init --why <까닭>(위키관리자)"
 
 
 class InputError(ValueError):
@@ -75,13 +81,14 @@ def _parser():
     command("status", "잡힌 잠금과 쥔 이를 본다", actions)
     lock_run = command("run", "차례를 기다렸다 명령을 돌린다", actions)
     lock_run.add_argument("name", metavar="이름")
-    lock_run.add_argument("--wait-min", type=float, default=60, metavar="분")
+    # 기다림의 기본은 main 이 정한다(사람 60분 · 역할 세션의 셸은 셸 도구 한도 안 — locks.default_wait)
+    lock_run.add_argument("--wait-min", type=float, default=None, metavar="분")
     lock_run.add_argument("argv", nargs="*", metavar="명령")
     unity = commands.add_parser("unity", help="공식 유니티 CLI를 프로젝트 차례에 맞춰 쓴다")
     actions = unity.add_subparsers(dest="action", required=True)
     for action in ("status", "open", "recompile", "test", "console", "run"):
         child = command(action, "유니티 " + action, actions)
-        child.add_argument("--wait-min", type=float, default=60, metavar="분")
+        child.add_argument("--wait-min", type=float, default=None, metavar="분")
         if action == "test":
             child.add_argument("--mode", choices=("editor", "play"), default="editor")
         if action == "console":
@@ -92,7 +99,10 @@ def _parser():
     serve = command("serve", "지휘자와 뷰어를 띄운다")
     serve.add_argument("--port", type=int, default=None, metavar="번호")
     command("status", "저장된 상태를 본다")
-    update = command("update", "도는 일이 끝나면 새 판으로 올리고 다시 켠다(사람만)")
+    # 12-03 전수 조사 S7: 서두르는 올림은 줄을 남기는 끄기로(Q7 뒤로는 역할의 stop 도 줄을 남긴다 — 다만 사람이 다시 말할 때까지 멈춘 채다)
+    update = command("update", "도는 일이 끝나면 새 판으로 올리고 다시 켠다(사람만) — 기다리지 않으려면 프로젝트마다 "
+                               "python -m gaf shutdown 으로 끈 뒤 올리고 python -m gaf open 으로 켠다(도는 턴만 끊기고 줄에 선 일 · "
+                               "글은 다음에 켤 때 이어 간다)")
     update_choice = update.add_mutually_exclusive_group(required=True)
     update_choice.add_argument("--tag", help="이미 받은 git 태그")
     update_choice.add_argument("--cancel", action="store_true", help="모든 프로젝트의 올림 대기를 푼다")
@@ -101,7 +111,8 @@ def _parser():
     initializer.add_argument("--engine", choices=("claude", "codex"), help="새 프로젝트에서 쓸 AI")
     wiki = commands.add_parser("wiki", help="위키 · 옵시디언 볼트를 준비한다")
     actions = wiki.add_subparsers(dest="action", required=True)
-    command("init", "위키 · 옵시디언 틀을 더한다(있는 파일은 그대로)", actions)
+    wiki_init = command("init", "위키 · 옵시디언 틀을 더한다(있는 파일은 그대로)", actions)
+    wiki_init.add_argument("--why", metavar="까닭", help="위키관리자 세션은 켜는 까닭 한 줄을 꼭 적는다(1~200자)")
     say = command("say", "총괄에게 말한다")
     say.add_argument("text", metavar="글")
     say.add_argument("--image", type=Path, action="append", default=[], metavar="파일")
@@ -202,13 +213,21 @@ def _parser():
     inbox.add_argument("--wait", nargs="?", const=1800.0, type=float, default=None, metavar="초",
                        help="새 글이 올 때까지 기다린다(안 주면 1800초 · 제때 안 오면 종료 코드 2)")
     inbox.add_argument("--after", type=int, default=None, metavar="N", help="이 번호 뒤의 글을 보기만 한다(읽은 자리는 그대로다)")
+    inbox.add_argument("--full", action="store_true", help="긴 글도 자르지 않고 다 찍는다")
     ask = command("ask", "사람에게 묻는다 — 화면의 「내가 정할 것」에 올린다(총괄 세션만 쓴다)")
     ask.add_argument("question", nargs="?", default=None, metavar="물음", help="`-` 면 표준 입력에서 읽는다")
     ask.add_argument("--file", type=Path, default=None, metavar="파일", help="물음을 이 파일에서 읽는다")
     ask.add_argument("--option", action="append", default=[], metavar="보기", help="고를 보기(여러 번 쓴다 · 4개까지)")
-    stop = command("stop", "일을 멈춘다")
+    stop = command("stop", "도는 턴을 멈춘다(줄에 선 글 · 일은 남는다)")
     stop.add_argument("role", nargs="?", default="", metavar="역할")
-    shutdown = command("shutdown", "지휘자를 끈다")
+    stop.add_argument("--drop", action="store_true", help="줄에 선 글 · 일도 치우고 보낸 이에게 알린다(역할 하나만)")
+    # 12-03 전수 조사 Q7: 줄에 선 일 하나만 거두기 · 차례 고치기(역할째 stop 하지 않게)
+    withdraw = command("withdraw", "줄에 선(아직 시작하지 않은) 일 하나만 거둔다")
+    withdraw.add_argument("task", metavar="일번호")
+    after = command("set-after", "줄에 선 일의 앞선 일(after)만 고친다(--after 를 빼면 푼다)")
+    after.add_argument("task", metavar="일번호")
+    after.add_argument("--after", default="", metavar="일번호,…", help="새 앞선 일 번호(10개까지)")
+    shutdown = command("shutdown", "지휘자를 끈다 — 도는 턴만 끊기고 줄에 선 일 · 글은 다음에 켤 때 이어 간다")
     shutdown.add_argument("--wait", type=float, default=None, metavar="분",
                           help="도는 턴 · 배경 일이 비기를 기다렸다 끈다(양수 · 소수도 된다)")
     opener = command("open", "지휘자를 (꺼져 있으면) 배경에서 띄우고 화면을 연다 — 폴더를 안 주면 마지막에 연 프로젝트")
@@ -299,6 +318,11 @@ def _parser():
     new.add_argument("--from", dest="template", metavar="서랍id")
     for option in ("engine", "model", "effort", "write", "under"):
         new.add_argument("--" + option, metavar="값")
+    new.add_argument("--like", nargs="+", metavar="역할", help="같은 팀 역할 1~5개의 쓰기 범위를 합친다(write 와 둘 중 하나)")
+    rename = command("rename", "쉬는 역할의 이름을 바꾼다(폴더 · 인계 · 팀을 잇는다)", actions)
+    rename.add_argument("old", metavar="옛이름")
+    rename.add_argument("new", metavar="새이름")
+    rename.add_argument("--why", required=True, metavar="까닭")
     for action in ("off", "on", "reset"):
         child = command(action, {"off": "역할을 끈다", "on": "역할을 켠다", "reset": "역할을 새로 시작한다"}[action], actions)
         child.add_argument("name", metavar="이름")
@@ -306,6 +330,7 @@ def _parser():
     setting.add_argument("name", metavar="이름")
     for option in ("engine", "model", "effort", "under"):
         setting.add_argument("--" + option, metavar="값")
+    setting.add_argument("--write-like", nargs="+", metavar="역할", help="같은 팀 역할 1~5개의 쓰기 범위로 바꾼다")
     shelf = commands.add_parser("library", help="서랍을 보고 필요한 글만 꺼낸다")
     actions = shelf.add_subparsers(dest="action", required=True)
     listing = command("list", "서랍 목록을 본다", actions)
@@ -393,8 +418,14 @@ def _status(paths):
         print("아직 띄운 적이 없다")
         return 0
     record = _read_json(paths.server) or {}
-    alive = pid_alive(record.get("pid"))
-    print("지휘자: " + ("살아 있다" if alive else "꺼져 있다"))
+    # 12-03 전수 조사 S1: 다시 쓰인 pid 는 「살아 있다」가 아니다 — 뜬 시각(옛 기록 · 못 읽으면 그 포트를 쥔 프로세스)까지 본다.
+    # GPT 재검토 뒤: 누가 쥐었는지 못 읽으면 「살아 있다」로 확정하지 않고 확인 · 복구 길을 알린다.
+    seen = server_state(record, alive=pid_alive)
+    alive = seen == "alive"
+    if seen == "unknown":
+        print("지휘자: 확인하지 못했다 — " + unknown_server_text(paths, record))
+    else:
+        print("지휘자: " + ("살아 있다" if alive else "꺼져 있다"))
     _table(state.get("roles", []))
     jobs = state.get("jobs")
     if alive and isinstance(jobs, list):
@@ -431,14 +462,38 @@ def _hooks(paths, action):
     for review in config.reviews:      # 기본 검토(명령은 없다 — 회차마다 검토 세션을 연다)
         print(f"기본 검토: {review['name']}\nwhen: {', '.join(review['when'])} · 검토 역할: {', '.join(review['reviewers'])}")
     count += len(config.reviews)
+    # 12-03 전수 조사 E1 · 밖-2(GPT 교차 검토 뒤): 엔진 실행 파일 · 설정 출처 · 환경 넘기기 값도 이 PC 의 사람이 보고 같이 믿는다(믿음 줄은
+    # 명령과 따로 — hooks.ENGINES). 실제로 띄울 파일까지 보인다 · 환경변수는 이름만(값은 싣지 않는다)
+    engine = hooks.engine_values(config, paths.root)
+    if engine:
+        choice = hooks.engine_choice(paths.root, config)
+        print("엔진 값(이 PC 에서 믿어야 쓴다 — 믿기 전에는 기본값으로 돈다)")
+        if "codex.bin" in engine:
+            entry = engine["codex.bin"]
+            runs = f" → 띄우는 파일: {entry['runs']}" if entry["runs"] and entry["runs"] != entry["path"] else ""
+            # 12-03 전수 조사 E1-a: 내용 지문도 믿는다 — 같은 자리의 파일이 바뀌면 다시 믿기 전에는 쓰지 않는다
+            mark = f" (sha256 {entry['sha256'][:16]}…)" if entry.get("sha256") else ""
+            why = choice["dropped"].get("codex.bin")
+            print(f"codex.bin: {entry['path']}{runs}{mark}" + (f" — 쓰지 않는다({why})" if why else ""))
+        if "claude.setting_sources" in engine:
+            print("claude.setting_sources: " + ", ".join(engine["claude.setting_sources"]) + " (그 출처의 설정 · 훅 · CLAUDE.md 를 세션에 싣는다)")
+        if "claude.pass_env" in engine:
+            print("claude.pass_env: " + ", ".join(engine["claude.pass_env"]) + " (이 이름의 환경변수를 지우지 않고 세션에 남긴다)")
     if action == "trust":
         hooks.trust(paths.root, fingerprint)
+        hooks.trust(paths.root, hooks.engine_digest(engine), part=hooks.ENGINES)
         print(f"믿었다 — 명령 {count}개(이 PC · 이 프로젝트). 떠 있는 지휘자는 다음 점검 때 알아챈다" if count else "명령이 없다")
-    elif not count:
-        print("명령이 없다")
+        if engine:
+            print(f"엔진 값 {len(engine)}개도 믿었다 — 떠 있는 지휘자는 다시 켜야 그 값을 쓴다")
     else:
-        print("믿음: 됨" if hooks.trusted(paths.root) == fingerprint else
-              "믿음: 안 됨 — python -m gaf hooks trust 로 확인한다")
+        if not count:
+            print("명령이 없다")
+        else:
+            print("믿음: 됨" if hooks.trusted(paths.root) == fingerprint else
+                  "믿음: 안 됨 — python -m gaf hooks trust 로 확인한다")
+        if engine:
+            print("엔진 값 믿음: 됨" if hooks.trusted(paths.root, hooks.ENGINES) == hooks.engine_digest(engine) else
+                  "엔진 값 믿음: 안 됨 — python -m gaf hooks trust 로 확인한다")
     return 0
 
 
@@ -660,7 +715,13 @@ def _init(paths, *, engine=None, lead_model=None, lead_effort=None):
         _atomic_json(paths.config, data)
         print("gaf.json 만듦")
     config = load_config(paths)
-    if not paths.role_dir(config.lead_role).exists():
+    lead_dir = paths.role_dir(config.lead_role)
+    if lead_dir.is_dir() and not (lead_dir / "역할.md").exists():
+        # 12-03 전수 조사 S2: 만들다 멈춘 빈 총괄 폴더(역할 글이 없다)는 지우고 다시 만든다 — 있다고 보고 건너뛰면 총괄 없이 「됨」이 됐다.
+        # 무엇이든 들어 있으면(사람이 둔 것) 지우지 않고 전처럼 둔다.
+        with contextlib.suppress(OSError):
+            lead_dir.rmdir()
+    if not lead_dir.exists():
         # 12-02: 설치가 계정 기본을 빈 값으로 넘겨도 새 총괄의 세기는 가장 높게 둔다.
         lead_effort = lead_effort or None
         create_role(paths, config, config.lead_role, lead=True, model=lead_model, effort=lead_effort)      # 하는 일은 총괄 틀의 본문이 말한다
@@ -670,44 +731,22 @@ def _init(paths, *, engine=None, lead_model=None, lead_effort=None):
         template = Path(__file__).parent / "templates" / "공통.md"
         _atomic_text(common, template.read_text(encoding="utf-8"))
         print("team/공통.md 만듦")
-    _ignore_lines(paths, (".gaf/", "team/*/세션.json"))
+    try:
+        _ignore_lines(paths, (".gaf/", "team/*/세션.json"))
+    except (OSError, ValueError) as exc:     # 12-03 전수 조사 W10 · W12: .gitignore 때문에 프로젝트 준비를 멈추지 않는다
+        print(f"경고: .gitignore 에 줄을 더하지 못했다 — {exc}", file=sys.stderr)
     return _wiki_init(paths, fill=False)
 
 
 def _ignore_lines(paths, lines):
-    ignore = paths.root / ".gitignore"
-    existing = ignore.read_text(encoding="utf-8") if ignore.exists() else ""
-    additions = [line for line in lines if line not in existing.splitlines()]
-    if additions:
-        with ignore.open("a", encoding="utf-8", newline="\n") as stream:
-            if existing and not existing.endswith("\n"):
-                stream.write("\n")
-            stream.write("\n".join(additions) + "\n")
-        for line in additions:
-            print(f".gitignore에 {line} 더함")
+    for message in ignore_lines(paths, lines):
+        print(message)
 
 
 def _wiki_init(paths, *, fill=True):
     """위키 틀 복사. init은 새 폴더만, wiki init은 빠진 파일도 더한다."""
-    wiki = paths.root / "wiki"
-    fresh = not wiki.exists()
-    if fill or fresh:
-        template = Path(__file__).parent / "templates/wiki"
-        for source in sorted(template.rglob("*")):
-            if not source.is_file():
-                continue
-            target = wiki / source.relative_to(template)
-            if not target.resolve().is_relative_to(paths.root.resolve()):
-                raise ValueError("위키 틀은 프로젝트 안에만 만든다")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            try:
-                with target.open("xb") as stream:
-                    stream.write(source.read_bytes())
-            except FileExistsError:
-                pass
-        if fresh:
-            print("wiki/ 만듦 — 옵시디언에서 이 폴더를 볼트로 연다")
-    _ignore_lines(paths, (WIKI_IGNORE,))
+    for message in init_wiki(paths, fill=fill):
+        print(message, file=sys.stderr if message.startswith("경고:") else sys.stdout)
     # 12-02: 새 위키와 쓰던 위키 모두 쓰는 담당을 함께 둔다.
     from .roles import ensure_wiki_role
     if ensure_wiki_role(paths, load_config(paths)):
@@ -733,13 +772,26 @@ async def _serve_locked(paths, port, starting):
     if record:
         print("이미 떠 있다: " + str(record.get("url") or f"pid {record.get('pid')} · 포트 {record.get('port')}"))
         return 1
+    seen, raw = check_server(paths)
+    if seen == "unknown":
+        # 12-03 전수 조사 S1(GPT 재검토): 그 지휘자인지 가리지 못한 기록 — 살아 있는 지휘자일 수 있어 둘째를 띄우지 않는다
+        print(unknown_server_text(paths, raw), file=sys.stderr)
+        return 1
     app = build(paths.root)
     # GPT 받아쓰기의 키(1.9.0): 아래의 환경 정리는 이름에 KEY 가 든 변수를 지운다 — 그 앞에서 읽어 받아쓰기에만 쓴다(세션에는 넘기지 않는다).
     voice_key = os.environ.get(cloudvoice.ENV, "")
-    clean_env(pass_env=app.config.claude["pass_env"])
+    launch.keep_env(os.environ)                # 12-03 전수 조사 S15: 이 지휘자가 띄우는 다른 프로젝트의 지휘자는 정리 전의 환경을 받는다
+    # 12-03 전수 조사 밖-2(GPT 교차 검토 뒤): gaf.json 의 pass_env 는 이 PC 의 사람이 믿은 뒤에만 지우지 않고 남긴다(비밀 · 요금 길 값)
+    clean_env(pass_env=(app.conductor.engine_started or hooks.engine_choice(paths.root, app.config))["pass_env"])
     # 포트: 명령의 --port → gaf.json 의 server.port → 이 PC에 정해 둔 포트(원격으로 여는 프로젝트) → 빈 번호
     # 공개 길의 문(앞문 · 뒷문)은 서버의 문지기가 연다 — PC 하나의 문이라 어느 프로젝트가 켰든 켜져 있는 지휘자가 같이 지킨다(1.12.0)
-    server = Server(app, port=(app.config.server["port"] or projects.port_of(paths.root)) if port is None else port,
+    saved = projects.read_entries()
+    if saved is None and port is None and not app.config.server["port"]:
+        # 12-03 확인 S7: 목록을 모르면 정해 둔 포트도 모른다 — 빈 번호로 띄우되 알린다(「정해 둔 것 없음」으로 굳히지 않는다)
+        print(projects.UNKNOWN + " — 이 PC 에 정해 둔 포트를 몰라 빈 번호로 띄운다(원격 길이 그 포트로 넘기면 닿지 않는다 · 다음에 켤 때 "
+              "다시 본다)", file=sys.stderr, flush=True)
+    saved_port = (projects.row_of(paths.root, saved or []) or {}).get("port", 0)
+    server = Server(app, port=(app.config.server["port"] or saved_port) if port is None else port,
                     dictation=Dictation(env_key=voice_key, words=lambda: [app.config.project, *app.conductor.roles]))
     if not (paths.role_dir(app.config.lead_role) / "역할.md").is_file() and not has_roles(paths):
         # 총괄 없이 다른 역할만 둔 프로젝트는 그대로 돈다(일은 밖에서 `gaf assign` 으로 맡긴다) — 역할이 하나도 없을 때만 알린다
@@ -756,7 +808,9 @@ async def _serve_locked(paths, port, starting):
         starting.close()                       # 적었다 — 이제 다른 serve 는 「이미 떠 있다」를 본다
         install_commands(app, server.port)
         await app.conductor.start()
-        projects.remember(paths.root, app.config.project)      # 이 PC에서 연 프로젝트 목록(프로젝트 밖)
+        if not projects.remember(paths.root, app.config.project):      # 이 PC에서 연 프로젝트 목록(프로젝트 밖)
+            # 12-03 전수 조사 C10: 목록을 못 읽었으면 덮어쓰지 않고(다른 프로젝트 줄 · 원격 설정을 지키려고) 알리기만 한다
+            print("이 PC 의 프로젝트 목록을 고치지 못했다 — 다른 줄은 그대로 두었다(다음에 켤 때 다시 적는다)", file=sys.stderr, flush=True)
         print(server.url, flush=True)
         await server.shutdown.wait()
     finally:
@@ -852,9 +906,14 @@ def _folder_from_env(args) -> int:
 
 
 def _other_roots(paths) -> list[str]:
-    """이 PC 의 목록에 있는 다른 프로젝트의 뿌리들 — 프로젝트 밖 폴더가 그 안팎과 겹치면 열지 않는다."""
+    """이 PC 의 목록에 있는 다른 프로젝트의 뿌리들 — 프로젝트 밖 폴더가 그 안팎과 겹치면 열지 않는다. 목록을 모르면 OutsideError —
+    겹치는지 모르니 고르거나 승인하지 않는다(「다른 프로젝트 없음」으로 보지 않는다 · 12-03 확인 S7)."""
     mine = os.path.normcase(str(paths.root.resolve()))
-    return [row["root"] for row in projects.entries() if os.path.normcase(str(Path(row["root"]).resolve())) != mine]
+    try:
+        rows = projects.known_entries()
+    except Unknown:
+        raise outside.OutsideError(projects.UNKNOWN + " — 다른 프로젝트와 겹치는지 몰라 쓰지 않는다(잠시 뒤 다시 한다)") from None
+    return [row["root"] for row in rows if os.path.normcase(str(Path(row["root"]).resolve())) != mine]
 
 
 def _outside_names(paths, args):
@@ -877,7 +936,10 @@ def _outside_names(paths, args):
         folder = next((value for have, value in outside.pairs(paths.root).items() if outside.name_key(have) == outside.name_key(name)), "")
         if not folder:
             return _fail(f"{outside.UNPAIRED}: {name} — python -m gaf outside pair {name} <폴더> 로 고른다")
-        why = outside.pair_problem(folder, paths.root, others=_other_roots(paths))[1]
+        try:
+            why = outside.pair_problem(folder, paths.root, others=_other_roots(paths))[1]
+        except outside.OutsideError as error:        # 목록을 모른다(확인 S7) — 겹치는지 몰라 내주지 않는다
+            return _fail(str(error))
         if why:                                      # 없는 폴더 · 못 여는 곳 · 다른 곳으로 가는 연결 — 못 쓰는 짝의 경로는 내주지 않는다
             return _fail(f"{why}: {folder}")
         print(folder)
@@ -934,8 +996,14 @@ def _outside(paths, args):
         print(f"거뒀다 — 폴더 {len(folders)}곳(남은 승인 {len(left)}곳). 떠 있는 지휘자는 다음 점검 때 닫는다(열려 있는 세션에서도 닫는다)")
         return 0
     config = load_config(paths)
-    mine = os.path.normcase(str(paths.root.resolve()))
-    others = [row["root"] for row in projects.entries() if os.path.normcase(str(Path(row["root"]).resolve())) != mine]
+    try:
+        others = _other_roots(paths)
+    except outside.OutsideError as error:
+        if args.action is not None:                  # 승인 — 다른 프로젝트와 겹치는지 모르면 승인하지 않는다(확인 S7)
+            print(f"오류: {error} — 아무것도 승인하지 않았다", file=sys.stderr)
+            return 1
+        others = []                                  # 보기만 — 겹침은 다 보지 못했다고 알린다
+        print(f"알림: {projects.UNKNOWN} — 다른 프로젝트와 겹치는지는 보지 못했다", file=sys.stderr)
     places = outside.Places(paths.root, others)
     rows: dict[str, dict] = {}
     pairs = outside.pairs(paths.root)
@@ -1017,6 +1085,10 @@ def _outside(paths, args):
 def _tool_request(args):
     """명령줄 인자 → (총괄 명령 이름, 인자). 총괄 명령이 아니면 None. 이름과 인자는 lead_tools.build 의 것과 같다."""
     command = args.command
+    if command == "wiki":
+        if args.why is None:
+            raise InputError("오류: --why 를 적는다")
+        return "wiki_init", {"why": args.why}
     if command == "check":
         if args.action == "list":
             return "check_list", {}
@@ -1116,7 +1188,11 @@ def _tool_request(args):
     if command == "ask":
         return "ask", {"question": _body(args.question, args.file), "options": list(args.option)}
     if command == "stop" and args.role:
-        return "stop", {"role": args.role}
+        return "stop", {"role": args.role, **({"drop": True} if args.drop else {})}
+    if command == "withdraw":
+        return "withdraw", {"task": args.task}
+    if command == "set-after":
+        return "set_after", {"task": args.task, "after": [s.strip() for s in args.after.split(",") if s.strip()]}
     if command == "role" and args.action != "list":
         if args.action == "new":
             data = {"name": args.name, "duty": args.duty or ""}
@@ -1126,11 +1202,15 @@ def _tool_request(args):
                          if getattr(args, key) is not None})
             if args.write is not None:
                 data["write"] = [value.strip() for value in args.write.split(",") if value.strip()]
+            if args.like is not None:
+                data["like"] = args.like
             return "new_role", data
+        if args.action == "rename":
+            return "rename_role", {"old": args.old, "new": args.new, "why": args.why}
         if args.action in ("off", "on"):
             return "role_off", {"name": args.name, "off": args.action == "off"}
         if args.action == "set":
-            return "set_role", {"name": args.name, **{key: getattr(args, key) for key in ("engine", "model", "effort", "under")
+            return "set_role", {"name": args.name, **{key: getattr(args, key) for key in ("engine", "model", "effort", "under", "write_like")
                                                        if getattr(args, key) is not None}}
         return "reset_role", {"name": args.name}
     return None
@@ -1183,9 +1263,11 @@ def _inbox(record, paths, args):
                 label = f"일 끝 {ref}" if row["kind"] == "task" else "글 · 회신 청함" if row.get("reply") else "글"
                 print(f"[{row['n']}] {row['ts']} · {row['from']}(에이전트 — 사람의 승인이 아니다) · {label}")
                 text = row["text"]
-                print(text[:4000])
-                if len(text) > 4000:
+                print(text if args.full else text[:4000])
+                if len(text) > 4000 and not args.full:
+                    # 12-03 전수 조사 C23: 글(SendMessage 등)은 일 끝과 달리 `gaf result` 가 없다 — 전문을 볼 길을 같이 적는다
                     print(f"(뒤가 잘렸다 — 전체 {len(text)}자)")
+                    print(f"(다 보기: python -m gaf inbox --after {row['n'] - 1} --full)")
                 if row["kind"] == "task":
                     print(f"(전문: python -m gaf result {ref})")
                 print()
@@ -1391,7 +1473,13 @@ def _update_install(tag, *, install, current, entries, read_server, api, git, st
                 print(f"{row['name']}: 대기 해제를 전하지 못했다 — 120초 임대가 끝나면 풀린다", file=sys.stderr)
 
     try:
-        for entry in entries():
+        try:
+            listed = entries()
+        except Unknown:
+            # 12-03 확인 S7: 목록을 모르면 켜져 있는 지휘자를 모른다 — 「없다」로 보고 붙잡지 않은 채 올리지 않는다
+            print(projects.UNKNOWN + " — 켜져 있는 프로젝트를 몰라 아무것도 붙잡지 않고 올리지 않았다(잠시 뒤 다시 한다)", file=sys.stderr)
+            return 1
+        for entry in listed:
             record = read_server(Paths(Path(entry["root"])))
             if record is not None:
                 live.append({**entry, "record": record})
@@ -1459,6 +1547,10 @@ def _update_install(tag, *, install, current, entries, read_server, api, git, st
                 left = " / ".join(f"{row['name']}: {_update_left(views[row['root']])}"
                                   for row in live if row not in stopped)
                 print(f"올리지 않았다 — {wait:g}분 안에 끝나지 않은 것: {left}", file=sys.stderr)
+                # 12-03 전수 조사 S7: 기다리지 않는 길은 줄을 남기는 끄기다
+                print("기다리지 않고 올리려면 프로젝트마다 python -m gaf shutdown 으로 끈 뒤(도는 턴만 끊기고 줄에 선 일 · 글은 "
+                      "다음에 켤 때 이어 간다) 이 명령을 다시 치고 python -m gaf open 으로 켠다",
+                      file=sys.stderr)
                 code = 2
                 break
             sleep(min(10, max(0, deadline - clock())))
@@ -1522,7 +1614,7 @@ def _update(args):
                               cwd=install, capture_output=True, text=True, encoding="utf-8", timeout=30,
                               check=True, **_update_process_options()).stdout
 
-    return _update_install(args.tag, install=install, current=__version__, entries=projects.entries,
+    return _update_install(args.tag, install=install, current=__version__, entries=projects.known_entries,
                            read_server=read_server, api=_call, git=git, start=launch.start, sleep=time.sleep,
                            clock=time.monotonic, read_version=read_version, wait=args.wait, cancel=args.cancel)
 
@@ -1538,9 +1630,17 @@ def _remote(args, paths):
     if args.command in ("ask", "show", "tool-request"):
         print("오류: 이 명령은 총괄 세션만 쓴다 — 사람은 `python -m gaf say` 로 총괄에게 말한다", file=sys.stderr)
         return 1
+    if args.command in ("set-limit", "set-default"):
+        # 12-03 전수 조사 C14: 지휘자가 켜진 총괄만 받는다(보낸 이 없는 사람의 것은 늘 거절 · set-limit 은 없는 길로 갔다) — 보내기 전에 알린다
+        print("오류: 이 명령은 총괄 세션만 쓴다 — 사람은 gaf.json 을 고치거나 `python -m gaf say` 로 총괄에게 말한다", file=sys.stderr)
+        return 1
     record = read_server(paths)
+    if record is None and args.command == "shutdown":
+        # 12-03 전수 조사 S1(GPT 재검토): 그 지휘자인지 가리지 못한 기록 — 끄기만 그 접근 값으로 청해 본다(복구 길 · 남이면 거절된다)
+        record = unknown_record(paths)
     if record is None:
-        print("지휘자가 떠 있지 않다 — python -m gaf serve", file=sys.stderr)
+        seen, raw = check_server(paths)
+        print(unknown_server_text(paths, raw) if seen == "unknown" else "지휘자가 떠 있지 않다 — python -m gaf serve", file=sys.stderr)
         return 1
     if not record.get("key"):
         print(f"오류: 떠 있는 지휘자(pid {record.get('pid')})의 접근 값 파일을 읽지 못했다 — 지휘자를 띄운 계정으로 친다", file=sys.stderr)
@@ -1550,8 +1650,14 @@ def _remote(args, paths):
         return _shutdown(record, args.wait)
     if command == "inbox":
         return _inbox(record, paths, args)
-    if command in ("team", "owner", "parallel", "tell", "send", "result", "job", "commit", "push", "custom", "set-default") or (command == "role" and args.action == "set"):
+    if command == "stop" and args.drop and not args.role:
+        print("오류: --drop 은 역할 하나와 같이 쓴다(gaf stop <역할> --drop)", file=sys.stderr)
+        return 1
+    if (command in ("team", "owner", "parallel", "tell", "send", "result", "job", "commit", "push", "custom",
+                    "withdraw", "set-after") or (command == "role" and args.action in ("set", "new", "rename"))
+            or (command == "stop" and args.drop)):       # 12-03 전수 조사 Q7: 줄 치우기 · 일 하나 거두기 · 차례 고치기는 총괄 명령 길로
         # 사람이 친 총괄 명령(보낸 이 없음) — `role set` 은 총괄의 set_role 과 같은 길이다(1.18.0 · 사람은 총괄도 바꾼다)
+        # 12-03 전수 조사 C3 · C4: role new · rename 도 이 길로 — 옛 /api/role 길은 rename 을 몰라 죽었고 new 의 --like · --under 를 버렸다
         if command == "result" and args.wait is not None:
             waited = _wait_task(record, args.task, args.wait)
             if waited is not None:
@@ -1577,18 +1683,13 @@ def _remote(args, paths):
                 _table(result["roles"])
                 return 0
         else:
-            data = {"action": args.action, "name": args.name}
-            if args.action == "new":
-                data["duty"] = args.duty or ""
-                if args.template is not None:
-                    data["template"] = args.template
-                data.update({key: getattr(args, key) for key in ("engine", "model", "effort")
-                             if getattr(args, key) is not None})
-                if args.write is not None:
-                    data["write"] = [value.strip() for value in args.write.split(",") if value.strip()]
-            result = _call(record, "/api/role", data)
+            result = _call(record, "/api/role", {"action": args.action, "name": args.name})      # off · on · reset
+    elif command == "stop":
+        # 12-03 전수 조사 Q20: 모두 멈춤은 도는 턴들이 끝나기를 기다린다 — 총괄 명령과 같은 시간까지 기다린다(30초에 끊겨
+        # 「연결하지 못했다」가 나도 멈추기는 계속됐다).
+        result = _call(record, "/api/stop", {"role": args.role}, TOOL_TIMEOUT)
     else:
-        result = _call(record, "/api/" + command, {"role": args.role} if command == "stop" else {})
+        result = _call(record, "/api/" + command, {})
     if result.get("ok") is False:
         print(str(result.get("error") or "요청을 마치지 못했다"), file=sys.stderr)
         return 1
@@ -1596,14 +1697,38 @@ def _remote(args, paths):
     return 0
 
 
+def _list_unknown() -> bool:
+    """이 PC 의 프로젝트 목록을 모르면 알리고 True — 「열 프로젝트가 없다」로 보이지 않는다(12-03 확인 S7)."""
+    if projects.read_entries() is not None:
+        return False
+    text = projects.UNKNOWN + " — 잠시 뒤 다시 연다"
+    if sys.stderr is None:                          # 창 없는 실행(pythonw)에는 글을 찍을 곳이 없다
+        desktop.message_box(desktop.APP_NAME, text)
+    else:
+        print(text, file=sys.stderr)
+    return True
+
+
 def _projects(args):
     if args.action == "forget":
-        if projects.forget(args.folder):
+        try:
+            gone = projects.forget(args.folder)
+        except projects.RemoteOpen as error:         # 12-03 확인 S8-1: 원격 넘김을 켜 둔 줄은 빼지 않는다(그 넘김을 끌 기록)
+            print(str(error), file=sys.stderr)
+            return 1
+        except OSError:                              # 12-03 확인 S7: 목록을 못 읽었다 · 잠겼다 — 빼지 않았다(C10 — 덮어쓰지 않는다)
+            print(projects.UNKNOWN + " — 목록에서 빼지 않았다(잠시 뒤 다시 한다)", file=sys.stderr)
+            return 1
+        if gone:
             print(f"목록에서 뺐다: {args.folder} (프로젝트 폴더는 그대로다)")
             return 0
         print(f"목록에 없는 프로젝트다: {args.folder}", file=sys.stderr)
         return 1
-    print(projects.table(projects.listing()))
+    rows = projects.read_entries()
+    if rows is None:                                 # 확인 S7: 「적어 둔 프로젝트가 없다」로 보이지 않는다
+        print(projects.UNKNOWN + " — 잠시 뒤 다시 본다", file=sys.stderr)
+        return 1
+    print(projects.table([projects.overview(entry) for entry in rows]))
     return 0
 
 
@@ -1618,7 +1743,11 @@ def _public_access(args, paths):
             data["funnel_port"] = args.funnel_port
         result = _call(record, "/api/remote", data, timeout=2 * tailnet.TIMEOUT + 10)
     elif args.action == "on":
-        result = remote_ops.public_on(paths, funnel_port=args.funnel_port, find=tailnet.find)
+        # 12-03 전수 조사 S4(GPT 검토 뒤): 앞문 포트를 쥘 지휘자 없이 넘김을 걸면 지휘자를 켜기 전까지 그 포트를 다른 프로그램이
+        # 쥘 때 공개 주소가 그 프로그램에 닿는다 — 켜져 있는 지휘자에게만 시킨다(그 지휘자가 바로 앞문을 쥐고 못 쥐면 되돌린다).
+        print("지휘자가 꺼져 있어 공개 길을 켜지 않았다 — 켜져 있는 지휘자가 앞문 포트를 쥔 채로 건다: "
+              "python -m gaf open 으로 켠 뒤 다시 한다", file=sys.stderr)
+        return 1
     else:
         result = remote_ops.public_off(paths, find=tailnet.find)
     ok = result.get("ok") is True
@@ -1630,7 +1759,22 @@ def _public_access(args, paths):
 def _remote_on(args, paths):
     if args.public:
         return _public_access(args, paths)
-    if any(row["public"] for row in projects.entries()):
+    # 12-03 확인 S7: 사설망 켜기도 공개 길과 같은 공통 잠금 아래에서 목록을 확실히 읽고 한다(섞임 확인과 켜기 사이에 끼어들지 않게)
+    try:
+        with remote_ops.route_lock(remote_ops.ROUTE_WAIT):
+            return _private_on(args, paths)
+    except TimeoutError:
+        print(remote_ops.BUSY, file=sys.stderr)
+        return 1
+
+
+def _private_on(args, paths):
+    try:
+        rows = projects.known_entries()
+    except Unknown:
+        print(projects.UNKNOWN + " — 공개 길이 켜져 있는지 몰라 사설망 길을 켜지 않았다(잠시 뒤 다시 한다)", file=sys.stderr)
+        return 1
+    if any(row["public"] for row in rows):
         print(remote_ops.MIXED_ROUTES, file=sys.stderr)
         return 1
     if not paths.config.is_file():
@@ -1653,12 +1797,20 @@ def _remote_on(args, paths):
         name, hosts = info["name"], list(info["hosts"])
         users = [*([info["user"]] if info["user"] else []), *args.user]
     projects.remember(paths.root, config.project)       # 목록에 있어야 포트를 적는다
-    port = config.server["port"] or projects.port_of(paths.root) or _fixed_port(paths.root)
+    try:
+        rows = projects.known_entries()                  # 적은 뒤 다시 확실히 본다
+    except Unknown:
+        rows = None
+    row = projects.row_of(paths.root, rows) if rows is not None else None
+    if row is None:
+        print(projects.UNKNOWN + " — 이 프로젝트를 목록에 적지 못해 사설망 길을 켜지 않았다(잠시 뒤 다시 한다)", file=sys.stderr)
+        return 1
+    port = config.server["port"] or row["port"] or _fixed_port(paths.root, rows=rows)
     serve_port = args.serve_port or port
     projects.set_port(paths.root, port)
     # 앞에 우리가 Tailscale 에 걸어 둔 넘김이 이번 것과 다르면 끈다. 우리가 걸지 않은 넘김(--host)은 건드리지 않는다.
-    old_port, old_https = projects.serve_of(paths.root)
-    ours = projects.serve_by_tailscale(paths.root)
+    old_port, old_https = row["serve"], row["https"]
+    ours = row["tailscale"]
     if ours and (exe is None or (old_port, old_https) != (serve_port, args.https)):
         old_exe = exe or tailnet.find()
         if old_exe is not None:
@@ -1693,24 +1845,85 @@ def _remote_access(args, paths):
     if action == "on":
         return _remote_on(args, paths)
     if action == "off":
-        if any(row["public"] for row in projects.entries()):       # 공개 길은 PC 하나의 문 — 어느 프로젝트에서 꺼도 같다
-            return _public_access(args, paths)
-        serve_port, https = projects.serve_of(paths.root)
-        if serve_port:
-            # 우리가 Tailscale 에 건 넘김만 끈다 — 이름만 적어 켠 것(--host)은 사람이 건 앞단이라 Tailscale 을 부르지 않는다
-            exe = tailnet.find() if projects.serve_by_tailscale(paths.root) else None
-            if exe is not None:
-                closed, said = tailnet.serve(exe, projects.port_of(paths.root), serve_port, https=https, off=True)
-                if not closed:
-                    print("사설망의 넘김을 끄지 못했다(앞단을 손으로 걸었으면 손으로 끈다) — " + said, file=sys.stderr)
+        # 공개 길은 PC 하나의 문 — 어느 프로젝트에서 꺼도 같다. 문은 닫혔어도 못 지운 바깥 넘김이 남았으면 그 길로 다시 해 본다
+        # (12-03 전수 조사 S4 · GPT 재검토). 세 번째 검토 S4-4: 그것과 이 프로젝트의 사설망 끄기는 따로 하고 결과를 합친다 —
+        # 공개 대기 때문에 사설망 끄기를 건너뛰면 off 뒤에도 사설망 길이 열려 있었다. 확인 S6 · S7: 기록 · 목록을 모르면(모름)
+        # 「대기 없음」 · 「공개 줄 없음」으로 보지 않고 공개 끄기 길로 가서 알린다.
+        try:
+            rows = projects.known_entries()
+        except Unknown:
+            rows = None
+        code = None
+        if rows is None or any(row["public"] for row in rows) or remote_ops.pending() != []:
+            code = _public_access(args, paths)
+        return _private_off(paths, after=code)
+    return _remote_status(args, paths, action)
+
+
+def _private_off(paths, *, after=None):
+    """이 프로젝트의 사설망 길을 끈다(공개 길은 _public_access — after 는 그 결과 코드 · 부르지 않았으면 None).
+
+    12-03 확인 S7-1: 공개 길과 같은 공통 잠금 아래에서 목록을 확실히 읽고, 그 줄이 확실히 사설망일 때만 끈다 — 공개 줄(공개 끄기가
+    아직 못 끝냈다 · 미처리)과 모름은 건드리지 않는다(공개 포트를 `tailscale serve … off` 로 끄거나 줄을 닫지 않는다)."""
+    try:
+        with remote_ops.route_lock(remote_ops.ROUTE_WAIT):
+            code = _private_off_locked(paths, after)
+    except TimeoutError:
+        print(remote_ops.BUSY + " — 사설망 길은 건드리지 않았다", file=sys.stderr)
+        code = 1
+    return max(after or 0, code)
+
+
+def _private_off_locked(paths, after) -> int:
+    try:
+        rows = projects.known_entries()
+    except Unknown:
+        print(projects.UNKNOWN + " — 사설망 길은 건드리지 않았다(다시: python -m gaf remote off)", file=sys.stderr)
+        return 1
+    row = projects.row_of(paths.root, rows) or {}
+    if row.get("public"):
+        print("공개 길이 아직 꺼지지 않았다(공개 끄기가 끝나지 않았다) — 사설망 끄기로 건드리지 않았다(다시: python -m gaf remote off)",
+              file=sys.stderr)
+        return 1
+    serve_port, https = row.get("serve", 0), row.get("https", False)
+    if after is not None and not serve_port:
+        return 0                                     # 공개 길만 있었다 — 그 결과대로
+    failed = ""
+    if serve_port:
+        # 우리가 Tailscale 에 건 넘김만 끈다 — 이름만 적어 켠 것(--host)은 사람이 건 앞단이라 Tailscale 을 부르지 않는다
+        if row.get("tailscale"):
+            exe = tailnet.find()
+            closed, said = (tailnet.serve(exe, row["port"], serve_port, https=https, off=True)
+                            if exe is not None else (False, "Tailscale 을 찾지 못했다"))
+            if not closed:
+                failed = said or "tailscale 이 거절했다"
+        if not failed:
             projects.set_serve(paths.root, 0)
-        left = sum(1 for entry in projects.entries() if entry["serve"])
-        if left:
-            print(f"이 프로젝트를 원격에서 닫았다 — 다른 프로젝트 {left}개는 열려 있다")
-        else:
+    if failed:
+        # 12-03 전수 조사 S5: 넘김을 못 껐으면 「닫았다」고 하지 않는다 — 기록(serve)을 지켜 다시 치면 또 끈다. 남은 프로젝트가
+        # 없으면 이 PC 의 원격 문(들일 이름)은 닫아 둔다(넘김이 남아도 지휘자가 들이지 않는다).
+        here = projects._same(paths.root)
+        others = any(entry["serve"] and projects._same(entry["root"]) != here for entry in rows)
+        if not others:
             remote.disable()
-            print("원격 접속을 껐다(등록한 기기 목록은 남는다 — 지우려면 python -m gaf remote forget all)")
+        print("사설망의 넘김을 끄지 못했다 — " + failed + "\n" + ("이 PC 의 원격 문은 닫았다(넘김만 남았다) · " if not others else "")
+              + f"다시 python -m gaf remote off 를 치거나 손으로 끈다: tailscale serve --{'https' if https else 'http'}={serve_port} off",
+              file=sys.stderr)
+        return 1
+    try:
+        left = sum(1 for entry in projects.known_entries() if entry["serve"])
+    except Unknown:                                  # 이 줄은 닫았다 — 다른 프로젝트가 열려 있는지 몰라 원격 문은 그대로 둔다
+        print("이 프로젝트를 원격에서 닫았다 — " + projects.UNKNOWN + "(다른 프로젝트가 열려 있는지 몰라 원격 문은 그대로 두었다)")
         return 0
+    if left:
+        print(f"이 프로젝트를 원격에서 닫았다 — 다른 프로젝트 {left}개는 열려 있다")
+    else:
+        remote.disable()
+        print("원격 접속을 껐다(등록한 기기 목록은 남는다 — 지우려면 python -m gaf remote forget all)")
+    return 0
+
+
+def _remote_status(args, paths, action):
     door = remote.Remote()
     if action == "devices":
         rows = door.devices()
@@ -1728,12 +1941,29 @@ def _remote_access(args, paths):
             return 0
         print(f"없는 기기다: {args.device} — python -m gaf remote devices 로 본다", file=sys.stderr)
         return 1
+    # 12-03 전수 조사 S4(GPT 재검토): gaf 의 문은 닫았어도 Tailscale 의 바깥 넘김을 아직 못 지웠으면 상태에서 보인다(확인 길)
+    left = remote_ops.pending()
+    if left is None:                                 # 확인 S6: 기록을 못 읽었다 — 「없다」로 보이지 않는다
+        print("공개 길 기록(public-route.json)을 읽지 못했다 — 못 지운 바깥 넘김이 있는지 모른다(확인: tailscale funnel status)")
+    for item in left or ():
+        if item.get("stopped"):                      # 세 번째 검토 S4-3: 지금 설정이 gaf 가 건 것과 달라 그쳤다 — 사람이 본다
+            print(f"못 지운 바깥 넘김: 공개 {item['https']} → 127.0.0.1:{item['target']} — {remote_ops.STOPPED} · "
+                  f"확인: tailscale funnel status · 기록 거두기: python -m gaf remote off")
+            continue
+        print(f"못 지운 바깥 넘김: 공개 {item['https']} → 127.0.0.1:{item['target']} — 켜져 있는 지휘자가 1분마다 다시 지운다 · "
+              f"지금 다시: python -m gaf remote off · {remote_ops.by_hand(item['https'])}")
     settings = remote.read_settings()
     if not settings["hosts"]:
         print("원격 접속: 꺼짐 — 켜려면 python -m gaf remote on")
         return 0
-    public = any(row["public"] for row in projects.entries())
-    address = remote_ops.address_of(paths)
+    try:
+        rows = projects.known_entries()
+    except Unknown:                                  # 확인 S7: 「사설망」 · 「열지 않았다」로 보이지 않는다
+        print(projects.UNKNOWN + " — 공개 길인지 사설망 길인지 몰라 주소를 보이지 않는다(확인: tailscale funnel status · "
+              "tailscale serve status)", file=sys.stderr)
+        return 1
+    public = any(row["public"] for row in rows)
+    address = remote_ops.address_of(paths, rows)
     print("원격 접속: 켜짐(공개 길 — 인터넷에서 열린다 · 등록한 기기만)" if public
           else "원격 접속: 켜짐(사설망 앞단을 거쳐 온 등록한 기기만)")
     if public:
@@ -1832,8 +2062,10 @@ def main(argv: list[str] | None = None) -> int:
         # 둘 다 안 적은 것만 쓰는 법 오류(종료 2)다. `--duty "  "` 처럼 빈 글을 적은 것은 전처럼 지휘자가 거절한다(종료 1).
         if args.command == "role" and args.action == "new" and args.duty is None and not args.template:
             parser.usage_error("--duty 또는 --from 가운데 하나는 꼭 적는다")
-        if args.command == "role" and args.action == "set" and all(getattr(args, key) is None for key in ("engine", "model", "effort", "under")):
-            parser.usage_error("--engine · --model · --effort · --under 가운데 바꿀 것을 하나 이상 적는다")
+        # 12-03 전수 조사 C5: --write-like 하나만 준 것도 바꿀 것이다(지휘자는 받는데 여기서 쓰는 법 오류로 막았다)
+        if args.command == "role" and args.action == "set" and all(getattr(args, key) is None
+                                                                   for key in ("engine", "model", "effort", "under", "write_like")):
+            parser.usage_error("--engine · --model · --effort · --under · --write-like 가운데 바꿀 것을 하나 이상 적는다")
         if args.command == "serve" and args.port is not None and not 0 <= args.port <= 65535:
             parser.usage_error("포트는 0~65535여야 한다")
         if args.command == "remote" and args.serve_port is not None and not 1 <= args.serve_port <= 65535:
@@ -1866,6 +2098,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.root is not None:
             print("오류: --last 는 --root 와 같이 쓰지 않는다", file=sys.stderr)
             return 1
+        if _list_unknown():
+            return 1
         recent = projects.last()
         if args.app and not args.no_browser:
             return launch.open_project(recent, app=True, last=True)
@@ -1880,12 +2114,18 @@ def main(argv: list[str] | None = None) -> int:
         args.root = recent
     paths = Paths(args.root.resolve() if args.root is not None else find_root())
     if args.command == "open" and args.root is None and not paths.config.is_file():
+        if _list_unknown():
+            return 1
         recent = projects.last()                  # 프로젝트 밖에서 쳤다 — 마지막에 연 프로젝트를 연다
         if recent is None:
             print("열 프로젝트가 없다 — python -m gaf init --root <폴더> 로 프로젝트를 만든다", file=sys.stderr)
             return 1
         paths = Paths(recent)
     try:
+        if args.command in ("lock", "unity") and getattr(args, "wait_min", 0) is None:
+            from . import locks
+
+            args.wait_min = locks.default_wait()       # 12-03 전수 조사 C15: 역할 세션의 셸은 셸 도구 한도 안에 「누가 쓰는 중」으로 끝난다
         if args.command == "lock":
             from . import locks
 

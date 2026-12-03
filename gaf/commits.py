@@ -64,6 +64,20 @@ def _repository(root):
         raise CommitError("git 저장소가 아니다")
 
 
+def _prefix(root) -> str:
+    """저장소 뿌리에서 프로젝트 뿌리까지(`게임/` · 뿌리가 저장소 뿌리면 빈 글). 12-03 전수 조사 C2: status 의 경로는 늘 저장소 뿌리
+    기준이라, 하위 폴더 뿌리에서 미리보기 · 지문 · 커밋 경로가 어긋났다 — 이것을 떼어 프로젝트 뿌리 기준으로 맞춘다."""
+    code, raw = _git(root, "rev-parse", "--show-prefix")
+    if code:
+        raise CommitError("git 저장소를 읽지 못했다 — 저장소를 확인하고 다시 청한다")
+    return raw.decode("utf-8", "surrogateescape").strip("\r\n")
+
+
+def _under(path: str, prefix: str) -> bool:
+    head = path[:len(prefix)]
+    return head == prefix or (os.name == "nt" and head.casefold() == prefix.casefold())    # Windows 폴더 이름은 대소문자를 가리지 않는다
+
+
 def _head(root):
     code, raw = _git(root, "rev-parse", "--verify", "HEAD")
     return raw.decode("ascii", "replace").strip() if not code else ""
@@ -95,6 +109,7 @@ def preview(root, paths) -> dict:
            ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")):
         raise CommitError("저장소가 병합 · 리베이스 중이다 — 사람이 끝낸 뒤 다시 청한다")
     head = _head(root)
+    prefix = _prefix(root)
     rows, found = set(), {}
     for batch in _batches(paths):
         code, raw = _git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", *batch)
@@ -107,6 +122,11 @@ def preview(root, paths) -> dict:
             status, path = entry[:2], entry[3:]
             old = next(entries, "") if any(char in status for char in "RC") else ""
             rows.add((entry, old))
+            # 12-03 전수 조사 C2: 저장소 뿌리 기준 경로 → 프로젝트 뿌리 기준(뿌리 밖으로 옮겨 온 옛 이름은 고르지 않는다)
+            if not _under(path, prefix):
+                continue
+            path = path[len(prefix):]
+            old = old[len(prefix):] if _under(old, prefix) else ""
             found[path] = "new" if status == "??" or "A" in status or "R" in status or "C" in status else (
                 "deleted" if "D" in status else "modified")
             if old and "R" in status:
@@ -138,10 +158,35 @@ def preview(root, paths) -> dict:
     return {"head": head, "files": files, "counts": counts, "signature": _digest([head, sorted(rows), hashes])}
 
 
-def _write_git(root, args, timeout, verb, *, staged=False):
+def _config_env(pairs) -> dict:
+    """명령줄 `-c 키=값` 과 같은 설정을 환경변수로 준다(GIT_CONFIG_COUNT · KEY_n · VALUE_n — git 2.31+) — 원격 주소의 로그인 정보가
+    프로세스의 명령줄에 드러나지 않게."""
+    env = {"GIT_CONFIG_COUNT": str(len(pairs))} if pairs else {}
+    for index, (key, value) in enumerate(pairs):
+        env[f"GIT_CONFIG_KEY_{index}"], env[f"GIT_CONFIG_VALUE_{index}"] = key, value
+    return env
+
+
+def _pushurls(root, remote, config=()) -> list[str] | None:
+    """그 원격에 git 이 올릴 주소들(insteadOf 를 푼 뒤) — config 를 더해 물을 수 있다. 못 읽으면 None."""
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+    env.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", **_config_env(config))
+    try:
+        done = subprocess.run([*changes._BASE, "remote", "get-url", "--push", "--all", remote], cwd=str(root), env=env,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              timeout=changes.TIMEOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode:
+        return None
+    return [line.strip() for line in done.stdout.decode("utf-8", "replace").splitlines() if line.strip()]
+
+
+def _write_git(root, args, timeout, verb, *, staged=False, config=()):
     """훅 · 서명 · 필터는 사람이 칠 때처럼 돌린다."""
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
     env["GIT_TERMINAL_PROMPT"] = "0"
+    env.update(_config_env(config))
     error = ""
     try:
         done = subprocess.run(["git", "--literal-pathspecs", *args], cwd=root, env=env,
@@ -221,8 +266,11 @@ def push_preview(root) -> dict:
             raise CommitError("올릴 곳(upstream)이 없다 — 사람이 처음 한 번 `git push -u <원격> <가지>` 를 한다")
         values.append(raw.decode("utf-8", "replace").strip())
     remote, merge = values
-    code, raw = _git(root, "remote", "get-url", "--push", remote)
-    address = raw.decode("utf-8", "replace").strip() if not code else ""
+    # 12-03 전수 조사 C1: `git push <원격>` 은 그 원격의 pushurl 모두로 간다 — 첫 주소만 보이고 서명하면, 사람이 본 뒤 늘어난 주소로도 올라갔다.
+    # 모두를 보이고 서명에 넣는다(push 가 같은 서명을 다시 셈해 목록이 바뀌었으면 올리지 않는다).
+    addresses = _pushurls(root, remote)
+    if not addresses:
+        raise CommitError("올릴 곳의 주소를 읽지 못했다 — 사람이 원격 설정(git remote -v)을 확인한다")
     upstream = _read(root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
     count = int(_read(root, "rev-list", "--count", "@{u}..HEAD"))
     if not count:
@@ -231,9 +279,12 @@ def push_preview(root) -> dict:
     head = _head(root)
     return {"branch": branch, "remote": remote, "upstream": upstream,
             "commits": [{"hash": row.partition(" ")[0], "subject": row.partition(" ")[2]} for row in rows.splitlines()],
-            "count": count, "head": head, "url": plain_url(address),
-            # 주소 전문(가린 것이 아니라)을 서명에 넣는다 — 사람이 본 뒤 원격 주소가 바뀌면 올리지 않는다.
-            "signature": _digest([head, remote, merge, address])}
+            "count": count, "head": head, "url": " · ".join(plain_url(address) for address in addresses),
+            # push 가 서명을 견준 뒤 그대로 쓰는 값(카드 · 상태에는 싣지 않는다 — 주소에 로그인 정보가 있을 수 있다)
+            "addresses": addresses, "merge": merge,
+            # 주소 전문(가린 것이 아니라)을 서명에 넣는다 — 사람이 본 뒤 원격 주소가 바뀌거나 늘면 올리지 않는다.
+            # 주소가 하나면 예전 서명과 같은 꼴이다(올림 전후에 이미 올라 있던 청이 깨지지 않게).
+            "signature": _digest([head, remote, merge, addresses[0] if len(addresses) == 1 else addresses])}
 
 
 def push(root, signature) -> dict:
@@ -246,6 +297,19 @@ def push(root, signature) -> dict:
         raise
     if view["signature"] != signature:
         raise CommitError(changed)
-    merge = _read(root, "config", "--get", f"branch.{view['branch']}.merge")
-    _write_git(root, ["push", "--", view["remote"], f"HEAD:{merge}"], 900, "푸시")
+    # 12-03 전수 조사 C1(GPT 검토 뒤): 서명을 견준 뒤에는 설정을 다시 읽어 정하지 않는다 — 원격 이름 · HEAD · branch.<가지>.merge 를 그대로
+    # 넘기면 git 이 그때 다시 풀어, 견준 뒤 바뀐 pushurl · 새 커밋 · 다른 대상 ref 로 갔다. 승인한 커밋 · 대상 ref 를 적어 주고, 그 원격의
+    # pushurl 목록은 비운 뒤(빈 값 — git 2.46+) 승인한 주소로만 채운다. 원격 이름은 그대로라 추적 가지 · LFS · pre-push 훅은 전처럼 돈다.
+    # 남는 틈(12-03 GPT 재검토 · 총괄 결정으로 받아들임): 아래 표지 확인의 git 과 올리는 git 은 따로 설정을 읽는다 — 마지막 확인과 올리는
+    # git 의 설정 읽기 사이의 경합이고 그 시간에 상한은 없다(보통 짧을 뿐 · GPT 세 번째 검토 C1-D). 그사이 url.<B>.insteadOf=<승인한 주소> 가
+    # 들어오면 git 이 주소를 B 로 바꿔 쓴다. 설정 사본으로 떼어 돌리면 자격 증명 도우미 · include 가 깨져 쓰지 않았다. 역할이 git 설정을
+    # 바꾸는 길은 범위 검사 쪽에서 막는다(docs/부품-설계.md 「잠금 · 푸시 · 서랍의 받아들인 한계」).
+    remote, setting = view["remote"], f"remote.{view['remote']}.pushurl"
+    pinned = [(setting, ""), *((setting, address) for address in view["addresses"])]
+    # 이 git 이 비우기 · 환경변수 설정을 받는지 먼저 본다 — 끝의 표지 주소까지 그대로 나와야 승인한 주소로만 간다고 다짐할 수 있다
+    probe = "gaf-pin-check://end"
+    if _pushurls(root, remote, [*pinned, (setting, probe)]) != [*view["addresses"], probe]:
+        raise CommitError("이 PC 의 git 으로는 승인한 주소로만 올린다고 다짐할 수 없다(git 2.46 이상이 필요하다) — 푸시하지 않았다. "
+                          "git 을 올리거나 사람이 직접 올린다")
+    _write_git(root, ["push", "--", remote, f"{view['head']}:{view['merge']}"], 900, "푸시", config=pinned)
     return {key: view[key] for key in ("branch", "upstream", "count")}

@@ -28,7 +28,9 @@ def choose_project(*, input=input):
             window = tkinter.Tk()
             try:
                 window.withdraw()
-                return filedialog.askdirectory(parent=window, title="게임 프로젝트 폴더를 고른다")
+                picked = filedialog.askdirectory(parent=window, title="게임 프로젝트 폴더를 고른다")
+                # 12-03 전수 조사 S14: 창을 그냥 닫으면 Tk 가 () 를 준다 — 글이 아니면 고르지 않은 것이다(pickfolder.ask 와 같게)
+                return picked if isinstance(picked, str) else ""
             finally:
                 window.destroy()
         except (tkinter.TclError, RuntimeError):
@@ -229,7 +231,7 @@ def _select(saved, *, engine, codex, ask, interactive, input, run, which):
         cli = doctor._codex_cli(None, which, run=run)
         if cli and doctor._codex_login(run, cli).status == "ok":
             selected.append("codex")
-        cli = which("claude")
+        cli = doctor._claude_cli(None, which)          # 12-03 전수 조사 밖-1: PATH 의 온전한 폴더만(지금 폴더의 claude.exe 를 돌리지 않는다)
         if cli and doctor._claude_login(run, lambda name: cli, None).status == "ok":
             selected.insert(0, "claude")
     return selected, interactive
@@ -271,7 +273,8 @@ def setup(root=None, *, engine=None, non_interactive=False, no_login=False,
     saved = preferences.load()
     # 남은 단계는 새 설치 · 못 끝낸 설치일 때만 파일에 적는다. 쓰던 설치(마지막 프로젝트가 있고 남은 단계가 없다)에서 새 판의 setup 이
     # 도중에 실패해도 적지 않는다 — 적으면 공용 아이콘이 프로젝트 대신 설치 창을 띄워 쓰던 프로그램을 못 연다(1.19.0 검수 H1).
-    carry = projects.last() is None or bool(saved["pending"])
+    # 12-03 전수 조사 S7 뒤: 목록을 모르면(파일은 있는데 못 읽었다) 쓰던 설치로 본다 — 「마지막 프로젝트 없음」으로 보고 적지 않는다
+    carry = (projects.read_entries() is not None and projects.last() is None) or bool(saved["pending"])
     pending = list(saved["pending"]) or ([] if saved["engines"] else ["engine"])     # [2] 에 닿기 전에 멈추면 이것이 남는다
     project = None
 
@@ -391,6 +394,11 @@ def setup(root=None, *, engine=None, non_interactive=False, no_login=False,
         print("다시 고르려면 `설치.cmd ask`를 연다")
 
         print("[5/6] 게임 프로젝트 폴더와 첫 파일")
+        if root is None and projects.read_entries() is None:
+            # 12-03 전수 조사 S7 뒤: 목록을 모른다 — 「마지막 프로젝트 없음」으로 보고 게임 폴더를 다시 묻지 않는다
+            summary["프로젝트"] = "실패(프로젝트 목록 읽기)"
+            print(projects.UNKNOWN + " — 게임 폴더를 묻지 않았다(잠시 뒤 설치.cmd 를 다시 연다)")
+            return 1
         folder = root if root is not None else projects.last()
         if folder is None and interactive:
             try:
@@ -398,11 +406,13 @@ def setup(root=None, *, engine=None, non_interactive=False, no_login=False,
             except (EOFError, OSError):
                 interactive = False
                 folder = None
+            if not isinstance(folder, (str, os.PathLike)):
+                folder = None                                # 12-03 전수 조사 S14: 닫은 폴더 창의 () 같은 값 — 고르지 않은 것이다
         if folder is not None and str(folder).strip():
             try:
                 project = Path(folder).expanduser().resolve()
                 problem = newproject.place_error(project)
-            except (OSError, ValueError, RuntimeError):
+            except (OSError, ValueError, RuntimeError, TypeError):
                 problem = "게임 폴더를 확인하지 못했다 — 폴더에 접근할 수 있는지 확인하고 다시 고른다"
             if problem:
                 summary["프로젝트"] = "실패(게임 폴더 확인)"

@@ -28,8 +28,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Sequence
 
-from .base import (TOOL_SERVER, Engine, EngineEvent, EngineSession, NotRunning, SessionSpec, ToolDef,
-                   session_tools, tool_label)
+from .base import (TOOL_SERVER, Engine, EngineEvent, EngineSession, NotRunning, OnLimit, SendRefused, SessionSpec, ToolDef,
+                   failure_parts, session_tools, tool_label)
 
 # 지시문 파일이 없는 직접 호출만 이 한도를 쓴다(Windows 명령줄 한도 약 32KB).
 MAX_APPEND_CHARS = 12000
@@ -177,6 +177,7 @@ class ClaudeSession(EngineSession):
         self._resumed = bool(spec.resume)
         self._state: str | None = None         # CLI 의 상태(running · requires_action · idle) · 알림을 못 받았으면 None
         self._unit: _Unit | None = None        # 도는 덩이(없으면 글을 못 넣는다)
+        self.turn_sent = False                 # 이번 덩이의 첫 글을 CLI 로 보냈는가(밀린 사건을 비우는 사이 False — base.turn_sent · 12-03 전수 조사 N9)
         self._sending = 0                      # 지금 쓰고 있는 send() 수
         self._last_send = 0.0                  # 마지막으로 글을 쓴 때(첫 글 포함 · time.monotonic)
 
@@ -235,6 +236,10 @@ class ClaudeSession(EngineSession):
         # Bash · Agent 의 배경 실행 칸(run_in_background)을 없앤다 — 턴이 끝난 뒤에도 도는 작업을 만들지 않게(11-12 QA 결함-27 ·
         # 실측: 이 값이면 모델이 그 칸을 못 본다). 문도 그 칸이 참이면 막는다(scope.BACKGROUND_REASON)
         env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] = "1"
+        # 12-03 전수 조사 E7: 자동 메모리를 끈다 — 기본 켜짐이고 폴더가 작업 폴더(저장소)마다 하나라, 모든 역할 세션에 사람의 옛 Claude Code
+        # 세션이 쌓은 MEMORY.md 와 「거기에 적어라」는 지시가 실렸다(문은 .claude 쓰기를 늘 막는다). 공식 문서(code.claude.com/docs/en/memory)
+        # 「set CLAUDE_CODE_DISABLE_AUTO_MEMORY=1」 · 번들 CLI 도 이 값을 본다. 세션이 넘긴 값으로 다시 켜지 못한다
+        env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
         kwargs["env"] = env
         if spec.session_name:
             kwargs["extra_args"] = {"name": spec.session_name}
@@ -287,7 +292,11 @@ class ClaudeSession(EngineSession):
         gate = self.spec.gate
         if gate is None:
             return {}
-        ok, reason = await gate(str(input_data.get("tool_name", "")), dict(input_data.get("tool_input") or {}))
+        name, data = str(input_data.get("tool_name", "")), dict(input_data.get("tool_input") or {})
+        # 12-03 전수 조사 G1: 훅 입력의 cwd 는 세션의 지금 폴더다 — Bash 는 앞 부름의 cd 를 잇는다(번들 CLI 의 안내 글). 문이 그 폴더에서
+        # 상대 경로를 풀게 넘긴다(없으면 넘기지 않는다 — 문은 뿌리에서 푼다)
+        cwd = input_data.get("cwd")
+        ok, reason = await (gate(name, data, str(cwd)) if isinstance(cwd, str) and cwd else gate(name, data))
         if ok:
             return {}
         return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
@@ -373,8 +382,15 @@ class ClaudeSession(EngineSession):
             if isinstance(message.content, list):
                 for block in message.content:
                     if isinstance(block, sdk.ToolResultBlock):
-                        out.append(EngineEvent("tool_result", {"id": block.tool_use_id, "ok": not block.is_error,
-                                                               "excerpt": _short(result_text(block.content), 300)}))
+                        # 12-03 전수 조사 E4-새1 · E5-새2: 실패의 앞부분은 줄 경계를 지킨 채 비밀 값을 가린 뒤 한 줄로 만들고, 가린 글(줄 경계
+                        # 그대로)도 `failure` 로 넘긴다(base.failure_parts)
+                        text = result_text(block.content)
+                        if block.is_error:
+                            masked, line = failure_parts(text, 300)
+                            out.append(EngineEvent("tool_result", {"id": block.tool_use_id, "ok": False, "excerpt": line,
+                                                                   "failure": masked}))
+                        else:
+                            out.append(EngineEvent("tool_result", {"id": block.tool_use_id, "ok": True, "excerpt": _short(text, 300)}))
             return out
         if isinstance(message, sdk.ResultMessage):
             total = float(message.total_cost_usd or 0.0)      # 한 클라이언트 안에서는 누적값이다
@@ -473,6 +489,7 @@ class ClaudeSession(EngineSession):
         if self._client is None:
             raise RuntimeError("세션이 열려 있지 않다")
         async with self._lock:
+            self.turn_sent = False
             # 우리가 보내기 전에 와 있던 것(밖의 세션이 일으킨 턴 · 보류 알림)을 먼저 비운다. CLI 가 아직 도는 중이면(쉼 알림으로 안다)
             # 쉴 때까지 본다 — 도는 턴에 새 덩이의 첫 글을 넣으면 그 턴의 결과와 섞인다.
             while True:
@@ -493,8 +510,14 @@ class ClaudeSession(EngineSession):
                         # /compact 를 아직 보내지 않았다. 앞 턴의 압축을 이번 명령의 성공으로 치지 않는다.
                         if verbatim or event.kind != "compact":
                             yield event
+            if self.spec.send_gate is not None and not self.spec.send_gate():
+                # 12-03 전수 조사 D1: query 바로 앞의 문(사이에 await 없음) — 밀린 사건을 비우는 사이 다른 세션 · 계정 조회가 한도
+                # 멈춤을 반영했으면 보내지 않는다
+                yield EngineEvent("unsent", {"message": "한도가 차 보내지 않았다"})
+                return
             started = self._last_send = time.monotonic()
             client = self._client
+            self.turn_sent = True                  # 여기서부터 이 글은 CLI 로 간다(보내다 실패해도 보낸 것으로 본다 — 끊지 않는 쪽)
             try:
                 try:
                     if not verbatim:
@@ -539,16 +562,32 @@ class ClaudeSession(EngineSession):
             finally:
                 self._unit = None
 
-    async def compact(self, keep: str = "") -> dict[str, Any] | None:
+    async def compact(self, keep: str = "", *, on_limit: OnLimit | None = None) -> dict[str, Any] | None:
         text = "/compact" + (" " + " ".join(keep.splitlines()) if keep else "")
         result = None
+        spent: dict[str, Any] = {}
         async with contextlib.aclosing(self._run(text, (), verbatim=False)) as events:
             async for event in events:
-                if event.kind == "compact":
+                if event.kind == "limit" and on_limit is not None:
+                    # 12-03 전수 조사 N10: 보내기 전에 비우는 밀린 한도 사건을 버리지 않고 알린다 — 멈추라면 /compact 를 보내지 않는다
+                    # (여기서 나가면 aclosing 이 _run 을 그 yield 에서 닫아 query 에 닿지 않는다). 보낸 뒤의 사건은 알리기만 한다
+                    if on_limit(dict(event.data)) and not self.turn_sent:
+                        return None
+                elif event.kind == "unsent":                     # 12-03 전수 조사 D1: /compact 바로 앞의 문이 막았다 — 보내지 않았다
+                    return None
+                elif event.kind == "compact":
                     result = event.data
+                elif event.kind == "result":
+                    spent = event.data
                 elif event.kind == "error":
                     raise RuntimeError(event.data.get("message") or "대화를 압축하지 못했다")
-        return result
+        if result is None:
+            return None
+        # 12-03 전수 조사 E13: 압축 호출의 사용량 · 비용 · 시간도 돌려준다 — _convert 가 누적 비용의 기준(_cost_seen)을 이미 올려 다음 턴의
+        # 차분에도 안 잡혔다. 모르면 None
+        wall = spent.get("wall_ms")
+        return {**result, "usage": spent.get("usage"), "cost_usd": spent.get("cost_usd"),
+                "seconds": round(wall / 1000, 1) if type(wall) in (int, float) else None}
 
     async def send(self, text: str, images: Sequence[Path] = ()) -> None:
         """도는 덩이에 글을 더 넣는다 — 같은 입력 줄에 글을 하나 더 쓴다. CLI 는 다음 도구 차례에 그 글을 붙이고, 도구 차례가 더 없으면
@@ -557,6 +596,8 @@ class ClaudeSession(EngineSession):
         unit = self._unit
         if self._client is None or unit is None:
             raise NotRunning("도는 턴이 없다")
+        if self.spec.send_gate is not None and not self.spec.send_gate():
+            raise SendRefused("한도가 차 도는 턴에 넣지 않았다")      # 12-03 전수 조사 D1: query 바로 앞의 문
         unit.sent = True
         self._sending += 1
         self._last_send = time.monotonic()

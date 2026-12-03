@@ -8,6 +8,7 @@ import os
 import shutil
 import signal
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -44,8 +45,9 @@ def shell_argv(shell, command) -> list[str]:
     raise JobError("모르는 shell 이다 — bash 또는 powershell 로 준다")
 
 
-def _windows_job():
-    """손잡이를 닫으면 그 안의 프로세스가 모두 죽는 Windows 묶음이다."""
+def _job_limits(kernel, handle, flags) -> bool:
+    """묶음의 한도 표지를 정한다 — 0x2000(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)이면 손잡이를 닫을 때 안의 프로세스가 모두 죽고, 0 이면 그 표지를
+    푼다(12-03 전수 조사 C15 — 잠금 안의 유니티 열기가 띄운 에디터를 살려 둔다)."""
     from ctypes import wintypes as w
 
     class Basic(ctypes.Structure):
@@ -63,6 +65,15 @@ def _windows_job():
                     ("JobMemory", ctypes.c_size_t), ("PeakProcessMemory", ctypes.c_size_t),
                     ("PeakJobMemory", ctypes.c_size_t)]
 
+    info = Extended()
+    info.Basic.LimitFlags = flags
+    return bool(kernel.SetInformationJobObject(handle, 9, ctypes.byref(info), ctypes.sizeof(info)))
+
+
+def _windows_job():
+    """손잡이를 닫으면 그 안의 프로세스가 모두 죽는 Windows 묶음이다."""
+    from ctypes import wintypes as w
+
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.CreateJobObjectW.argtypes = [ctypes.c_void_p, w.LPCWSTR]
     kernel.CreateJobObjectW.restype = w.HANDLE
@@ -75,54 +86,149 @@ def _windows_job():
     handle = kernel.CreateJobObjectW(None, None)
     if not handle:
         return kernel, None
-    info = Extended()
-    info.Basic.LimitFlags = 0x2000       # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE 다.
-    if not kernel.SetInformationJobObject(handle, 9, ctypes.byref(info), ctypes.sizeof(info)):
+    if not _job_limits(kernel, handle, 0x2000):       # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE 다.
         kernel.CloseHandle(handle)
         return kernel, None
     return kernel, handle
 
 
+KILL_WAIT = 10.0      # 끈 뒤 그 일의 Job · 무리가 빌 때까지 기다리는 상한(초)
+
+
+def _job_calls(kernel):
+    """Job 을 끝내고 · 안의 프로세스 수를 읽는 두 호출의 꼴을 정한다."""
+    from ctypes import wintypes as w
+
+    kernel.TerminateJobObject.argtypes = [w.HANDLE, w.UINT]
+    kernel.TerminateJobObject.restype = w.BOOL
+    kernel.QueryInformationJobObject.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD, ctypes.c_void_p]
+    kernel.QueryInformationJobObject.restype = w.BOOL
+
+
+def _job_active(kernel, job) -> int | None:
+    """Job 안에 살아 있는 프로세스 수(JobObjectBasicAccountingInformation) → 못 읽으면 None."""
+    from ctypes import wintypes as w
+
+    class Accounting(ctypes.Structure):
+        _fields_ = [("TotalUserTime", ctypes.c_int64), ("TotalKernelTime", ctypes.c_int64),
+                    ("ThisPeriodTotalUserTime", ctypes.c_int64), ("ThisPeriodTotalKernelTime", ctypes.c_int64),
+                    ("TotalPageFaultCount", w.DWORD), ("TotalProcesses", w.DWORD),
+                    ("ActiveProcesses", w.DWORD), ("TotalTerminatedProcesses", w.DWORD)]
+
+    info = Accounting()
+    if not kernel.QueryInformationJobObject(job, 1, ctypes.byref(info), ctypes.sizeof(info), None):
+        return None
+    return int(info.ActiveProcesses)
+
+
 class _Handle:
-    def __init__(self, process):
+    """배경 일 하나 — 뿌리 프로세스와(Windows) 그 일만의 Job.
+
+    12-03 흔들림 보고(FLAKY.md · test_jobs 의 「11 == 10」): taskkill /T /F 는 끝내라고만 하고 돌아오고 wait() 는 뿌리만 기다려, 부하에서
+    kill()+wait() 뒤에도 손자가 살아 있었고(100판 중 10 · 표시 파일에 1바이트 더) 가운데가 먼저 끝난 고아 손자는 taskkill 이 아예 못 찾았다
+    (3/3). 이제 일마다 Job 을 두고 kill() 은 TerminateJobObject 뒤 안의 프로세스가 0 이 된 것을 보고 돌아온다 — 다른 OS 는 무리가 빈 것을
+    보고. 다 끝난 것을 봤으면 True, 모르면 False(부르는 쪽이 「끝났는지 모름」으로 알린다). 번호만으로 남의 프로세스를 끄지 않는다."""
+
+    def __init__(self, process, kernel=None, job=None):
         self._process = process
         self.pid = process.pid
+        self._kernel, self._job = kernel, job
+        self._lock = threading.Lock()
 
     def poll(self):
-        return self._process.poll()
+        code = self._process.poll()
+        if code is not None:
+            self._release_job(only_if_empty=True)
+        return code
 
     def wait(self, timeout=None):
-        return self._process.wait(timeout=timeout)
+        code = self._process.wait(timeout=timeout)
+        self._release_job(only_if_empty=True)
+        return code
 
-    def kill(self):
+    def alive(self) -> bool:
+        """그 일의 나무(Windows 의 일마다 Job · 다른 OS 의 프로세스 무리)에 산 프로세스가 남았는가 — 뿌리가 먼저 끝났어도
+        (배경 일 끄기 GPT 확인 J-1). 비었으면 Job 손잡이를 닫는다. 못 읽으면 남은 것으로 본다. Job 이 없으면(옛 길) 뿌리만 본다."""
         if os.name == "nt":
+            with self._lock:
+                if self._job is None:
+                    return self._process.poll() is None
+                active = _job_active(self._kernel, self._job)
+            if active == 0:
+                self._release_job(only_if_empty=True)
+                return False
+            return True
+        if self._process.poll() is None:
+            return True
+        try:
+            os.killpg(self.pid, 0)
+        except ProcessLookupError:
+            return False
+        except OSError:
+            return True
+        return True
+
+    def _release_job(self, *, only_if_empty=False) -> None:
+        """그 일의 Job 손잡이를 닫는다 — only_if_empty 면 안에 남은 것이 없을 때만(남은 고아는 kill() · 실행기 닫기 때 끝낸다)."""
+        with self._lock:
+            if self._job is None:
+                return
+            if only_if_empty and _job_active(self._kernel, self._job) != 0:
+                return
+            self._kernel.CloseHandle(self._job)
+            self._job = None
+
+    def kill(self) -> bool:
+        if os.name == "nt":
+            with self._lock:
+                job = self._job
+                if job is not None:
+                    ended = bool(self._kernel.TerminateJobObject(job, 1))
+                    end = time.monotonic() + KILL_WAIT
+                    while ended:
+                        active = _job_active(self._kernel, job)
+                        if active == 0:
+                            break
+                        if active is None or time.monotonic() >= end:
+                            ended = False
+                            break
+                        time.sleep(0.02)
+            if job is not None:
+                with contextlib.suppress(OSError):
+                    self._process.kill()                # 쥔 손잡이의 뿌리(이미 끝났으면 아무것도 안 한다)
+                if ended:
+                    self._release_job()
+                return ended
             if self.poll() is None:
-                # 샌드박스에서는 taskkill 자체가 거부되기도 한다. 그때는 같은 나무만 OS 로 끈다.
+                # Job 이 없을 때(못 만듦 · 못 넣음)의 옛 길 — 샌드박스에서는 taskkill 자체가 거부되기도 한다. 그때는 같은 나무만 OS 로 끈다.
                 try:
                     result = subprocess.run(["taskkill", "/PID", str(self.pid), "/T", "/F"],
                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                         creationflags=subprocess.CREATE_NO_WINDOW, timeout=10)
-                    if result.returncode == 0:
-                        return
+                    if result.returncode != 0:
+                        _kill_windows_tree(self._process)
                 except (OSError, subprocess.TimeoutExpired):
-                    pass
-                _kill_windows_tree(self._process)
-            return
-        # 부모가 먼저 끝났어도 남은 자손은 같은 프로세스 무리에 있다.
-        try:
-            os.killpg(self.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            return
-        end = time.monotonic() + 5
-        while time.monotonic() < end:
-            self.poll()                         # 부모의 좀비도 거둔다.
+                    _kill_windows_tree(self._process)
+            return False                                # 나무 전체가 끝났는지는 볼 길이 없다
+        # 부모가 먼저 끝났어도 남은 자손은 같은 프로세스 무리에 있다 — 무리가 빈 것(ESRCH)을 본 때만 끝났다고 한다.
+        for sign in (signal.SIGTERM, signal.SIGKILL):
             try:
-                os.killpg(self.pid, 0)
+                os.killpg(self.pid, sign)
             except ProcessLookupError:
-                return
-            time.sleep(.05)
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(self.pid, signal.SIGKILL)
+                return True
+            except PermissionError:
+                pass
+            end = time.monotonic() + KILL_WAIT / 2
+            while time.monotonic() < end:
+                self.poll()                             # 부모의 좀비도 거둔다.
+                try:
+                    os.killpg(self.pid, 0)
+                except ProcessLookupError:
+                    return True
+                except PermissionError:
+                    pass
+                time.sleep(.05)
+        return False
 
 
 def _snapshot():
@@ -249,6 +355,7 @@ class JobRunner:
         self.kill_on_close = False
         self._kernel = self._job = None
         self._closed = False
+        self._handles: list[_Handle] = []
         if os.name == "nt":
             try:
                 self._kernel, self._job = _windows_job()
@@ -263,9 +370,18 @@ class JobRunner:
         log_path.parent.mkdir(parents=True, exist_ok=True)
         options = {}
         resume = None
+        own = None                             # 그 일만의 Job(끌 때 TerminateJobObject 로 나무를 한 번에 · 12-03 흔들림 보고)
         if os.name == "nt":
             flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
-            if self._job is not None:
+            try:
+                own = _windows_job()
+                if own[1] is None:
+                    own = None
+                else:
+                    _job_calls(own[0])
+            except (OSError, AttributeError):
+                own = None
+            if self._job is not None or own is not None:
                 # 배정하기 전에 손자부터 띄우지 못하게 잠깐 멈춰서 만든다.
                 resume = ctypes.WinDLL("ntdll").NtResumeProcess
                 resume.argtypes = [ctypes.c_void_p]
@@ -274,21 +390,47 @@ class JobRunner:
             options["creationflags"] = flags
         else:
             options["start_new_session"] = True
-        with log_path.open("wb") as log:
-            process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                       stdout=log, stderr=subprocess.STDOUT, **options)
+        try:
+            with log_path.open("wb") as log:
+                process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                           stdout=log, stderr=subprocess.STDOUT, **options)
+        except BaseException:
+            if own is not None:
+                own[0].CloseHandle(own[1])
+            raise
         if resume is not None:
             try:
-                if not self._kernel.AssignProcessToJobObject(self._job, int(process._handle)):
+                if self._job is not None and not self._kernel.AssignProcessToJobObject(self._job, int(process._handle)):
                     self.kill_on_close = False
+                # 실행기의 Job(지휘자가 죽으면 다 끝남) 안에 그 일만의 Job 을 둔다(겹친 Job — Windows 8 이상)
+                if own is not None and not own[0].AssignProcessToJobObject(own[1], int(process._handle)):
+                    own[0].CloseHandle(own[1])
+                    own = None
             finally:
                 if resume(int(process._handle)) < 0:
                     process.kill()
                     process.wait()
+                    if own is not None:
+                        own[0].CloseHandle(own[1])
                     raise JobError("멈춰 만든 프로세스를 깨우지 못했다")
-        return _Handle(process)
+        handle = _Handle(process, *(own or (None, None)))
+        self.sweep()
+        self._handles.append(handle)
+        return handle
+
+    def sweep(self) -> None:
+        """뿌리가 끝났고 Job 이 빈 일의 손잡이를 닫고 목록에서 뺀다 — 아무도 그 일을 더 묻지 않아도 쌓이지 않게(J-1 · 지휘자의 점검과
+        새 일을 띄울 때 부른다)."""
+        for item in list(self._handles):
+            if item._process.poll() is not None:
+                item._release_job(only_if_empty=True)
+        self._handles = [item for item in self._handles if item._job is not None]
 
     def close(self):
+        # 일마다의 Job 도 닫는다 — 손잡이를 닫으면(KILL_ON_JOB_CLOSE) 안에 남은 고아까지 끝난다(실행기의 Job 과 같다)
+        for handle in self._handles:
+            handle._release_job()
+        self._handles = []
         if self._job is not None:
             self._kernel.CloseHandle(self._job)
             self._job = None
@@ -308,9 +450,16 @@ def tail_text(log_path, lines, chars) -> str:
     except OSError:
         return ""
     decoded = []
+    # 12-03 전수 조사 C11: 지휘자는 -X utf8(UTF-8 모드)로 떠 getpreferredencoding 이 늘 utf-8 이다 — cmd · dotnet · msbuild 의 한국어 줄이
+    # 「�」가 됐다. UTF-8 로 안 풀리는 줄은 이 PC 의 글자 판(locale.getencoding — 한국어 Windows 는 cp949)으로 다시 푼다.
+    getter = getattr(locale, "getencoding", None)
+    fallback = getter() if getter is not None else locale.getpreferredencoding(False)
     for line in data.splitlines()[-lines:]:
         try:
             decoded.append(line.decode("utf-8"))
         except UnicodeDecodeError:
-            decoded.append(line.decode(locale.getpreferredencoding(False), errors="replace"))
+            try:
+                decoded.append(line.decode(fallback, errors="replace"))
+            except LookupError:
+                decoded.append(line.decode("utf-8", errors="replace"))
     return "\n".join(decoded)[-chars:]

@@ -81,6 +81,12 @@ class ReaClient:
         return proc is not None and proc.returncode is None and self._dead is None and not self._closed
 
     @property
+    def exited(self) -> bool:
+        """자식 프로세스가 끝난 것을 봤나(끝난 값을 받았다) — 닫기가 돌아온 것만으로는 모른다(12-03 전수 조사 E5 · 딸린 프로세스는 따로 못 본다)."""
+        proc = self._proc
+        return proc is not None and proc.returncode is not None
+
+    @property
     def stderr_tail(self) -> str:
         return _CONTROL.sub("", bytes(self._stderr).decode("utf-8", errors="replace")).strip()
 
@@ -182,7 +188,12 @@ class ReaClient:
         if outcome[0] == "dead" and not self._closed:
             await self._settle()
             outcome = ("dead", self._dead or outcome[1])
-        return _failed(_failure_text(outcome, timeout, "" if self._closed else self.stderr_tail))
+        failed = _failed(_failure_text(outcome, timeout, "" if self._closed else self.stderr_tail))
+        if outcome[0] == "timeout":
+            # 12-03 전수 조사 E5: 시간 넘김은 보통 실패와 가른다 — 취소 알림을 보냈어도 REA(6.10.1)는 그 분석을 이어 간다. 부른 쪽이
+            # 추적을 놓기 전에 REA 를 나무째 내리게 한다(rea/host.py)
+            failed["timeout"] = True
+        return failed
 
     async def close(self) -> None:
         """stdin 을 닫고 3초 기다린 뒤, 아직 살아 있으면 프로세스 나무째 끈다. 여러 번 불러도 한 번만 한다."""

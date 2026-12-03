@@ -66,11 +66,16 @@ def save_key(value: str) -> None:
 
 
 def clear_key() -> bool:
+    """키 파일을 지운다 → 지웠으면 True · 이미 없었으면 False. 못 지우면 CloudError.
+
+    12-03 전수 조사 S8: 지우기가 거절돼도(다른 프로그램이 쥠 · 권한) 「지웠다」로 답해, 남은 파일의 키를 다음 받아쓰기가 계속 썼다."""
     try:
         key_path().unlink()
         return True
-    except OSError:
+    except FileNotFoundError:
         return False
+    except OSError:
+        raise CloudError("저장한 키 파일을 지우지 못했다 — 키는 아직 쓰인다. 잠시 뒤 다시 지운다") from None
 
 
 def keywords(words) -> list[str]:
@@ -114,7 +119,9 @@ def _reason(error: Exception, key: str) -> str:
         with contextlib.suppress(Exception):
             payload = json.loads(error.read().decode("utf-8", "replace"))
             message = payload.get("error", {}).get("message") if isinstance(payload, dict) else None
-            detail = str(message or "")[:200]
+            # 12-03 전수 조사 S9: 키를 먼저 가린 뒤 자른다 — 먼저 자르면 200자 경계에 걸친 키의 앞부분이 가려지지 않고 남았다
+            detail = str(message or "")
+            detail = (detail.replace(key, "<키>") if key else detail)[:200]
         if error.code == 401:
             return "API 키가 맞지 않는다 — 설정의 음성 입력에서 키를 다시 넣는다"
         if error.code == 429:

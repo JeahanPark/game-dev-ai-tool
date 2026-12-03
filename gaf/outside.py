@@ -45,6 +45,8 @@ ESCAPED = "짝지은 폴더 밖을 가리킨다(그 안의 연결이 밖으로 �
 MOVED = "짝지은 폴더가 다른 곳을 가리키는 연결이 됐다 — 다시 고른다"
 MISSING = "짝지은 폴더가 지금 없다(드라이브가 빠졌거나 폴더를 옮겼다)"
 INWARD = "프로젝트 밖의 경로로 적었지만 연결을 따라가면 프로젝트 안이다 — 프로젝트 안은 상대 글롭으로 적는다"
+# 12-03 전수 조사 S7 · S8(GPT 확인): 이 PC 의 프로젝트 목록을 모르면 다른 프로젝트와 겹치는지 모른다 — 앞서 연 폴더(keep) 밖은 열지 않는다
+OTHERS_UNKNOWN = "이 PC 의 프로젝트 목록을 확실히 읽지 못해 다른 프로젝트와 겹치는지 몰라 지금 열지 않았다(다시 읽히면 다시 본다)"
 NAMES_MAX, ABOUT_MAX = 32, 200         # 프로젝트 하나의 이름 수 · 설명 길이
 _NAME = re.compile(r"[0-9A-Za-z가-힣_][0-9A-Za-z가-힣_-]{0,29}")      # 첫 글자는 `-` 가 아니다(명령줄의 옵션과 헷갈린다)
 _DRIVE = re.compile(r"[A-Za-z]:")
@@ -246,12 +248,15 @@ def apply(write, root, allowed, *, others=(), refs=(), names=(), pairs=None) -> 
     return applied, closed
 
 
-def resolve(write, root, allowed, *, others=(), places: Places | None = None, refs=(), names=(), pairs=None) -> tuple[list[str], list[dict], list[str]]:
+def resolve(write, root, allowed, *, others=(), places: Places | None = None, refs=(), names=(), pairs=None,
+            keep=None) -> tuple[list[str], list[dict], list[str]]:
     """apply 와 같은 판정 + 열린 밖 글롭의 폴더들 → (적용할 write, 닫은 것들, 열린 폴더들). 지휘자가 화면에 줄 표를 한 번에 만든다.
 
     refs = 이름 참조들(`{"folder", "glob"}`) · names = 선언한 이름들(gaf.json 의 folders) · pairs = 이름 → 이 PC 의 진짜 폴더. 이름 참조는 선언과
     짝이 다 있고 그 폴더가 지금 있을 때만 그 폴더 아래의 절대 글롭으로 바꿔 적용한다(적용할 write 의 끝에 붙는다) — 절대 글롭의
-    승인(allowed)과는 따로다(짝지었다고 그 폴더를 가리키는 절대 글롭까지 열리지 않고, 승인했다고 이름이 열리지도 않는다)."""
+    승인(allowed)과는 따로다(짝지었다고 그 폴더를 가리키는 절대 글롭까지 열리지 않고, 승인했다고 이름이 열리지도 않는다).
+    keep = 다른 프로젝트 목록을 모를 때 앞서 확실히 읽고 연 진짜 폴더들 — 주면 그 안(같은 곳 · 아래)이 아닌 새 자리는 밖 글롭이든
+    이름이든 열지 않고 「목록을 모른다」로 닫는다(12-03 전수 조사 S7 · GPT 확인 S8-2: 이름의 짝이 같아도 그 아래 새 폴더는 새 자리다)."""
     base = scope._root(root)
     applied: list[str] = []
     closed: list[dict] = []
@@ -272,6 +277,8 @@ def resolve(write, root, allowed, *, others=(), places: Places | None = None, re
         why = refusal(folder, root, others=others, places=places)
         if why:
             closed.append({"pattern": pattern, "folder": folder, "why": why, "refused": True})
+        elif covered(folder, allowed) and keep is not None and not covered(folder, keep):
+            closed.append({"pattern": pattern, "folder": folder, "why": OTHERS_UNKNOWN, "refused": False, "unknown": True})
         elif covered(folder, allowed):
             applied.append(folder.rstrip("/") + ("/" + found[1] if found[1] else ""))
             if folder not in opened:
@@ -313,6 +320,9 @@ def resolve(write, root, allowed, *, others=(), places: Places | None = None, re
         why = refusal(real, root, others=others, places=places)
         if why:
             shut(ref, name, "barred", why, real, True)
+            continue
+        if keep is not None and not covered(real, keep):  # 목록을 모른다 — 앞서 연 자리 밖(새 이름 · 새 짝 · 같은 이름 아래 새 폴더)
+            shut(ref, name, "unknown", OTHERS_UNKNOWN, real)
             continue
         applied.append(real.rstrip("/") + ("/" + found[1] if found[1] else ""))
         if real not in opened:

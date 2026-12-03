@@ -2,6 +2,7 @@
 
 경로는 글로만 거른다(풀어 보지 않는다 — `//호스트/공유` 를 여는 것만으로 Windows 가 그 호스트에 붙는다). REA 의 결과는 대상에서 나온
 글이 섞인 자료다 — 지시로 읽지 않게 끝에 늘 한 줄을 붙인다.
+12-03 전수 조사 E2: UNC · 장치 경로를 글로 거른 **뒤** 지역 경로는 디스크로 한 번 더 푼다(연결 · 링크 · 짧은 이름 — check_paths 의 (7)).
 """
 from __future__ import annotations
 
@@ -37,6 +38,16 @@ _WINDOWS = os.name == "nt"                       # 경로 규칙 — 자식(REA)
 _CASELESS = sys.platform == "darwin"             # POSIX 인데 대소문자를 안 가리는 파일 체계(macOS 의 기본) — 접어서 견준다
 _SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]+:")                 # 두 글자 이상 — `C:` 는 드라이브다
 _SHORT = re.compile(r"~\d")                                         # 8.3 짧은 이름(`PROGRA~1`)
+# 경로 마디로 적은 짧은 이름 — 마디 머리(글 처음 · 구분자 · 드라이브 · 빈칸 · 따옴표 뒤)의 1~6자 + `~숫자` + (점 셋까지) + 마디 끝.
+# JSON 포인터의 `/~1이름` 이나 낱말 속 `a~1b` 는 아니다(12-03 전수 조사 E2)
+_SHORT_PART = re.compile(r"(?:^|[\\/:\s\"'=(])[^\\/:\s\"'*?<>|=()]{1,6}~\d{1,6}(?:\.[^\\/:\s\"'.]{0,3})?(?=$|[\\/\s\"';,)\]])")
+# 경로 칸 — 이 낱말이 키에 들면 마디 하나(`alias`)도 경로로 보고 디스크로 풀어 본다(12-03 전수 조사 E2 · GPT 교차 검토 뒤)
+PATH_WORDS = OUTPUT_WORDS | frozenset({"path", "paths", "file", "files", "filename", "filepath", "dir", "dirs", "directory", "folder",
+                                       "root", "binary", "archive", "location", "cwd", "workdir", "target", "image", "module", "library"})
+DISK_MAX = 2000                                  # 한 부름에서 디스크로 풀어 보는 값의 수 — 넘으면 다 못 본 채 보내지 않고 거절한다
+SECRET_SAID = "지휘자의 비밀 값 폴더 안을 가리키는 값은 REA 에 넘기지 않는다({key})"
+STATE_SAID = "지휘자 폴더(.gaf) 안은 제 REA 작업 폴더({shown})와 올린 그림(.gaf/uploads)만 받는다({key}) — 일의 결과는 도구 `result` 로 본다"
+TEMP_SAID = "REA 의 임시 자리(PC 의 임시 폴더의 gaf-rea)는 이 역할의 것만 받는다({key})"
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 _WORD = re.compile(r"[^\W_]+|_")
 _KEY_PARTS = re.compile(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])")
@@ -245,7 +256,7 @@ def _facts(prop: dict) -> list[str]:
 # ---------------------------------------------------------------------- 경로 거르기
 def check_paths(name: str, arguments: dict, effects: frozenset, *, work: Path, secrets: Path, root: Path,
                 temp_root: Path | None = None, temp_home: Path | None = None) -> str:
-    """"" 면 괜찮다 · 아니면 거절하는 까닭 한 줄. 글로만 본다(디스크를 보지 않는다).
+    """"" 면 괜찮다 · 아니면 거절하는 까닭 한 줄. 글로 먼저 보고, 지난 지역 경로는 디스크로 한 번 더 본다((7)).
 
     (1) 받는 값 속 글(몇 겹이든) 가운데 비밀 폴더(`secrets`) 안을 가리키는 것 — 온전한 경로 · `..` 로 돌아 들어가는 것 · 명령 글
         속에 든 것 · `file:` 주소 — 은 거절한다.
@@ -262,7 +273,13 @@ def check_paths(name: str, arguments: dict, effects: frozenset, *, work: Path, s
         받는다 — 다른 역할 · 다른 프로젝트의 자리에는 그쪽 Ghidra 프로젝트 · 대상의 사본이 있다(1.17.1 · 세션의 문과 같은 선). 제 자리를
         모르면(`temp_home` 이 없으면) 그 안은 다 닫힌다. 안 주면 보지 않는다.
     견줄 때 Windows 의 NTFS 흐름 꼴(`폴더::$INDEX_ALLOCATION\\파일` · `파일::$DATA`)은 그 폴더 · 그 파일로 보고, 대소문자를 안 가리는
-    파일 체계(Windows · macOS)에서는 접어서 본다. 상대 경로는 `work` 에서 읽는다(지휘자가 자식의 cwd 를 `work` 로 띄운다)."""
+    파일 체계(Windows · macOS)에서는 접어서 본다. 상대 경로는 `work` 에서 읽는다(지휘자가 자식의 cwd 를 `work` 로 띄운다).
+    (7) 12-03 전수 조사 E2: 글로 본 꼴을 지난 지역 경로(온전한 경로 · `..` · `.` 으로 시작)는 디스크로 한 번 더 푼다(_Disk) — 옛 이름
+        연결(`Local Settings` · `Documents and Settings`) · 링크 · 짧은 이름을 따라가 (1) · (2) · (5) · (6) 을 다시 보고, 있는 자리는 파일
+        번호로도 견준다. 짧은 이름은 온전한 경로가 아니어도 경로 마디(`..\\GAF~1\\…` · 명령 글 속)로 적었으면 거절한다. UNC 는 그 앞에서
+        걸렀다(이 거르기는 다른 스레드에서 부른다 — rea/host.py). GPT 교차 검토 뒤: 구분자가 든 보통 상대 경로(`alias/server.json`) ·
+        경로 칸(PATH_WORDS)의 마디 하나 · `file:` 주소(풀어 낸 지역 경로)도 work 에서 풀어 본다 — 작업 폴더 안의 연결이 닫힌 자리를
+        가리킬 수 있다. 한 부름에 DISK_MAX 개를 넘게 풀어야 하면 거절한다."""
     flavour = ntpath if _WINDOWS else posixpath
     work_text = _base(work, flavour)
     secret_text = _base(secrets, flavour)
@@ -270,6 +287,8 @@ def check_paths(name: str, arguments: dict, effects: frozenset, *, work: Path, s
     temps_text = _base(temp_root, flavour) if temp_root else ""
     mine_text = _base(temp_home, flavour) if temp_root and temp_home else ""
     shown = str(work) if flavour is ntpath else work_text
+    disk = _Disk(flavour, work=work, secrets=secrets, state=Path(root) / ".gaf" if root else None,
+                 temps=temp_root, mine=temp_home if temp_root else None)
     known = {flag for flag in effects or () if isinstance(flag, str)}
     writes = not known or "writesFilesystem" in known
     fixed = WRITERS.get(name if isinstance(name, str) else "", frozenset())
@@ -288,20 +307,23 @@ def check_paths(name: str, arguments: dict, effects: frozenset, *, work: Path, s
             return ("`//호스트/공유` 꼴(UNC · 장치 경로)이나 호스트가 붙은 file 주소는 받지 않는다 — 여는 것만으로 Windows 가 그 호스트에 "
                     f"붙는다({key or '값'})")
         if _secret(raw, work_text, secret_text, flavour):
-            return f"지휘자의 비밀 값 폴더 안을 가리키는 값은 REA 에 넘기지 않는다({key or '값'})"
-        if _WINDOWS and _SHORT.search(raw) and _absolute(raw, flavour):
+            return SECRET_SAID.format(key=key or "값")
+        # 12-03 전수 조사 E2: 온전한 경로가 아니어도 경로 마디로 적은 짧은 이름(`..\\GAF~1\\…` · 명령 글 속)은 거절한다
+        if _WINDOWS and _SHORT.search(raw) and (_absolute(raw, flavour) or (_SHORT_PART.search(raw) and ("\\" in raw or "/" in raw))):
             return f"짧은 이름(`~1` 꼴)이 든 경로는 받지 않는다 — 긴 이름으로 적는다({key or '값'})"
         if not is_key and _is_output(key, raw, top, fixed, writes):
             outputs.append((key, raw))               # 쓰는 자리는 아래에서 더 좁게 본다(제 작업 폴더 안만 — 까닭도 그쪽이 알려 준다)
         elif state_text and _state(raw, work_text, state_text, flavour):
-            return (f"지휘자 폴더(.gaf) 안은 제 REA 작업 폴더({shown})와 올린 그림(.gaf/uploads)만 받는다({key or '값'}) — 일의 "
-                    "결과는 도구 `result` 로 본다")
+            return STATE_SAID.format(shown=shown, key=key or "값")
         elif temps_text and _other_temp(raw, work_text, temps_text, mine_text, flavour):
-            return f"REA 의 임시 자리(PC 의 임시 폴더의 gaf-rea)는 이 역할의 것만 받는다({key or '값'})"
+            return TEMP_SAID.format(key=key or "값")
+        refusal = disk.refusal(raw, work_text, key or "값", shown)
+        if refusal:
+            return refusal
     for key, raw in outputs:
         if not _absolute(raw, flavour):
             return f"{key} 는 쓰는 자리다 — {shown} 안의 온전한 경로로 적는다"
-        if not _inside(_normal(raw, work_text, flavour), work_text, flavour):
+        if not _inside(_normal(raw, work_text, flavour), work_text, flavour) or not disk.inside_work(raw, work_text):
             return f"{key} 는 쓰는 자리다 — {shown} 안의 경로만 받는다"
     if overwrite and not outputs:
         return f"덮어쓰기(overwrite)는 쓰는 자리를 {shown} 안의 온전한 경로로 적었을 때만 받는다"
@@ -383,6 +405,17 @@ def _unc(raw: str) -> bool:
             host = rest[2:].split("/", 1)[0]
             return (bool(host) and host.lower() != "localhost") or rest.startswith("////")
     return False
+
+
+def _file_path(raw: str, flavour) -> str:
+    """`file:` 주소의 지역 경로(`file:///C:/a%20b` → `C:/a b` · `file://localhost/x` → `/x`). 호스트가 붙은 것은 _unc 가 앞에서 걸렀다."""
+    rest = raw[5:].replace("\\", "/")
+    if rest.startswith("//"):
+        rest = "/" + rest[2:].partition("/")[2]
+    text = urllib.parse.unquote(rest)
+    if flavour is ntpath and re.match(r"^[A-Za-z]:", text.lstrip("/")):
+        return text.lstrip("/")
+    return "/" + text.lstrip("/")
 
 
 _UNC_HEAD = re.compile(r"^[\\/]{2}(?:[?.][\\/]|[^\\/\s]+[\\/]+[^\\/\s])")       # `//호스트/공유` · `\\?\…` · `\\.\…`
@@ -500,6 +533,132 @@ def _other_temp(raw: str, work_text: str, temps_text: str, mine_text: str, flavo
     except (ValueError, TypeError):
         return True
     return _inside(full, temps_text, flavour) and not (mine_text and _inside(full, mine_text, flavour))
+
+
+def _file_id(path) -> tuple[int, int] | None:
+    """그 자리의 파일 번호(볼륨 · 파일). 없거나 번호를 주지 않는 파일 체계면 None."""
+    try:
+        info = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return (info.st_dev, info.st_ino) if info.st_ino else None
+
+
+class _Disk:
+    """글로 본 꼴을 지난 지역 경로를 디스크로 한 번 더 본다(12-03 전수 조사 E2) — Windows 사용자 폴더의 옛 이름 연결(`Local Settings` →
+    `AppData\\Local` · `C:\\Documents and Settings` → `C:\\Users`) · 링크 · 짧은 이름으로 같은 곳의 다른 이름이 글자 검사를 지났다(세션의
+    문은 resolve · 파일 번호로 견준다 — scope._reaches). os.path.realpath 로 풀어 비밀 · 지휘자 · 남의 임시 자리를 다시 보고, 있는 자리는
+    파일 번호로도 견준다. 이 OS 의 규칙일 때만 본다(다른 OS 의 규칙을 보는 시험은 글로만). 기준 자리는 처음 쓸 때 한 번 푼다."""
+
+    def __init__(self, flavour, *, work, secrets, state, temps, mine):
+        self.flavour = flavour
+        self.on = (flavour is ntpath) == (os.name == "nt")
+        self._given = {"work": work, "secret": secrets, "state": state, "temps": temps, "mine": mine}
+        self._bases: dict | None = None
+        self._ids: dict[str, tuple | None] = {}        # 이 부름 안에서 잰 파일 번호(윗폴더는 값마다 겹친다)
+        self._count = 0
+
+    def _base_of(self, name: str) -> tuple[str, tuple | None]:
+        if self._bases is None:
+            self._bases = {}
+            for key, place in self._given.items():
+                if place is None:
+                    self._bases[key] = ("", None)
+                    continue
+                try:
+                    real = os.path.realpath(str(place))
+                except (OSError, ValueError):
+                    real = str(place)
+                self._bases[key] = (_base(real, self.flavour), _file_id(real))
+        return self._bases[name]
+
+    def _local(self, raw: str, key: str = "") -> str | None:
+        """디스크로 풀 지역 경로의 글(아니면 None) — 온전한 경로 · `..` · `.` 으로 시작 · 구분자가 든 상대 경로 · `file:` 주소(풀어 낸 경로),
+        그리고 경로 칸(PATH_WORDS 낱말이 든 키)의 값이면 마디 하나도(`alias` — 12-03 전수 조사 E2 · GPT 교차 검토 뒤). 스크립트 · 명령
+        글 속의 경로 조각은 풀지 않는다(글 검사만 — 프로그램 속 경로는 못 본다는 한계와 같다)."""
+        text = raw.strip()
+        if text[:5].lower() == "file:":
+            text = _file_path(text, self.flavour)
+        elif _SCHEME.match(text):
+            return None                                       # 다른 주소(https: …)는 디스크 경로가 아니다
+        if not text:
+            return None
+        if _absolute(text, self.flavour) or ".." in text or text.startswith(".") or "/" in text or "\\" in text:
+            return text
+        return text if key and _key_words(key) & PATH_WORDS else None
+
+    def _resolve(self, text: str, work_text: str) -> str | None:
+        try:
+            return os.path.realpath(_normal(text, work_text, self.flavour))
+        except (OSError, ValueError, TypeError):
+            return None
+
+    def _real(self, raw: str, work_text: str) -> str | None:
+        text = self._local(raw) if self.on else None
+        return self._resolve(text, work_text) if text is not None else None
+
+    def _chain(self, real: str) -> list[tuple[tuple, str]]:
+        """그 자리와 윗폴더들의 (파일 번호, 경로) — 있는 것만 · 아래에서 위로."""
+        out, current = [], real
+        for _ in range(64):
+            if current not in self._ids:
+                self._ids[current] = _file_id(current)
+            found = self._ids[current]
+            if found is not None:
+                out.append((found, current))
+            parent = os.path.dirname(current)
+            if not parent or parent == current:
+                break
+            current = parent
+        return out
+
+    def refusal(self, raw: str, work_text: str, key: str, shown: str) -> str:
+        text = self._local(raw, key) if self.on else None
+        if text is None:
+            return ""
+        self._count += 1
+        if self._count > DISK_MAX:
+            return f"경로로 보이는 값이 너무 많다 — 디스크로 다 풀어 보지 못해 받지 않는다. 줄여서 다시 부른다({key})"
+        real = self._resolve(text, work_text)
+        return self._closed(real, key, shown) if real is not None else ""
+
+    def _closed(self, real: str, key: str, shown: str) -> str:
+        flavour = self.flavour
+        work, work_id = self._base_of("work")
+        secret, secret_id = self._base_of("secret")
+        state, state_id = self._base_of("state")
+        temps, temps_id = self._base_of("temps")
+        mine, mine_id = self._base_of("mine")
+        chain = self._chain(real)
+        ids = {found for found, _ in chain}
+        if len(secret.rstrip("/\\")) <= 2:
+            secret_id = None                                  # 뿌리 · 드라이브를 비밀 폴더로 줬다 — 글 검사(_secret)처럼 모두 막지는 않는다
+        if (secret and _secret(real, work, secret, flavour)) or (secret_id is not None and secret_id in ids):
+            return SECRET_SAID.format(key=key)
+        own = (work and _inside(_base(real, flavour), work, flavour)) or (work_id is not None and work_id in ids)
+        if state and not own:
+            place = next((path for found, path in chain if state_id is not None and found == state_id), None)
+            closed = _state(real, work, state, flavour)
+            if place is not None and not closed:
+                rest = real[len(place):].lstrip("\\/")
+                closed = _fold(rest).split("\\")[0] not in STATE_OPEN if flavour is ntpath else rest.split("/")[0] not in STATE_OPEN
+            if closed:
+                return STATE_SAID.format(shown=shown, key=key)
+        if temps:
+            inside = _other_temp(real, work, temps, mine, flavour) or (
+                temps_id is not None and temps_id in ids and not (mine_id is not None and mine_id in ids))
+            if inside:
+                return TEMP_SAID.format(key=key)
+        return ""
+
+    def inside_work(self, raw: str, work_text: str) -> bool:
+        """쓰는 자리가 풀어 봐도 제 작업 폴더 안인가 — 풀 수 없으면(이 OS 의 규칙이 아니다 · 경로가 아니다) 글로 본 판정을 따른다."""
+        real = self._real(raw, work_text)
+        if real is None:
+            return True
+        work, work_id = self._base_of("work")
+        return bool((work and _inside(_base(real, self.flavour), work, self.flavour))
+                    or (work_id is not None and work_id in {found for found, _ in self._chain(real)}))
 
 
 # ---------------------------------------------------------------------- 결과 줄이기

@@ -5,7 +5,9 @@ import difflib
 import os
 from pathlib import Path
 import re
+import stat
 import tempfile
+import time
 
 ROOT = Path(__file__).with_suffix("")
 KINDS = {"roles": "역할", "procedures": "절차", "templates": "문서 틀", "rules": "규칙",
@@ -49,10 +51,14 @@ def _inside(path: Path, root: Path) -> Path:
     return resolved
 
 
-def _kind(kind) -> Path:
+def _kind_name(kind) -> str:
     if not isinstance(kind, str) or kind not in KINDS:
         raise LibraryError("없는 서랍 칸이다: " + str(kind))
-    return _inside(ROOT / kind, ROOT)
+    return kind
+
+
+def _kind(kind) -> Path:
+    return _inside(ROOT / _kind_name(kind), ROOT)
 
 
 def _source(kind, item_id) -> Path:
@@ -125,8 +131,44 @@ def _read(kind, item_id) -> tuple[bytes, dict, str]:
     return raw, meta, body
 
 
+_LOADED: dict[str, tuple[tuple, dict, str]] = {}       # 글 경로 → (파일의 표지, 머리말, 본문)
+_FRESH_NS = 2 * 10**9                                    # 이보다 최근에 고친 글은 담아 두지 않는다(같은 시각 · 같은 크기로 또 고친 글을 놓치지 않게)
+
+
+def _plain(kind, item_id):
+    """서랍 뿌리 아래의 칸 · 폴더 · 글 마디를 하나씩 lstat 으로 본다 → 모두 링크가 아니면 글의 lstat · 하나라도 링크 · 정션(되짚기 점)이거나
+    못 보면 None. 링크가 없으면 풀린 경로가 적힌 그대로라 뿌리 안이다 — 담아 둔 글을 그대로 써도 된다(12-03 전수 조사 C21 · GPT 검토 뒤)."""
+    names = [kind, *item_id.split("/")]
+    names[-1] += ".md"
+    current, status = ROOT, None
+    for name in names:
+        current = current / name
+        try:
+            status = os.lstat(current)
+        except OSError:
+            return None
+        if stat.S_ISLNK(status.st_mode) or getattr(status, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            return None
+    return status if stat.S_ISREG(status.st_mode) else None
+
+
 def load(kind, item_id) -> tuple[dict, str]:
+    # 12-03 전수 조사 C21: 부를 때마다 글 295개의 경로를 풀고(resolve) 다시 읽어(약 0.25초) 지휘자의 흐름을 붙잡았다 — 안 바뀐 글은
+    # 담아 둔 것을 쓴다. 경로 검사(_source)와 읽기는 담아 두기 전에 늘 한다.
+    # GPT 검토 뒤: 담아 둔 글을 쓸 때도 경로의 마디마다 링크 · 정션이 아닌지 보고(아니면 풀어서 경계를 보는 느린 길), 표지에 파일 번호
+    # (st_dev · st_ino)와 ctime 을 넣는다 — 폴더를 서랍 밖 정션으로 바꾸거나, 같은 시각 · 크기의 다른 파일로 바꿔치기하면 다시 본다.
+    _kind_name(kind)
+    _parts(item_id, item=True)
+    key = str(ROOT / kind / (item_id + ".md"))
+    status = _plain(kind, item_id)
+    stamp = (status.st_dev, status.st_ino, status.st_mtime_ns, status.st_ctime_ns, status.st_size) if status is not None else None
+    if stamp is not None:
+        kept = _LOADED.get(key)
+        if kept is not None and kept[0] == stamp:
+            return dict(kept[1]), kept[2]
     _, meta, body = _read(kind, item_id)
+    if stamp is not None and time.time_ns() - status.st_mtime_ns > _FRESH_NS:
+        _LOADED[key] = (stamp, dict(meta), body)
     return meta, body
 
 
@@ -181,7 +223,7 @@ def role_matches(text: str, *, game_engine: str | None = None, limit: int = 3) -
         for word in row.get("keywords", "").split(","):
             word = word.strip()
             key = word.casefold()
-            if key and key not in seen and key in folded:
+            if key and key not in seen and _word_in(key, folded):
                 hits.append(word)
                 seen.add(key)
         if not hits:
@@ -198,16 +240,29 @@ def role_matches(text: str, *, game_engine: str | None = None, limit: int = 3) -
     return sorted(candidates or engine_only, key=lambda row: -len(row["hits"]))[:limit]
 
 
+def _word_in(key: str, text: str) -> bool:
+    """역할 틀의 낱말 하나가 글에 있나(둘 다 casefold 한 것). 12-03 전수 조사 C13: 글자 조각으로 맞춰 Linux → UX · purpose → URP ·
+    specs → ECS 로 엉뚱한 역할을 권했다 — 영문 · 숫자로 시작하거나 끝나는 낱말은 그 끝에 다른 영문 · 숫자가 붙지 않을 때만 맞춘다
+    (한글 조사가 붙은 `UX를` · 복수 `shaders` 는 맞는다). 한글 낱말은 띄어 쓰지 않고 붙으므로 그대로 찾는다."""
+    if key[:1].isascii() and key[:1].isalnum() or key[-1:].isascii() and key[-1:].isalnum():
+        head = r"(?<![a-z0-9])" if key[:1].isascii() and key[:1].isalnum() else ""
+        tail = r"(?:e?s)?(?![a-z0-9])" if key[-1:].isascii() and key[-1:].isalnum() else ""
+        return re.search(head + re.escape(key) + tail, text) is not None
+    return key in text
+
+
 def _found(row: dict, find: str) -> bool:
     """빈칸으로 나눈 낱말이 모두(id · title · summary · group · keywords 어디든) 들어 있는가."""
     text = "\n".join(row.get(key, "") for key in ("id", "title", "summary", "group", "keywords")).casefold()
     for word in find.casefold().split():
-        word = FIND_ALIASES.get(word, word)
-        if word in _ENGINE_WORDS:
+        alias = FIND_ALIASES.get(word, word)
+        if alias in _ENGINE_WORDS:
             # 엔진 이름은 낱말의 머리에서만 맞춘다 — `unity` 가 `community` 에 걸리지 않게.
-            if not re.search(r"(?<![a-z0-9])" + re.escape(word), text):
-                return False
-        elif word not in text:
+            found = re.search(r"(?<![a-z0-9])" + re.escape(alias), text) is not None
+        else:
+            found = alias in text
+        # 12-03 전수 조사 C20: 바꿔 읽은 낱말(웹 → web)만 보면 한글로 적힌 「웹 시제품」을 놓쳤다 — 적은 낱말 그대로도 맞으면 된다
+        if not found and (alias == word or word not in text):
             return False
     return True
 

@@ -36,7 +36,7 @@ from . import (CHILD_ENV, GHIDRA_JAVA_MIN, GHIDRA_LINE, GHIDRA_MIN_MINOR, JAVA_M
                NODE_VERSION, PACKAGE, VERSION, state)
 from .. import __version__
 from ..envclean import should_remove
-from ..paths import _replace, file_lock, user_dir
+from ..paths import _replace, file_lock, path_which, user_dir
 
 NODE_MAX_BYTES = 100 * 1024 * 1024       # 받는 Node 묶음의 상한(win-x64.zip 은 약 36MB)
 UNPACKED_MAX_BYTES = 600 * 1024 * 1024   # 푼 크기의 상한
@@ -204,20 +204,9 @@ def which(name: str) -> str | None:
 
     `shutil.which` 는 Windows 에서 지금 폴더를 PATH 보다 먼저 본다(`NoDefaultCurrentDirectoryInExePath` 가 없을 때). 지휘자와 `gaf doctor`
     · `gaf rea status` 는 프로젝트 뿌리에서 뜬다 — 거기에 `node.cmd` 를 둘 수 있는 역할이 제 프로그램을 돌리게 할 수 있다(11-27 다른
-    눈의 검수). PATH 의 빈 칸 · `.` · 상대 폴더는 건너뛴다(사람이 그 폴더를 온전한 경로로 PATH 에 적어 두었으면 그것은 쓴다)."""
-    windows = os.name == "nt"
-    tails = [ext for ext in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep) if ext] if windows else [""]
-    if windows and Path(name).suffix:
-        tails = [""]
-    for folder in os.environ.get("PATH", "").split(os.pathsep):
-        folder = folder.strip().strip('"')
-        if not folder or not os.path.isabs(folder):
-            continue
-        for tail in tails:
-            candidate = os.path.join(folder, name + tail)
-            if os.path.isfile(candidate) and (windows or os.access(candidate, os.X_OK)):
-                return candidate
-    return None
+    눈의 검수). PATH 의 빈 칸 · `.` · 상대 폴더는 건너뛴다(사람이 그 폴더를 온전한 경로로 PATH 에 적어 두었으면 그것은 쓴다).
+    12-03 전수 조사 밖-1: 같은 규칙을 Codex · 점검의 Claude CLI 찾기도 쓴다 — 하나(paths.path_which)로 모았다."""
+    return path_which(name)
 
 
 def _system(which, run) -> dict | None:

@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -75,6 +76,67 @@ class Paths:
                 marker.write_text("*\n", encoding="utf-8", newline="\n")
             except OSError:
                 pass
+
+
+_SHA_SEEN: dict[str, tuple[tuple, str]] = {}      # 경로 → (잰 때의 (크기 · 수정 시각 · 볼륨 · 파일 번호), sha256)
+_SHA_LOCK = threading.Lock()
+
+
+def _stat_key(info) -> tuple:
+    # 바뀐 시각(st_ctime)은 넣지 않는다 — 이 PC(Windows · 3.13)에서 os.stat 은 만든 시각을, os.fstat 은 바뀐 시각을 줘 같은 파일인데도 달랐다
+    return (info.st_size, info.st_mtime_ns, info.st_dev, info.st_ino)
+
+
+def file_sha256(path) -> str:
+    """파일 내용의 sha256(못 읽으면 빈 글) — 12-03 전수 조사 E1-a: 사람이 믿은 실행 파일이 같은 자리에서 바뀌었는지 본다.
+
+    (크기 · 수정 시각 · 볼륨 · 파일 번호)가 앞서 잰 때와 같으면 그때의 값을 쓴다 — 큰 실행 파일을 점검 · 띄우기마다 다시 읽지 않게
+    (총괄 결정). 읽는 사이 바뀌었으면 빈 글이다(믿은 값과 맞지 않게)."""
+    text = str(path)
+    try:
+        key = _stat_key(os.stat(text))
+    except (OSError, ValueError):
+        return ""
+    with _SHA_LOCK:
+        seen = _SHA_SEEN.get(text)
+    if seen is not None and seen[0] == key:
+        return seen[1]
+    digest = hashlib.sha256()
+    try:
+        with open(text, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(chunk)
+            after = _stat_key(os.fstat(handle.fileno()))
+    except (OSError, ValueError):
+        return ""
+    if after != key:
+        return ""
+    value = digest.hexdigest()
+    with _SHA_LOCK:
+        _SHA_SEEN[text] = (key, value)
+        while len(_SHA_SEEN) > 64:
+            _SHA_SEEN.pop(next(iter(_SHA_SEEN)))
+    return value
+
+
+def path_which(name: str) -> str | None:
+    """PATH 에 적힌 온전한 폴더에서만 실행 파일을 찾는다 → 온전한 경로나 None(12-03 전수 조사 E3 · 밖-1 — 엔진 · 점검 · REA 가 같이 쓴다).
+
+    `shutil.which` 는 Windows 에서 지금 폴더를 PATH 보다 먼저 본다(`NoDefaultCurrentDirectoryInExePath` 가 없을 때) — 지휘자 · 점검을
+    프로젝트 뿌리에서 띄우면 역할이 뿌리에 둔 같은 이름의 실행 파일을 골랐다. PATH 의 빈 칸 · `.` · 상대 폴더는 건너뛴다."""
+    windows = os.name == "nt"
+    tails = [ext for ext in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep) if ext] if windows else [""]
+    if windows and Path(name).suffix:
+        tails = [""]
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        folder = folder.strip().strip('"')
+        if not folder or not os.path.isabs(folder):
+            continue
+        for tail in tails:
+            candidate = os.path.join(folder, name + tail)
+            if os.path.isfile(candidate) and (windows or os.access(candidate, os.X_OK)):
+                return candidate
+    return None
 
 
 def user_dir() -> Path:
@@ -176,6 +238,34 @@ def _replace(source: Path, target: Path, *, patient: bool = True) -> None:
             time.sleep(0.01 * (attempt + 1))
 
 
+MOVE_WAITS = (0.01, 0.02, 0.03, 0.05, 0.08, 0.1)   # 잠깐 쥔 파일 · 폴더를 옮기거나 지우기 전에 쉬는 시간(초) — 다 합쳐 0.29초
+
+
+def _move(source: Path, target: Path) -> None:
+    """이름 바꾸기(파일 · 폴더 — 덮지 않는다). 다른 프로그램이 그 안의 파일을 잠깐 쥐고 있으면(PermissionError — Windows 의 공유 위반 ·
+    접근 거부) 조금씩 쉬며 다시 한다(12-03 전수 조사 R8 — 화면이 대화 · 인계를 읽는 순간 한 번에 실패했다). 다른 오류는 바로 올린다."""
+    for wait in (*MOVE_WAITS, None):
+        try:
+            Path(source).rename(target)
+            return
+        except PermissionError:
+            if wait is None:
+                raise
+            time.sleep(wait)
+
+
+def _unlink(path: Path) -> None:
+    """파일을 지운다(없으면 그대로). 잠깐 쥐고 있으면 _move 처럼 다시 한다(12-03 전수 조사 R8)."""
+    for wait in (*MOVE_WAITS, None):
+        try:
+            Path(path).unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if wait is None:
+                raise
+            time.sleep(wait)
+
+
 def _atomic_text(path: Path, text: str, *, patient: bool = True) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
@@ -261,6 +351,46 @@ def _read_json(path: Path) -> dict | None:
         except (OSError, ValueError, RecursionError):
             return None
     return None
+
+
+class Unknown(OSError):
+    """확실히 모른다 — 기록 · 목록 파일을 못 읽었거나(잠김 · 권한 — broken False) 꼴이 깨졌다(broken True). 12-03 전수 조사 S
+    (GPT 확인 S6 · S7 — 총괄 규칙 하나): 모르는 것을 빈 것 · 0 으로 보지 않는다 — 부른 쪽은 하려던 것을 그대로 두고 알린다(지우지도
+    거두지도 않는다). intents — 그때 하려던 일(공개 길: {https · target · gen}): 부른 쪽이 메모리에 쥐고 알린 뒤 다시 한다."""
+
+    def __init__(self, why: str, intents=(), *, broken: bool = False):
+        super().__init__(why)
+        self.intents = [dict(item) for item in intents]
+        self.broken = broken
+
+
+def _read_bytes(path: Path) -> bytes:
+    """파일을 읽는다 — 누가 잠깐 쥐었으면(PermissionError) 조금 쉬었다 다시 본다(시험이 바꾼다). 없으면 FileNotFoundError."""
+    for wait in APPEND_WAITS:
+        try:
+            return path.read_bytes()
+        except PermissionError:
+            time.sleep(wait)
+    return path.read_bytes()                        # 마지막 한 번 — 못 읽으면 그 OSError 가 나간다
+
+
+def _known(path: Path) -> dict | None:
+    """「확실함 / 모름」을 가르는 하나(12-03 확인 S6 · S7) — 이 PC 의 프로젝트 목록(projects.json) · 공개 길 기록(public-route.json)은
+    모두 이것으로 읽는다. 파일이 없으면 None(확실히 없다 — 새 설치 · 다 지웠다), 읽어서 JSON 객체면 그것. 있는데 못 읽으면(잠김 ·
+    권한 — 조금 쉬었다 다시 본 뒤) Unknown, 깨졌으면(UTF-8 · JSON · 객체가 아님 · 빈 파일) Unknown(broken) — 빈 것 · 0 으로 보지 않는다."""
+    try:
+        raw = _read_bytes(path)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise Unknown(f"{path.name} 을 읽지 못했다({type(error).__name__})") from None
+    try:
+        data = json.loads(raw.decode("utf-8"), parse_constant=_no_constant)
+    except (ValueError, RecursionError):           # UnicodeDecodeError 도 ValueError 다
+        data = None
+    if not isinstance(data, dict):
+        raise Unknown(f"{path.name} 의 꼴이 깨졌다", broken=True)
+    return data
 
 
 def _json_lines(path: Path) -> Iterator[dict]:

@@ -7,17 +7,24 @@ Serve 는 지휘자 포트로, Funnel 은 별도의 공개 문 포트로 넘긴�
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
 
 TIMEOUT = 20                                    # 명령 하나를 기다리는 시간(초)
+LATE = "Tailscale 이 시간 안에 끝나지 않았다 — 바뀌었는지 모른다"
 FUNNEL_PORTS = (443, 8443, 10000)
 WINDOWS_DEFAULT = Path("C:/Program Files/Tailscale/tailscale.exe")
+# 시험 손잡이(12-03 전수 조사 T1): 켜 두면 이 PC 에 Tailscale 이 없는 것처럼 찾지 않는다 — 시험과 시험이 띄운 자식 지휘자가 진짜
+# Tailscale 의 넘김을 바꾸지 못하게 tests/conftest.py 가 켠다(그날 시험이 진짜 `tailscale funnel --https=443 off` 를 불렀다).
+NO_TAILSCALE = "GAF_NO_TAILSCALE"
 
 
 def find(which=shutil.which, default: Path = WINDOWS_DEFAULT) -> str | None:
-    """PATH 의 tailscale → 없으면 Windows 의 기본 자리."""
+    """PATH 의 tailscale → 없으면 Windows 의 기본 자리. GAF_NO_TAILSCALE 이 켜져 있으면 찾지 않는다."""
+    if os.environ.get(NO_TAILSCALE):
+        return None
     found = which("tailscale")
     if found:
         return str(found)
@@ -79,8 +86,52 @@ def address(name: str, serve_port: int, *, https: bool) -> str:
     return f"{'https' if https else 'http'}://{name}" + ("" if serve_port == default else f":{serve_port}") + "/"
 
 
-def funnel(exe, local_port, funnel_port, *, off=False, run=subprocess.run) -> tuple[bool, str]:
-    """공개 포트를 이 PC의 공개 문으로 넘긴다. 승인 대기 때 찍힌 주소도 그대로 돌려준다."""
+def _clean(value):
+    """빈 칸(false · "" · 0 · 빈 묶음)을 뺀 꼴 — Tailscale 이 쓰지 않고 넘기는 칸(omitempty)을 같게 본다."""
+    if isinstance(value, dict):
+        out = {str(key): _clean(item) for key, item in value.items()}
+        return {key: item for key, item in out.items() if item not in (None, False, "", 0, {}, [])}
+    if isinstance(value, list):
+        return [_clean(item) for item in value]
+    return value
+
+
+def gaf_forward(local_port) -> dict:
+    """gaf 가 거는 공개 넘김의 꼴(`tailscale funnel --bg --https=<포트> http://127.0.0.1:<앞문>`) — funnel_state 와 견준다."""
+    return _clean({"tcp": {"HTTPS": True}, "web": [{"Handlers": {"/": {"Proxy": f"http://127.0.0.1:{local_port}"}}}], "funnel": [True]})
+
+
+def funnel_state(exe, funnel_port, *, run=subprocess.run) -> dict | None:
+    """지금 Tailscale 설정에서 그 https 포트의 넘김 전체 — 공개 여부(AllowFunnel) · 그 포트의 TCP 설정 · Web 의 모든 길(Handlers).
+
+    → {"tcp", "web", "funnel"}(gaf_forward 와 견준다) · {}(그 포트의 넘김이 없다) · {"unknown": True}(풀 수 없는 꼴) · None(못 읽었다).
+    읽기만 한다(`tailscale serve status --json`). 12-03 전수 조사 S4(GPT 재검토 · 세 번째 검토): 자동으로 지우기 전에 실패 당시의 넘김이
+    지금도 그대로인지 본다 — 앞문 번호만이 아니라 공개 여부 · 대상 주소(http/https) · 그 포트의 다른 길까지 같아야 gaf 가 건 것이다."""
+    done = _run(run, [exe, "serve", "status", "--json"])
+    if done is None or done.returncode != 0:
+        return None
+    try:
+        data = json.loads(done.stdout or "{}")
+    except ValueError:
+        return {"unknown": True}
+    if not isinstance(data, dict):
+        return {"unknown": True}
+    parts = {key: data.get(key) or {} for key in ("TCP", "Web", "AllowFunnel")}
+    if not all(isinstance(value, dict) for value in parts.values()):
+        return {"unknown": True}
+    suffix = f":{funnel_port}"
+    web = [site for name, site in sorted(parts["Web"].items()) if str(name).endswith(suffix)]
+    funnel = [value for name, value in sorted(parts["AllowFunnel"].items()) if str(name).endswith(suffix)]
+    tcp = parts["TCP"].get(str(funnel_port))
+    if not web and not funnel and tcp is None:
+        return {}
+    return _clean({"tcp": tcp, "web": web, "funnel": funnel})
+
+
+def funnel(exe, local_port, funnel_port, *, off=False, run=subprocess.run) -> tuple[bool | None, str]:
+    """공개 포트를 이 PC의 공개 문으로 넘긴다(off: 끈다) → (True 했다 · False 안 했다 · None 모른다, 글). 승인 대기 때 찍힌 주소도
+    그대로 돌려준다. 시간 초과는 None 이다 — 바깥 설정이 이미 바뀌었을 수 있다(12-03 확인 S6-1: 「안 됨」으로 보고 적어 둔 켜는 의도를
+    지웠다). 못 띄웠으면(OSError) · 0 이 아닌 끝 코드면 False."""
     if type(funnel_port) is not int or funnel_port not in FUNNEL_PORTS:
         return False, "공개 포트는 443 · 8443 · 10000 가운데 하나여야 한다"
     if type(local_port) is not int or not 0 < local_port <= 65535:
@@ -94,8 +145,8 @@ def funnel(exe, local_port, funnel_port, *, off=False, run=subprocess.run) -> tu
         parts = [part.decode("utf-8", errors="replace") if isinstance(part, bytes) else part or ""
                  for part in (error.stdout, error.stderr)]
         said = "\n".join(part.strip() for part in parts if part.strip())
-        return False, (said + "\n(Tailscale 이 승인을 기다린다 — 위 주소에서 승인한 뒤 다시 켠다)"
-                       if said and not off else said or "tailscale 을 돌리지 못했다")
+        return None, (said + "\n(Tailscale 이 승인을 기다린다 — 위 주소에서 승인한 뒤 다시 켠다)"
+                      if said and not off else said or LATE)
     except OSError:
         return False, "tailscale 을 돌리지 못했다"
     said = (done.stdout if done.returncode == 0 else (done.stderr or done.stdout) or "").strip()

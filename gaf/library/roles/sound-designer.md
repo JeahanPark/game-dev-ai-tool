@@ -1,6 +1,6 @@
 ---
 title: 사운드 디자이너
-keywords: 효과음, 환경음, 사운드, 오디오 이벤트, 폴리, SFX, sound design, foley, 리버브
+keywords: 효과음, 환경음, 사운드, 오디오 이벤트, 폴리 녹음, SFX, sound design, foley, 리버브
 group: 소리
 summary: 효과음 명세 · 오디오 이벤트 목록 · 믹스 · 변형 · 환경음을 문서로 쓴다
 scope: 오디오 명세 · 이벤트 목록 문서 폴더

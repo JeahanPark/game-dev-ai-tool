@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
@@ -306,9 +307,15 @@ def _validate(value, sample, key: str) -> None:
             raise ConfigError("server.port: 0~65535여야 한다")
 
 
+# 12-03 전수 조사 E1(GPT 교차 검토 뒤): 엔진 실행 파일(codex.bin) · 설정 출처(claude.setting_sources) · 환경 넘기기(claude.pass_env)는
+# 여기서 오류로 막지 않는다 — 옛 설정의 프로젝트도 열리게. 이 PC 의 사람이 믿은 값만 쓰는 것은 hooks.engine_choice 가 한다.
+
+
+_MISSING = object()       # gaf.json 이 없다(파일에서 읽은 null 과 가른다 — 12-03 전수 조사 C19 · GPT 재검토 뒤)
+
+
 def load_config(paths: Paths) -> Config:
-    raw = copy.deepcopy(DEFAULTS)
-    raw["project"] = paths.root.name
+    supplied = _MISSING
     if paths.config.exists():
         try:
             # 11-12 QA 결함-05: 메모장 등이 붙이는 UTF-8 BOM도 건너뛰고 읽는다.
@@ -316,6 +323,22 @@ def load_config(paths: Paths) -> Config:
         # 11-12 QA 결함-07: 너무 깊은 JSON도 깨진 JSON과 같은 설정 오류로 알린다.
         except (OSError, ValueError, RecursionError) as exc:
             raise ConfigError(f"gaf.json: 설정 JSON을 읽을 수 없다: {exc}") from exc
+    return _config(paths, supplied)
+
+
+def _candidate(paths: Paths, text: str) -> None:
+    """쓰려는 gaf.json 글 전체를 load_config 와 같은 검사로 본다 — 틀리면 ConfigError 이고 아무것도 쓰지 않는다.
+    12-03 전수 조사 C19(GPT 검토 뒤): change_folders 는 파일을 쓴 뒤에야 전체를 봐, 다른 칸(bash_deny · unity.project)이 틀린 설정에도
+    바뀐 folders 가 디스크에 남았다. 네 바꾸기 길 모두 바뀐 뒤의 글을 먼저 본다."""
+    _config(paths, json.loads(text.lstrip("\ufeff"), object_pairs_hook=_pairs))
+
+
+def _config(paths: Paths, supplied) -> Config:
+    raw = copy.deepcopy(DEFAULTS)
+    raw["project"] = paths.root.name
+    # 파일에서 읽은 것은 null 도 최상위 객체 검사를 거친다 — 「없음」과 합쳐 기본 설정으로 돌면, 떠 있는 지휘자가 앞의 일 앞뒤 명령 ·
+    # 검사 · 이름 선언을 빈 것으로 바꾸고 빈 지문을 믿음으로 봤다(12-03 전수 조사 C19 · GPT 재검토 뒤)
+    if supplied is not _MISSING:
         _validate(supplied, DEFAULTS, "")
         validate_folders(supplied.get("folders", {}))    # 합치기 전의 것으로 본다(같은 이름을 두 번 적은 것은 합치면 안 보인다)
         for key, value in supplied.items():
@@ -380,6 +403,96 @@ def _replace_setting(text: str, keys: tuple[str, ...], value) -> str:
 
     start, end, replacement = locate(0, keys)
     return text[:start] + replacement + text[end:]
+
+
+_DROP = object()
+
+
+def _put_top(text: str, key: str, value=_DROP) -> str:
+    """맨 위 객체의 칸 하나만 바꾸거나 더하거나 뺀다(value 를 안 주면 뺀다). 다른 칸 · BOM · 줄 끝 · 들여쓰기는 글자 그대로 둔다.
+
+    12-03 전수 조사 C19: 승인된 검토 · 검사 · 폴더 · 도구 끄기가 gaf.json 을 통째로 다시 써 BOM · CRLF · 모양을 잃었다(승인 한 번이 파일
+    전체의 바뀜이 됐다). 새 값은 그 파일의 들여쓰기 · 줄 끝을 따른다(한 줄로 적힌 파일이면 한 줄로)."""
+    decoder = json.JSONDecoder()
+
+    def skip(at):
+        while at < len(text) and text[at] in " \t\r\n\ufeff":
+            at += 1
+        return at
+
+    opening = skip(0)
+    members = []                                  # (이름, 이름 자리, 값 자리, 값 끝)
+    at = skip(opening + 1)
+    while text[at] != "}":
+        name, end = decoder.raw_decode(text, at)
+        start = skip(skip(end) + 1)
+        _, finish = decoder.raw_decode(text, start)
+        members.append((name, at, start, finish))
+        at = skip(finish)
+        if text[at] == ",":
+            at = skip(at + 1)
+    newline = "\r\n" if "\r\n" in text else "\n"
+    pad = ""
+    if members:
+        line = text.rfind("\n", 0, members[0][1]) + 1
+        if line > opening:                        # 첫 칸이 여는 괄호와 다른 줄이다 — 여러 줄로 적힌 파일
+            pad = text[line:members[0][1]]
+    pretty = bool(pad) and not pad.strip()
+
+    def dump(item) -> str:
+        if pretty:
+            return json.dumps(item, ensure_ascii=False, indent=pad).replace("\n", newline + pad)
+        return json.dumps(item, ensure_ascii=False)
+
+    index = next((i for i, member in enumerate(members) if member[0] == key), None)
+    if value is _DROP:
+        if index is None:
+            return text
+        if index > 0:
+            start, end = members[index - 1][3], members[index][3]
+        elif len(members) > 1:
+            start, end = members[0][1], members[1][1]
+        else:
+            start, end = opening + 1, members[0][3]
+        return text[:start] + text[end:]
+    if index is not None:
+        _, _, start, end = members[index]
+        return text[:start] + dump(value) + text[end:]
+    entry = json.dumps(key, ensure_ascii=False) + ": " + dump(value)
+    if members:
+        end = members[-1][3]
+        return text[:end] + "," + (newline + pad if pretty else " ") + entry + text[end:]
+    body = json.dumps({key: value}, ensure_ascii=False, indent=2).replace("\n", newline)
+    return text[:opening] + body + text[at + 1:]
+
+
+def _original(paths: Paths, *, missing_ok: bool = True) -> tuple[str, dict]:
+    """gaf.json 의 글자 그대로와 읽은 값(같은 키를 두 번 적은 객체는 그것을 쥔다). 파일이 없으면(missing_ok) 빈 객체."""
+    if paths.config.exists() or not missing_ok:
+        with paths.config.open(encoding="utf-8", newline="") as handle:
+            original = handle.read()
+    else:
+        original = "{}\n"
+    return original, json.loads(original.lstrip("\ufeff"), object_pairs_hook=_pairs)
+
+
+def _has_twice(value) -> bool:
+    if isinstance(value, dict):
+        return isinstance(value, _Twice) or any(_has_twice(item) for item in value.values())
+    return isinstance(value, list) and any(_has_twice(item) for item in value)
+
+
+def _refuse_twice(supplied, key: str) -> None:
+    """맨 위 · 다시 적을 칸에 같은 키가 겹쳤으면 거절한다 — 다시 적으면 앞의 값이 말없이 사라진다(12-03 전수 조사 C19)."""
+    if isinstance(supplied, _Twice) or _has_twice(supplied.get(key)):
+        raise ConfigError("설정 키가 겹쳐 바꾸지 않았다 — gaf.json 의 같은 키를 하나로 정리한다")
+
+
+def _human_only(what: str) -> None:
+    """12-03 전수 조사 C12: 세션이 띄운 프로세스(환경에 GAF_SESSION)가 `python -c` 로 이 함수를 바로 불러 사람의 승인 없이 기본 검사 ·
+    검토를 넣고 믿게 하는 길을 막는다(limits.set_mode · external_tools.human_only 와 같은 까닭). 지휘자 · 사람의 터미널은 그대로다."""
+    if os.environ.get("GAF_SESSION"):
+        raise PermissionError(f"{what}은 사람이 승인한 길(PC 화면의 카드 · 사람의 터미널)로만 바꾼다 — 세션이 띄운 프로세스에서는 하지 않는다")
 
 
 def change_limit(paths: Paths, key, value) -> tuple[Config, int | float, bool]:
@@ -459,23 +572,24 @@ def change_default(paths: Paths, engine: str, *, model=None, effort=None, make_d
 def change_tool_override(paths: Paths, name: str, off: bool) -> Config:
     """이 프로젝트에서만 PC 도구를 끄거나 다시 쓴다. tools 밖의 설정은 그대로 둔다."""
     from . import external_tools as ext
-    from .paths import file_lock, _atomic_json
+    from .paths import file_lock, _atomic_text
 
     ext.human_only()
     ext._line(name, "name", 1, 40)
     if type(off) is not bool:
         raise ConfigError("off: true 또는 false여야 한다")
     with file_lock(paths.state_dir / "gaf.json"):
-        supplied = _read(paths) if paths.config.exists() else {}
+        original, supplied = _original(paths)
         _validate(supplied, DEFAULTS, "")
-        load_config(paths)                         # 적기 전에 현재 설정을 끝까지 검사한다.
+        _refuse_twice(supplied, "tools")
         rows = supplied.get("tools", [])
         # 켜진 프로젝트 행은 두고, 끔 고름만 넣고 뺀다.
         rows = [r for r in rows if not (ext.name_key(r.get("name", "")) == ext.name_key(name) and r.get("on") is False)]
         if off:
             rows.append({"name": name, "on": False})
-        supplied["tools"] = rows
-        _atomic_json(paths.config, supplied)
+        text = _put_top(original, "tools", rows)            # 12-03 전수 조사 C19: tools 칸만 고친다
+        _candidate(paths, text)                            # 적기 전에 바뀐 뒤의 설정을 끝까지 검사한다.
+        _atomic_text(paths.config, text)
         return load_config(paths)
 
 
@@ -485,18 +599,20 @@ def change_folders(paths: Paths, *, declare=None, undeclare=()) -> Config:
     declare = {이름: 설명}(있는 이름이면 그 줄을 바꾼다 — 대소문자만 달라도 같은 이름이다) · undeclare = 지울 이름들. 하나라도 틀리면 아무것도
     적지 않는다(ConfigError). 이름을 적는 프로젝트는 min_version 을 1.14.0 이상으로 둔다(낮추지는 않는다). 선언은 권한이 아니라 훅의 믿음과 상관없다."""
     from . import outside
-    from .paths import file_lock, _atomic_json
+    from .paths import file_lock, _atomic_text
 
+    _human_only("프로젝트 밖 폴더의 이름 선언")
     declare, undeclare = dict(declare or {}), list(undeclare or ())
     if not declare and not undeclare:
         raise ConfigError("folders: 더할 이름이나 지울 이름을 적는다")
     with file_lock(paths.state_dir / "gaf.json"):
         try:
-            supplied = _read(paths) if paths.config.exists() else {}
+            original, supplied = _original(paths)
         except (OSError, ValueError, RecursionError) as exc:
             raise ConfigError("gaf.json: 설정 JSON을 읽을 수 없어 이름을 바꾸지 않았다") from exc
         _validate(supplied, DEFAULTS, "")
         folders = validate_folders(supplied.get("folders", {}))
+        _refuse_twice(supplied, "min_version")
         validate_folders(declare)
         known = {outside.name_key(name) for name in folders}
         missing = [name for name in undeclare if not isinstance(name, str) or outside.name_key(name) not in known]
@@ -508,28 +624,30 @@ def change_folders(paths: Paths, *, declare=None, undeclare=()) -> Config:
         updated = {name: about for name, about in folders.items() if outside.name_key(name) not in gone | fresh}
         updated.update(declare)
         validate_folders(updated)
-        if updated:
-            supplied["folders"] = updated
-        else:
-            supplied.pop("folders", None)
+        # 12-03 전수 조사 C19: folders · min_version 칸만 고친다(다른 칸 · BOM · 줄 끝은 글자 그대로)
+        text = _put_top(original, "folders", updated) if updated else _put_top(original, "folders")
         current = supplied.get("min_version", "")
         if declare and not (isinstance(current, str) and _VERSION.fullmatch(current) and _version(current) >= _version(FOLDERS_SINCE)):
             supplied["min_version"] = FOLDERS_SINCE
+            text = _put_top(text, "min_version", FOLDERS_SINCE)
         check_min_version(supplied.get("min_version", ""))       # 적은 뒤 이 프로그램이 못 여는 파일을 만들지 않는다
-        _atomic_json(paths.config, supplied)
+        _candidate(paths, text)                                  # 12-03 전수 조사 C19(검토 뒤): 바뀐 뒤의 설정 전체를 본 뒤에만 쓴다
+        _atomic_text(paths.config, text)
         return load_config(paths)
 
 
 def change_review(paths: Paths, kind: str, rule: dict) -> tuple[Config, bool]:
     """사람이 승인한 기본 검토 규칙만 반영한다(change_check 와 같은 잠금 · 믿음 규칙). reviews 밖의 키는 그대로 둔다."""
     from . import hooks
-    from .paths import file_lock, _atomic_json
+    from .paths import file_lock, _atomic_text
+    _human_only("기본 검토")
     with file_lock(paths.state_dir / "gaf.json"):
         try:
-            supplied = json.loads(paths.config.read_text(encoding="utf-8-sig")) if paths.config.exists() else {}
+            original, supplied = _original(paths)        # 12-03 전수 조사 C19: 겹친 키를 쥐고 읽는다(말없이 줄이지 않게)
         except (OSError, ValueError, RecursionError) as exc:
             raise ConfigError("gaf.json: 설정 JSON을 읽을 수 없어 기본 검토를 바꾸지 않았다") from exc
         _validate(supplied, DEFAULTS, "")
+        _refuse_twice(supplied, "reviews")
         old_checks = validate_checks(supplied.get("checks", []))
         old_reviews = validate_reviews(supplied.get("reviews", []))
         old_hooks = supplied.get("hooks", {})
@@ -546,8 +664,9 @@ def change_review(paths: Paths, kind: str, rule: dict) -> tuple[Config, bool]:
             updated = [row for row in old_reviews if row["name"] != current["name"]]
         else:
             raise ConfigError("모르는 기본 검토 명령이다")
-        supplied["reviews"] = updated
-        _atomic_json(paths.config, supplied)
+        text = _put_top(original, "reviews", updated)      # 12-03 전수 조사 C19: reviews 칸만 고친다
+        _candidate(paths, text)                            # 적기 전에 바뀐 뒤의 설정 전체를 본다(겹친 folders 등 — 쓴 뒤에 실패하지 않게)
+        _atomic_text(paths.config, text)
         if was_trusted:
             hooks.trust(paths.root, hooks.digest(old_hooks, old_checks, updated))
         return load_config(paths), was_trusted
@@ -556,7 +675,8 @@ def change_review(paths: Paths, kind: str, rule: dict) -> tuple[Config, bool]:
 def change_check(paths: Paths, kind: str, check: dict) -> tuple[Config, bool]:
     """사람이 승인한 값만 반영한다. 쓰기 직전 다시 읽고 checks 외의 키는 보존한다."""
     from . import hooks
-    from .paths import file_lock, _atomic_json, _os_lock
+    from .paths import file_lock, _atomic_text, _os_lock
+    _human_only("기본 검사")
     with file_lock(paths.state_dir / "gaf.json"):
         # 옛 잠금을 쥔 프로그램이 있으면 그 파일은 남겨 둔다.
         legacy = paths.config.with_name(paths.config.name + ".lock")
@@ -568,10 +688,11 @@ def change_check(paths: Paths, kind: str, check: dict) -> tuple[Config, bool]:
         except OSError:
             pass
         try:
-            supplied = json.loads(paths.config.read_text(encoding="utf-8-sig"))
+            original, supplied = _original(paths, missing_ok=False)      # 12-03 전수 조사 C19: 겹친 키를 쥐고 읽는다
         except (OSError, ValueError, RecursionError) as exc:
             raise ConfigError("gaf.json: 설정 JSON을 읽을 수 없어 기본 검사를 바꾸지 않았다") from exc
         _validate(supplied, DEFAULTS, "")
+        _refuse_twice(supplied, "checks")
         # 위에서 읽은 바로 그 디스크 내용으로 믿음도 판단한다.
         old_checks = validate_checks(supplied.get("checks", []))
         old_reviews = validate_reviews(supplied.get("reviews", []))
@@ -586,8 +707,9 @@ def change_check(paths: Paths, kind: str, check: dict) -> tuple[Config, bool]:
             updated = [row for row in old_checks if row["name"] != check["name"]]
             if len(updated) == len(old_checks):
                 raise ConfigError("checks.name: 없는 기본 검사다")
-        supplied["checks"] = updated
-        _atomic_json(paths.config, supplied)
+        text = _put_top(original, "checks", updated)       # 12-03 전수 조사 C19: checks 칸만 고친다
+        _candidate(paths, text)                            # 적기 전에 바뀐 뒤의 설정 전체를 본다(쓴 뒤에 실패하지 않게)
+        _atomic_text(paths.config, text)
         if was_trusted:
             hooks.trust(paths.root, hooks.digest(old_hooks, updated, old_reviews))
         return load_config(paths), was_trusted

@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 import urllib.request
 
 TIMEOUT = 20        # 지휘자의 답을 기다리는 시간(초) — 훅 제한 시간(엔진이 30초로 건다)보다 짧게
@@ -49,10 +50,13 @@ def decide(raw: bytes, environ) -> str:
     token, port = environ.get("GAF_SESSION") or "", environ.get("GAF_PORT") or ""
     if not token or not port.isdigit():
         return deny("문: 지휘자 주소나 세션 표가 없다(GAF_PORT · GAF_SESSION) — 막는다")
+    started = time.monotonic()
     try:
         answer = ask(int(port), token, data)
     except Exception as exc:  # noqa: BLE001 — 닿지 못하면 막는다(열린 채로 지나가지 않게)
-        return deny(f"문: 지휘자에 닿지 못했다({type(exc).__name__}) — 막는다. 지휘자가 떠 있는지 본다")
+        # 12-03 전수 조사 K3: 기다린 시간을 남긴다 — 지휘자가 바빠 늦은 것(시간 넘김)과 떠 있지 않은 것(바로 거절)을 가린다
+        waited = time.monotonic() - started
+        return deny(f"문: 지휘자에 닿지 못했다({type(exc).__name__} · {waited:.1f}초 기다림) — 막는다. 지휘자가 떠 있는지 본다")
     if answer.get("allow") is True:
         return ""
     return deny(str(answer.get("reason") or answer.get("error") or "지휘자가 막았다"))

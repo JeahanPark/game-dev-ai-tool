@@ -22,7 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import __version__, changes, cloudvoice, desktop, doors, launch, library, newproject, pickfolder, projects, remote_ops, tailnet
 from . import limits as limits_mod
 from . import preferences
-from .app import pid_alive, read_server
+from .app import read_server, server_state
 from .dictation import Dictation, WAV_MAX_BYTES, STREAM_ID
 from .paths import Paths, _read_json
 from .remote import Remote, remote_file, read_settings
@@ -39,9 +39,16 @@ FORWARD_IDLE = 300                                      # 넘긴 요청의 답�
 GONE = "꺼져 있거나 목록에 없는 프로젝트다 — 프로젝트 목록에서 다시 고른다"
 UNANSWERED = "그 프로젝트가 답하지 못했다 — 잠시 뒤 다시 한다"
 DOOR_BUSY = "공개 문 포트를 열지 못했다 — 다른 프로그램이 쓰는지 확인한다"
+# 12-03 전수 조사 S4(GPT 검토 뒤): 앞문을 쥔 다른 프로그램 쪽으로 남은 공개 넘김을 못 껐을 때
+UNDO_FAILED = "공개 길을 되돌리지 못했다 — 공개 주소가 그 포트를 쥔 다른 프로그램에 닿을 수 있다(1분마다 다시 끈다)"
+UNDO_UNSURE = ("공개 길 기록(public-route.json)을 지금 읽지 못한다 — 마지막으로 본 것만 보인다(못 지운 공개 넘김이 더 있을 수 있다 · "
+               "확인: tailscale funnel status)")
+UNDO_NOTICE = "remote:public-undo"                      # PC 화면에만(원격 기기는 끌 수 없다) · 다시 지우는 때는 remote_ops.UNDO_RETRY
 DRAIN_SECONDS, DRAIN_BYTES = 3.0, 64 * 1024 * 1024      # 오류 답 뒤에 읽지 않은 본문을 받아 버리는 한도
 STOP_WAIT = 3.0                                         # 멎을 때 듣는 소켓이 다 닫히기를 기다리는 시간(초)
+TICKET_SECONDS = 60.0                                   # 프로그램 창에 준 한 번 쓰는 표가 사는 시간(초 · 12-03 전수 조사 S12)
 LOGIN_POLL_SECONDS = 3.0
+LOGIN_OK_POLL_SECONDS = 30.0                            # 이미 로그인된 AI 의 다시 로그인 창은 천천히 본다(12-03 전수 조사 S21)
 LOGIN_WAIT_SECONDS = 600.0
 FILE_LIMIT = 50 * 1024 * 1024
 IMAGE_LIMIT = 8 * 1024 * 1024
@@ -92,6 +99,8 @@ ROUTES = {
     # 이 PC에서 연 프로젝트 목록(gaf/projects.py) — 켜기 · 더하기 · 폴더 고르기 · 목록에서 빼기(POST)는 PC에서만 한다.
     "/api/projects": "GET POST",
     "/api/app/show": "POST",
+    # 12-03 전수 조사 S12: 프로그램 창 · 탭을 열 때 주소에 접근 값 대신 한 번 쓰는 표를 싣는다(issue: 접근 값으로 낸다 · redeem: 접근 값으로 바꾼다)
+    "/api/app/ticket": "POST",
     # 역할별 대화(받은 글 · 한 말 · 도구 · 턴의 끝)를 이어 받는다 · 사람이 역할에게 글을 보낸다(화면의 입력칸 · 원격 기기도 쓴다).
     "/api/talk": "GET", "/api/send": "POST",
     # 사람이 보내 놓고 세션이 아직 읽지 않은 글을 거둔다(화면의 「기다리는 내 글」 ✕ · 1.10.0).
@@ -102,7 +111,8 @@ ROUTES = {
 OUTSIDE_MAX = 64                         # 한 번에 승인 · 거두는 프로젝트 밖 폴더의 수
 # 사설망 앞단을 거쳐 온 요청(원격)이 쓰지 못하는 길 — 세션 길 · 끄기 · 기기 관리는 PC에서만 한다.
 LOCAL_ONLY = frozenset({"/api/tool", "/api/gate", "/api/shutdown", "/api/update", "/api/pair/start", "/api/devices",
-                        "/api/remote", "/api/remote/qr", "/api/voice", "/api/outside", "/api/limits", "/api/app/show", "/api/login", "/api/tools"})
+                        "/api/remote", "/api/remote/qr", "/api/voice", "/api/outside", "/api/limits", "/api/app/show", "/api/login", "/api/tools",
+                        "/api/app/ticket"})
 # 등록하지 않은 기기에도 여는 길 — 화면 한 장과 앱 파일, 등록.
 REMOTE_OPEN = frozenset({("GET", "/"), ("GET", "/favicon.ico"), ("POST", "/api/pair")}
                         | {("GET", path) for path in OPEN_ASSETS})
@@ -177,6 +187,8 @@ class Server:
         self._homes: dict[int, str] = {}             # 앞문 포트 → 그 공개 길을 켠 프로젝트의 표(표 없는 요청이 갈 곳)
         self._front_other: set[int] = set()          # 다른 지휘자가 쥐고 있는 앞문
         self._front_blocked: dict[int, int] = {}     # 다른 프로그램이 쓰고 있는 앞문 포트 → 그렇게 본 횟수
+        self._undo_wanted: dict[int, dict] = {}      # 되돌리기로 하고 아직 못 끝낸 앞문 → 그때의 넘김(12-03 세 번째 검토 S4-5)
+        self._undo_seen: list[dict] = []             # 마지막으로 확실히 읽은 못 지운 바깥 넘김 — 못 읽는 동안 알림을 지킨다(12-03 확인 S6-3)
         self._door_server = None
         self.door_port = 0
         self._door_stamp: object = ()
@@ -198,6 +210,8 @@ class Server:
         self._writers: set[asyncio.StreamWriter] = set()
         self._upload_n = 0
         self._app_streams: dict[asyncio.Queue, tuple] = {}  # PC 프로그램 창만. 기록 · 원격 흐름과 섞지 않는다.
+        self._device_streams: dict[asyncio.StreamWriter, str] = {}   # 원격 이벤트 흐름 → 그 기기(12-03 전수 조사 S3)
+        self._tickets: dict[str, float] = {}         # 프로그램 창의 한 번 쓰는 표 → 끝나는 시각(12-03 전수 조사 S12)
 
     async def start(self) -> None:
         if self._server is not None:
@@ -300,29 +314,37 @@ class Server:
                 doors.note(self.ident, self.door_port, self._fronts)
 
     def _doors(self) -> list[dict]:
-        """공개 길을 켠 프로젝트의 줄들(문 줄) — 프로젝트 목록 파일이 바뀔 때만 다시 읽는다(공개 문으로 온 요청마다 본다)."""
+        """공개 길을 켠 프로젝트의 줄들(문 줄) — 프로젝트 목록 파일이 바뀔 때만 다시 읽는다(공개 문으로 온 요청마다 본다).
+
+        못 보면(모름) 앞에 읽은 대로 두고 다음에 다시 본다 — 「꺼졌다」로 굳히면 목록 파일이 다시 바뀔 때까지 공개 문이 막히고(11-24
+        검수), 쥐고 있던 되돌림 · 끄기 의도를 「줄이 닫혔다」로 보고 거둔다(12-03 확인 S6-3). 읽기는 remote_ops 의 「확실함 / 모름」 하나다."""
         try:
             status = projects._file().stat()
             stamp = (status.st_mtime_ns, status.st_size)
+        except FileNotFoundError:
+            stamp = None                                 # 목록이 없다 — 공개 줄도 없다(확실함)
         except OSError:
-            stamp = None
+            return self._door_rows                       # 못 봤다(잠김 · 권한) — 모름
         if stamp != self._door_stamp:
-            rows = projects.read_entries() if stamp is not None else []
-            if rows is None:
-                # 파일은 있는데 읽지 못했다(백신 · 색인이 잠깐 쥐었다) — 앞에 읽은 대로 두고 다음에 다시 읽는다. 「꺼졌다」로
-                # 굳히면 목록 파일이 다시 바뀔 때까지 공개 문이 막힌다(11-24 검수).
-                return self._door_rows
-            self._door_rows = [row for row in rows if row["public"]]
-            self._door_stamp = stamp
+            try:
+                rows = remote_ops.public_rows() if stamp is not None else []
+            except remote_ops.Unknown:
+                return self._door_rows                   # 파일은 있는데 읽지 못했다(백신 · 색인이 잠깐 쥐었다 · 깨졌다) — 모름
+            self._door_rows, self._door_stamp = rows, stamp
         return self._door_rows
 
     def _home_running(self, port) -> bool:
-        """그 앞문의 공개 길을 켠 프로젝트의 지휘자가 떠 있나 — 문 파일이 없어도(옛 판 1.11 까지 · 막 뜨는 중) 본다."""
+        """그 앞문을 공개 길을 켠 프로젝트의 지휘자가 쥐고 있나 — 문 파일이 없어도(옛 판 1.11 까지 · 막 뜨는 중) 본다.
+
+        12-03 전수 조사 S4(GPT 재검토): 그 지휘자가 떠 있다(본 포트가 산다)는 것은 앞문을 쥐었다는 증거가 아니다 — 그 앞문을 듣는
+        프로세스가 그 지휘자인지 OS 에서 본다. 누가 쥐었는지 못 읽으면 쥐었다고 보지 않는다(남의 것으로 — 되돌리는 쪽)."""
         row = next((row for row in self._door_rows if row["public_port"] == port), None)
         if row is None or doors.ident(row["root"]) == self.ident:
             return False
         record = _read_json(Paths(Path(row["root"])).server)
-        return bool(record) and pid_alive(record.get("pid"))
+        if not record:
+            return False
+        return doors.port_held_by(port, record.get("pid")) is True and server_state(record) == "alive"
 
     async def _drop_public(self) -> None:
         """공개 문으로 들어와 있는 연결을 끊는다(이벤트 흐름 · 넘기는 중인 것까지)."""
@@ -348,10 +370,21 @@ class Server:
                 self._door_told = listening
                 with contextlib.suppress(Exception):
                     self.app.store.emit("remote", data={"action": "door", "listening": listening})
+        # 12-03 전수 조사 S4(GPT 재검토): Tailscale 을 부르는 되돌림 · 다시 지우기는 문 잠금 밖에서(PC 공통 잠금 아래) 한다.
+        # 세 번째 검토 S4-5: 되돌림이 잠금 시간 초과 · 예외로 끝났으면 미처리로 두어 다음 문지기가 다시 한다(본 횟수와 가른다).
+        for port, expect in list(self._undo_wanted.items()):
+            if expect.get("gen") is None:
+                continue                                 # 세대를 모른다 — 스스로 지우지 않는다(알림은 세운다 · 확인 S5 원칙 ②)
+            if not (await self._undo_public(expect)).get("busy"):
+                self._undo_wanted.pop(port, None)
+        await self._retry_undo()
 
     async def _keep_doors_locked(self) -> None:
+        """문지기의 문 여닫기 — 앞문을 남이 쥔 것을 두 번 보면 되돌릴 넘김(그때의 https · 앞문 · 설정 차례)을 _undo_wanted 에 둔다."""
         rows = self._doors()
         self._homes = {row["public_port"]: doors.ident(row["root"]) for row in rows if row["public_port"]}
+        for port in [port for port in self._undo_wanted if port not in self._homes]:
+            del self._undo_wanted[port]                 # 그 공개 줄이 닫혔다(되돌렸다 · 사람이 껐다) — 할 것이 없다
         if not rows:
             was_open = self._door_server is not None or any(port != self.public_port for port in self._fronts)
             for port in [port for port in self._fronts if port != self.public_port]:
@@ -368,10 +401,12 @@ class Server:
         if self.door_port and not doors.same(self.ident, self.door_port, self._fronts):
             self._note_door()                            # 문 파일이 사라졌거나 틀어졌다(처음에 못 적었다 · 누가 지웠다) — 다시 적는다
         for port in self._homes:
+            if self._undo_wanted.get(port, {}).get("human"):
+                continue                                 # 12-03 확인 S7-3: 사람이 끈 공개 길이다(아직 못 끝냈다) — 앞문을 다시 열지 않는다
             if port in self._fronts or await self._open_front(port):
                 continue
-            # 다른 지휘자가 쥐고 있다 — 그 지휘자가 넘겨 준다. 문 파일이 없어도 그 공개 길을 켠 프로젝트의 지휘자가 떠 있으면
-            # (새 판으로 올린 뒤 아직 다시 켜지 않은 옛 판이 제 공개 문을 쥐고 있다) 다른 프로그램으로 보지 않는다.
+            # 다른 지휘자가 쥐고 있다 — 그 지휘자가 넘겨 준다. 문 파일이 없어도 그 공개 길을 켠 프로젝트의 지휘자가 그 앞문을 쥐었으면
+            # (새 판으로 올린 뒤 아직 다시 켜지 않은 옛 판이 제 공개 문을 쥐고 있다) 다른 프로그램으로 보지 않는다(둘 다 OS 에서 확인).
             if doors.front_held(port) or self._home_running(port):
                 self._front_other.add(port)
                 self._front_blocked.pop(port, None)
@@ -380,11 +415,73 @@ class Server:
             seen = self._front_blocked[port] = self._front_blocked.get(port, 0) + 1
             if seen == 2:                                # 한 번 더 봐도 그대로다(막 쥔 지휘자가 문 파일을 적는 틈이 아니다) — 한 번만 알린다
                 self.app.store.emit("error", message=DOOR_BUSY)
+            wanted = self._undo_wanted.get(port)
+            if seen >= 2 and (wanted is None or wanted.get("gen") is None) and (seen == 2 or wanted is not None):
+                # 12-03 전수 조사 S4: 다시 켤 때 · 도는 동안 그 앞문을 다른 프로그램이 쥐었다 — 알리기만 하면 공개 주소가 그 프로그램에
+                # 닿는다. 넘김을 끈다 — 지금 본 넘김(https → 이 앞문)과 그 넘김의 세대에 묶는다(그 사이 사람이 다시 켰으면 그친다).
+                # 확인 S5 원칙 ②: 세대를 못 읽으면 None 으로 쥐고(스스로 지우지 않고 알린다) 다음 문지기가 세대를 다시 본다.
+                row = next(row for row in rows if row["public_port"] == port)
+                try:
+                    gen = remote_ops.gen_of(row["serve"], strict=True)
+                except OSError:
+                    gen = None
+                self._undo_wanted[port] = {"https": row["serve"], "target": port, "gen": gen}
         for port in [port for port in self._fronts if port not in self._homes and port != self.public_port]:
             await self._close_front(port)
         self._front_other &= set(self._homes) | {self.public_port}
         for port in [port for port in self._front_blocked if port not in self._homes]:
             del self._front_blocked[port]
+
+    async def _undo_public(self, expect) -> dict:
+        """앞문을 다른 프로그램이 쥔 공개 길을 되돌린다(12-03 전수 조사 S4) — 그 넘김의 줄만 닫고, Tailscale 의 넘김을 못 지웠으면
+        적어 두고(PC 공통) PC 화면에 알림을 세운다. expect 는 그렇게 하기로 한 때의 넘김 · 설정 차례다. 잠금을 못 쥐었거나 예외면
+        busy 로 답한다 — 부른 쪽이 미처리로 둔다(12-03 세 번째 검토 S4-5)."""
+        try:
+            undone = await asyncio.to_thread(remote_ops.public_off, self.app.paths, find=tailnet.find, expect=expect,
+                                             wait=remote_ops.UNDO_WAIT)
+        except Exception as error:                       # 다음 문지기가 다시 한다
+            undone = {"ok": False, "busy": True, "lines": [f"공개 길을 되돌리지 못했다 — {type(error).__name__}"], "warn": ""}
+        self._undo_notice()
+        return undone
+
+    async def _retry_undo(self) -> None:
+        """못 지운 바깥 넘김을 다시 지운다 — 때는 PC 하나에 한 번(파일에 둔 때 · 공통 잠금), 어느 지휘자의 문지기든 먼저 본 쪽이.
+        기록을 못 보면(모름 — pending None) 다시 지우지 않는다(12-03 확인 S6-3)."""
+        left = remote_ops.pending()
+        if left and any(remote_ops._due(item, remote_ops._now()) for item in left):
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(remote_ops.retry_undo, find=tailnet.find)
+        self._undo_notice()
+
+    def _undo_notice(self) -> None:
+        """못 지운 바깥 넘김이 있으면 PC 화면에 알림을 세우고(원격 기기에는 주지 않는다), 다 지웠으면 거둔다. 그친 것(지금 설정이
+        gaf 가 건 것과 다르다)은 자동으로 지우지 않는다고 알린다 — 사람이 확인한 뒤 끄기로 기록을 거둔다.
+
+        12-03 확인 S6-3: 기록을 못 보는 동안(모름)은 거두지 않는다 — 마지막으로 확실히 본 대기로 알림을 지키고 「지금 못 읽는다」를 더한다."""
+        with contextlib.suppress(Exception):
+            rows = self._doors()                         # 확실히 본 공개 줄(못 보면 앞에 본 것)
+            seen = remote_ops.pending()
+            if seen is not None:
+                self._undo_seen = seen
+            # 켜는 중이던 의도(on)는 그 공개 줄이 있으면 켜기가 끝난 것이다 — 알리지 않는다
+            left = [item for item in self._undo_seen
+                    if not (item.get("on") and any(row["serve"] == item["https"] and row["public_port"] == item["target"] for row in rows))]
+            ways = [f"{item['https']} → 127.0.0.1:{item['target']}"
+                    + (f"({remote_ops.STOPPED} — 확인: tailscale funnel status · 기록 거두기: 원격 끄기)" if item.get("stopped")
+                       else f"({remote_ops.by_hand(item['https'])})") for item in left]
+            # 12-03 마지막 확인 S4-7: 되돌리기로 하고 아직 못 끝낸 것(잠금 · 목록 · 기록을 못 쥐었다)은 이 지휘자의 메모리에 쥐고 있다 —
+            # 끝났는지 모르면 남긴다(적어 둔 것과 같은 넘김이면 한 번만 보인다)
+            for expect in self._undo_wanted.values():
+                if not any(item["https"] == expect.get("https") and item["target"] == expect.get("target") for item in left):
+                    ways.append(f"아직 못 지운 공개 넘김 {expect.get('https')} → 127.0.0.1:{expect.get('target')} — 사람이 "
+                                f"`tailscale funnel --https={expect.get('https')} off`(문지기가 다시 한다)")
+            parts = [UNDO_FAILED + " · " + " · ".join(ways)] if ways else []
+            if seen is None:
+                parts.append(UNDO_UNSURE)
+            if parts:
+                self.app.conductor._notice(UNDO_NOTICE, "error", " · ".join(parts))
+            else:
+                self.app.conductor._clear_notice(UNDO_NOTICE)
 
     async def _keep_watch(self) -> None:
         while True:
@@ -608,7 +705,9 @@ class Server:
             by_session = path in ("/api/tool", "/api/gate") and "x-gaf-session" in headers
             if not by_session and not (method == "GET" and (path in ("/", "/favicon.ico") or path in OPEN_ASSETS)):
                 candidates = (headers.get("x-gaf-key", ""), query.get("k", [""])[0])
-                if not any(hmac.compare_digest(value.encode("utf-8"), self.key.encode("utf-8")) for value in candidates):
+                peer["key"] = any(hmac.compare_digest(value.encode("utf-8"), self.key.encode("utf-8")) for value in candidates)
+                # 12-03 전수 조사 S12: 표를 접근 값으로 바꾸는 길만 접근 값 없이 들인다(표 내기는 그 길 안에서 접근 값을 본다)
+                if not peer["key"] and path != "/api/app/ticket":
                     raise RequestError(403, "접근 값이 맞지 않는다")
             if method == "POST" and headers.get("origin") not in (
                     None, f"http://127.0.0.1:{self.port}", f"http://localhost:{self.port}"):
@@ -785,7 +884,14 @@ class Server:
             if path == "/api/stream":
                 after = _number(headers.get("last-event-id", query.get("after", ["0"])[0]), "after")
                 sent = True
-                await self._stream(reader, writer, after, app_window=not peer["remote"] and query.get("app") == ["1"])
+                still = device = None
+                if peer["remote"]:
+                    # 12-03 전수 조사 S3: 원격 흐름은 그 기기에 묶는다 — 끊거나(어느 지휘자 · 명령줄에서든) 기한이 지나거나 원격을 끄면
+                    # 다음 이벤트 · 25초 신호 전에 닫는다. 열 때 한 번 본 것으로 끝까지 보내지 않는다.
+                    cookie, device = headers.get("cookie", ""), (peer["device"] or {}).get("id")
+                    still = lambda: self.remote.device(cookie) is not None and self.remote.user(headers) is not None
+                await self._stream(reader, writer, after, app_window=not peer["remote"] and query.get("app") == ["1"],
+                                   still=still, device=device)
             elif path == "/api/file":
                 file = self._file(query.get("path", [""])[0])
                 # 열기에 실패했을 때도 HTTP 오류를 보낼 수 있게 머리보다 먼저 연다.
@@ -920,7 +1026,7 @@ class Server:
         (one). 사설망 길은 전처럼 원격으로 여는 포트만 준다 — 화면이 제 주소의 이름에 그 포트를 붙여 간다.
         """
         here = self.app.paths.root
-        entries = projects.entries()
+        entries = projects.read_entries()                # 모르면 None(12-03 확인 S7)
         if method == "POST":
             if peer["remote"]:
                 raise RequestError(403, "이 일은 PC에서 한다")
@@ -934,6 +1040,9 @@ class Server:
                 return {"ok": True}
             if asked == ["pick"]:
                 return await self._pick_folder(data, peer.get("gone"))
+            if entries is None:
+                # 12-03 확인 S7: 목록을 모르면 켜기 · 더하기 · 빼기를 「목록에 없다」 · 「겹치지 않는다」로 보지 않고 멈춘다
+                raise RequestError(503, projects.UNKNOWN + " — 잠시 뒤 다시 한다")
             if asked == ["add"]:
                 return await self._add_project(data["add"], [entry["root"] for entry in entries] + [str(here)])
             if asked == ["forget"]:
@@ -948,7 +1057,7 @@ class Server:
                 raise RequestError(400, error)
             return {"ok": True, "url": record["url"]}
         same = os.path.normcase(str(here))
-        rows = [projects.overview(entry) for entry in entries]
+        rows = [projects.overview(entry) for entry in entries or ()]       # 보여 주기만 — 모르면 지금 프로젝트만 보인다
         if not any(os.path.normcase(row["root"]) == same for row in rows):
             rows.insert(0, projects.overview({"root": str(here), "name": self.app.config.project}))
         out = []
@@ -1038,8 +1147,13 @@ class Server:
             raise RequestError(400, "떠 있는 프로젝트는 빼지 않는다 — 먼저 그 프로젝트의 설정에서 프로그램을 끈다")
         if entry["serve"]:
             # 이 줄이 원격으로 여는 포트와 「우리가 건 넘김」을 기억한다 — 빼면 `gaf remote off` 가 그 넘김을 끄지 못해 남는다.
-            raise RequestError(400, "원격 접속을 켜 둔 프로젝트다 — 먼저 끈다: python -m gaf remote off --root \"" + entry["root"] + "\"")
-        await asyncio.to_thread(projects.forget, entry["root"])
+            raise RequestError(400, projects.REMOTE_OPEN.format(root=entry["root"]))
+        try:
+            await asyncio.to_thread(projects.forget, entry["root"])
+        except projects.RemoteOpen as error:         # 12-03 확인 S8-1: 그 사이 원격을 켰다 — 잠금 아래에서 다시 본 값으로 거절한다
+            raise RequestError(400, str(error)) from None
+        except OSError:                              # 목록을 못 읽었다 · 잠겼다 — 빼지 않았다(C10)
+            raise RequestError(503, projects.UNKNOWN + " — 목록에서 빼지 않았다(잠시 뒤 다시 한다)") from None
         return {"ok": True}
 
     def _viewed(self) -> None:
@@ -1049,7 +1163,9 @@ class Server:
         없이도 받을 수 있고, 뒤에 있는 창이 새 판을 알아채 스스로 새로 열릴 때도 받는다. 이미 목록 맨 앞이면 다시 적지 않는다."""
         root = self.app.paths.root
         with contextlib.suppress(OSError, ValueError):
-            rows = projects.entries()
+            rows = projects.read_entries()
+            if rows is None:
+                return                                   # 12-03 확인 S7: 목록을 모른다 — 고쳐 쓰지 않는다(다음에 볼 때 다시 적는다)
             if not rows or os.path.normcase(str(Path(rows[0]["root"]).resolve())) != os.path.normcase(str(root.resolve())):
                 projects.remember(root, self.app.config.project)
 
@@ -1063,8 +1179,17 @@ class Server:
                 stamps.append((stat.st_mtime_ns, stat.st_size))
             except OSError:
                 stamps.append(None)
+        rows = projects.read_entries() if stamps != self._remote_stamp else []
+        if rows is None and self._remote_cached:
+            # 12-03 확인 S7: 목록을 못 읽었다(모름) — 앞에 본 것을 보인다(「꺼졌다」 · 「사설망」으로 바꾸지 않는다) · 다음에 다시 읽는다
+            return {**self._remote_cached, "listening": bool(self._fronts or self._front_other)}
+        if rows is None:
+            # 12-03 확인 S8-3: 앞에 본 것도 없다 — 공개 여부를 「아님」으로 만들지 않고 모름으로 보인다(화면은 「모름 — 끄기는 할 수
+            # 있다」로 끄기 단추를 보인다) · 이 모습은 쥐지 않는다(다음에 다시 읽는다)
+            return {"enabled": bool(read_settings()["hosts"]), "via": "local", "devices": len(self.remote.devices()), "public": None,
+                    "unknown": True, "address": "", "listening": bool(self._fronts or self._front_other)}
         if stamps != self._remote_stamp:
-            rows, settings = projects.entries(), read_settings()
+            settings = read_settings()
             here = os.path.normcase(str(self.app.paths.root.resolve()))
             row = next((r for r in rows if os.path.normcase(str(Path(r["root"]).resolve())) == here), {})
             # 공개 길은 PC 하나의 문이다(1.12.0) — 어느 프로젝트에서 켰든 모든 프로젝트의 화면이 같은 주소 · 같은 끄기를 보인다.
@@ -1113,7 +1238,9 @@ class Server:
                     chunk = base64.b64decode(encoded, validate=True)
                 except (ValueError, binascii.Error):
                     raise RequestError(400, "소리 덩이의 base64를 읽지 못했다") from None
-                if not self._voice_ready(refresh=True):
+                # 12-03 전수 조사 S22: 덩이마다(이벤트 루프에서) 준비 · 키 파일을 두 번씩 새로 보지 않는다 — 첫 덩이 · 마지막 · 거둘 때만
+                fresh = at == 0 or data.get("final") is True or data.get("cancel") is True
+                if not self._voice_ready(refresh=fresh):
                     raise RequestError(503, "이 PC에 음성 인식이 깔려 있지 않다 — python -m gaf voice setup")
                 return self._voice_note(await self.dictation.stream(
                     sid, at, chunk, final=data.get("final", False), cancel=data.get("cancel", False),
@@ -1133,8 +1260,9 @@ class Server:
             if not result.get("ok"):
                 raise RequestError(400, str(result.get("error") or "소리를 글로 바꾸지 못했다"))
             return {"ok": True, "text": result["text"]}
-        finally:
-            self._voice_ready(refresh=True)
+        except BaseException:
+            self._voice_ready(refresh=True)              # 12-03 전수 조사 S22: 끝난 뒤 새로 보기는 오류 때만(늘 하던 것)
+            raise
 
     def _voice_note(self, result):
         """GPT 로 받아쓰지 못해 이 PC 의 것으로 받아쓴 답이면 까닭을 화면 알림으로 올린다(답에서는 뺀다)."""
@@ -1149,7 +1277,11 @@ class Server:
 
         넣을 때는 저장하기 전에 맞는 키인지 한 번 본다(모델 목록 읽기 — 돈이 들지 않는다): 틀린 키를 넣고 모르는 일이 없게."""
         if set(data) == {"clear"} and data["clear"] is True:
-            await asyncio.to_thread(cloudvoice.clear_key)
+            try:
+                await asyncio.to_thread(cloudvoice.clear_key)
+            except cloudvoice.CloudError as error:        # 12-03 전수 조사 S8: 못 지웠으면 「지웠다」로 답하지 않는다
+                self._voice_ready(refresh=True)
+                raise RequestError(500, str(error)) from None
         elif set(data) == {"key"} and isinstance(data["key"], str):
             key = data["key"].strip()
             try:
@@ -1174,6 +1306,8 @@ class Server:
             raise RequestError(400, "공개 포트는 443 · 8443 · 10000 가운데 하나여야 한다")
         async with self._remote_lock:
             if action == "on":
+                for front in [front for front, held in self._undo_wanted.items() if held.get("human")]:
+                    del self._undo_wanted[front]             # 사람이 다시 켠다 — 앞서 못 끝낸 사람의 끄기는 거둔다(새 말이 앞선다)
                 result = await asyncio.to_thread(remote_ops.public_on, self.app.paths, funnel_port=port, find=tailnet.find)
                 if result["ok"]:
                     await self._keep_doors()                 # 뒷문을 열고 빈 앞문을 잡는다(다른 지휘자가 쥐고 있으면 그대로 둔다)
@@ -1183,11 +1317,32 @@ class Server:
                     else:                                    # 목록에 그 포트의 문 줄이 없다 — 손으로 연다
                         opened = await self.open_public(front)
                     if not opened["ok"]:
-                        result = {**result, "ok": False, "lines": [opened["error"]]}
+                        # 12-03 전수 조사 S4: 앞문을 못 열었다(다른 프로그램이 그 포트를 쥐었다) — 건 공개 길을 되돌린다. 두면 공개 주소가
+                        # 그 프로그램에 닿는데 화면은 「닫혀 있다」였다. 방금 건 넘김 · 설정 차례에만 묶고, 못 지우면 그렇게 알리고 적어 둔다
+                        # (문지기가 1분마다 다시 지운다 — GPT 검토 · 재검토 뒤).
+                        expect = {"https": result.get("funnel_port"), "target": front, "gen": result.get("gen")}
+                        undone = await self._undo_public(expect)
+                        if undone.get("busy"):                   # 잠금을 못 쥐었다 — 문지기가 다시 한다(12-03 세 번째 검토 S4-5)
+                            self._undo_wanted[front] = expect
+                        self.public_port = 0
+                        await self.close_public()
+                        said = ("공개 길이 그 사이 바뀌어 되돌리지 않았다" if undone.get("skipped") else
+                                "공개 길을 되돌리는 중이다 — 다른 곳이 공개 길을 바꾸고 있어 문지기가 잠시 뒤 다시 한다" if undone.get("busy") else
+                                "공개 길을 되돌렸다(껐다) — 다시 켜면 비어 있는 포트를 고른다" if undone["ok"] else UNDO_FAILED)
+                        result = {**result, "ok": False, "address": "",
+                                  "lines": [opened["error"], said, *([undone["warn"]] if undone.get("warn") else [])]}
             else:
-                result = await asyncio.to_thread(remote_ops.public_off, self.app.paths, find=tailnet.find)
+                # 12-03 확인 S7-3: 목록을 지금 못 읽어도 마지막으로 확실히 본 공개 줄로 하려던 끄기를 쥔다
+                last = [dict(row) for row in self._doors()]
+                result = await asyncio.to_thread(remote_ops.public_off, self.app.paths, find=tailnet.find, last=last)
+                for intent in result.get("intents") or ():
+                    # 12-03 확인 S6-4: 사람의 끄기를 끝내지 못했다(기록에 못 남겼다 · 끝났는지 모른다) — 그 넘김을 메모리에 쥐고 알린 뒤
+                    # 문지기가 다시 한다(그때의 세대에 묶는다 · 세대를 모르면 쥐고 알리기만 한다 — 스스로 지우지 않는다). 사람이 끈 것이라
+                    # 문지기는 그 앞문을 다시 열지 않는다(확인 S7-3)
+                    self._undo_wanted[intent["target"]] = {**intent, "human": True}
                 self.public_port = 0
                 await self.close_public()
+                self._undo_notice()
             return {"ok": result["ok"], "address": result.get("address", ""), "lines": result["lines"],
                     "warn": result.get("warn", "")}
 
@@ -1227,7 +1382,10 @@ class Server:
         if path == "/api/remote":
             return await self._remote_control(data)
         if path == "/api/remote/qr":
-            address = remote_ops.address_of(self.app.paths)
+            try:
+                address = remote_ops.address_of(self.app.paths)
+            except remote_ops.Unknown:                   # 12-03 확인 S7: 목록을 모른다 — 「꺼져 있다」로 보지 않는다
+                raise RequestError(503, projects.UNKNOWN + " — 잠시 뒤 다시 한다") from None
             if not address:
                 raise RequestError(400, "원격 접속이 꺼져 있다")
             from .vendor.qrcodegen import QrCode
@@ -1244,15 +1402,17 @@ class Server:
         if path == "/api/models":               # 그 역할의 엔진이 고를 수 있는 모델 · 모델마다 되는 세기(화면의 모델 바꾸기 창 — 11-24)
             return await c.role_models(query.get("role", [""])[0])
         if path == "/api/chat":
+            # 12-03 전수 조사 S23: 한 번에 500줄까지(/api/talk 와 같게) · 파일 읽기는 루프 밖에서 — 원격 기기도 부르는 길이다
             after = _number(query["after"][0], "after") if "after" in query else max(0, store.chat_count - 200)
-            limit = _number(query.get("limit", ["200"])[0], "limit")
-            return {"rows": store.read_chat(after, limit), "last": store.chat_count}
+            limit = min(500, _number(query.get("limit", ["200"])[0], "limit"))
+            return {"rows": await asyncio.to_thread(store.read_chat, after, limit), "last": store.chat_count}
         if path == "/api/inbox":
+            # 12-03 전수 조사 S23: 수는 다른 길과 같은 꼴로만 읽는다(int() 는 음수 · 「+5」 · 다른 글자의 숫자도 받았다) — 못 읽으면 전처럼 처음부터
             try:
-                after = int(query.get("after", ["0"])[0])
-            except ValueError:
+                after = _number(query.get("after", ["0"])[0], "after")
+            except RequestError:
                 after = 0
-            return {"rows": store.read_inbox(after, 200), "last": store.inbox_count}
+            return {"rows": await asyncio.to_thread(store.read_inbox, after, 200), "last": store.inbox_count}
         if method == "GET" and path in ("/api/role", "/api/task"):
             result = c.role_detail(query.get("name", [""])[0]) if path == "/api/role" else c.task(query.get("id", [""])[0])
             if result is None:
@@ -1285,10 +1445,12 @@ class Server:
             role = _text(data, "role").strip()
             return await c.stop_role(role) if role else await c.stop_all()
         if path == "/api/assign":
+            # 12-03 전수 조사 S10: 사람의 `gaf assign --after · --files` 도 지휘자에게 넘긴다(목록에 없어 말없이 버렸다 — 검사는 지휘자가 한다)
             return await c.assign(_text(data, "role"), _text(data, "title"), _text(data, "brief"),
                                   done_when=_text(data, "done_when"), sender=None,
                                   **{key: data[key] for key in ("check", "check_rounds", "check_timeout_min", "check_shell",
-                                     "review", "review_files", "review_brief", "review_keep_going", "expect", "default_review", "tools")
+                                     "review", "review_files", "review_brief", "review_keep_going", "expect", "default_review", "tools",
+                                     "after", "files")
                                      if key in data})
         if path == "/api/role":
             action, name = _text(data, "action"), _text(data, "name")
@@ -1321,6 +1483,8 @@ class Server:
             return await self._projects(method, data, peer)
         if path == "/api/app/show":
             return self._app_show(data, peer)
+        if path == "/api/app/ticket":
+            return self._app_ticket(data, peer)
         if path == "/api/talk":
             name = query.get("role", [""])[0]
             if name not in c.roles:
@@ -1362,6 +1526,9 @@ class Server:
             device_id = _text(data, "forget")
             if not self.remote.forget(device_id):
                 raise RequestError(404, "없는 기기다")
+            for writer, owner in tuple(self._device_streams.items()):
+                if owner == device_id:
+                    writer.close()                          # 12-03 전수 조사 S3: 끊은 기기의 열린 이벤트 흐름도 닫는다
             with contextlib.suppress(Exception):
                 store.emit("remote", data={"action": "forgot", "device": device_id})
                 c._clear_notice(f"remote:{device_id}")
@@ -1391,6 +1558,10 @@ class Server:
             busy = c.busy_view()
             if if_idle and not busy["idle"]:
                 return {"ok": True, "stopped": False, "busy": busy}
+            # 12-03 전수 조사 L15: 끄기 사건에 이 길과 조건 · 끊긴 것의 수를 싣는다(if_ready = 올림 · if_idle = 기다려 끄기)
+            c.note_stop("/api/shutdown", if_ready=if_ready, if_idle=if_idle,
+                        cut={"turns": len(busy.get("turns") or ()), "queued": busy.get("queued") or 0,
+                             "jobs": len(busy.get("jobs") or ())})
             return {"ok": True, "stopped": True, "cut": busy}
         raise RequestError(404, "없는 길이다")
 
@@ -1423,9 +1594,11 @@ class Server:
             previous = self._login_windows.get(engine)
             if previous is not None and previous.poll() is None:
                 raise RequestError(409, "이미 로그인 창이 떠 있다")
+            before = ""
             if not add:
                 await c.refresh_logins()
-                if c.login_view()["engines"][engine]["status"] == "missing":
+                before = c.login_view()["engines"][engine]["status"]
+                if before == "missing":
                     raise RequestError(409, "부품이나 CLI가 없다 — 설치.cmd 를 다시 돌린다")
             try:
                 process = launch.login_window(engine, add=add)
@@ -1433,21 +1606,26 @@ class Server:
                 raise RequestError(500, "창을 열지 못했다 — 잠시 뒤 다시 한다") from None
             self._login_windows[engine] = process
             if not add:
-                task = asyncio.create_task(self._watch_login(engine, process), name="gaf-login-" + engine)
+                task = asyncio.create_task(self._watch_login(engine, process, before), name="gaf-login-" + engine)
                 self._login_watchers.add(task)
                 task.add_done_callback(self._login_watchers.discard)
             return {"ok": True, "opened": True}
 
-    async def _watch_login(self, engine, process):
+    async def _watch_login(self, engine, process, before=""):
+        # 12-03 전수 조사 S21: 로그인이 안 돼 있던 AI 가 「됨」이 되면 그만 본다(--hold 창은 키를 누를 때까지 남아 10분 내내 3초마다
+        # 확인 CLI 를 돌렸다). 이미 됨이던 AI 의 다시 로그인(계정 바꾸기)은 상태가 「됨」 그대로라 끝을 모른다 — 천천히 본다.
+        poll = LOGIN_OK_POLL_SECONDS if before == "ok" else LOGIN_POLL_SECONDS
         deadline = monotonic() + LOGIN_WAIT_SECONDS
         while monotonic() < deadline:
-            await asyncio.sleep(min(LOGIN_POLL_SECONDS, max(0, deadline - monotonic())))
+            await asyncio.sleep(min(poll, max(0, deadline - monotonic())))
             if monotonic() >= deadline:
                 break
-            await self.app.conductor.refresh_logins()
+            view = await self.app.conductor.refresh_logins()
             if process.poll() is not None:
                 if self._login_windows.get(engine) is process:
                     self._login_windows.pop(engine, None)
+                break
+            if before != "ok" and ((view or {}).get("engines") or {}).get(engine, {}).get("status") == "ok":
                 break
         # 다시 로그인은 처음부터 ok일 수 있다. 창이 닫히거나 상한까지 계속 본다.
         # --hold 창은 10분 뒤에도 살아 있을 수 있다. 다음 청에서 poll로 중복을 막는다.
@@ -1589,13 +1767,41 @@ class Server:
             raise RequestError(413, "파일은 50MB까지 볼 수 있다")
         return candidate
 
+    def _app_ticket(self, data, peer):
+        """한 번 쓰는 표(12-03 전수 조사 S12) — 프로그램 창(Edge --app)의 명령 줄은 창이 떠 있는 동안 같은 계정의 아무 프로세스나
+        읽는다(역할 세션의 프로세스 보기 명령도). 거기에 접근 값을 두지 않고 이 표만 둔다.
+
+        {"issue": true} 접근 값으로 표를 낸다(TICKET_SECONDS · 한 번) · {"redeem": 표} 표를 접근 값으로 바꾼다 — 둘 다 PC 에서만."""
+        if peer["remote"]:
+            raise RequestError(403, "이 일은 PC에서 한다")
+        now = monotonic()
+        tickets = self._tickets
+        for ticket in [ticket for ticket, until in tickets.items() if until <= now]:
+            del tickets[ticket]
+        if set(data) == {"issue"} and data["issue"] is True:
+            if not peer.get("key"):
+                raise RequestError(403, "접근 값이 맞지 않는다")
+            while len(tickets) >= 16:                            # 쓰지 않은 표가 쌓이지 않게 오래된 것부터 버린다
+                del tickets[next(iter(tickets))]
+            ticket = secrets.token_urlsafe(24)
+            tickets[ticket] = now + TICKET_SECONDS
+            return {"ok": True, "ticket": ticket}
+        if set(data) == {"redeem"} and isinstance(data["redeem"], str):
+            if tickets.pop(data["redeem"], None) is None:
+                raise RequestError(403, "표가 맞지 않거나 지났다 — 바탕화면 아이콘으로 다시 연다")
+            return {"ok": True, "key": self.key}
+        raise RequestError(400, "issue: true 또는 redeem: 표 가운데 하나를 적는다")
+
     def _app_show(self, data, peer):
         if peer["remote"]:
             raise RequestError(403, "이 일은 PC에서 한다")
         wanted = None
         if "root" in data:
             wanted = _text(data, "root")
-            entry = self._listed(wanted, projects.entries()) if wanted else None
+            listed = projects.read_entries()
+            if listed is None:                           # 12-03 확인 S7: 목록을 모른다 — 「목록에 없다」로 보지 않는다
+                raise RequestError(503, projects.UNKNOWN + " — 잠시 뒤 다시 한다")
+            entry = self._listed(wanted, listed) if wanted else None
             if entry is None:
                 raise RequestError(404, "목록에 없는 프로젝트다")
             wanted = entry["root"]
@@ -1607,11 +1813,13 @@ class Server:
                 queue.put_nowait({"kind": "app.show", "data": {"root": wanted}})
         return {"windows": len(queues)}
 
-    async def _stream(self, reader, writer, after, *, app_window=False):
+    async def _stream(self, reader, writer, after, *, app_window=False, still=None, device=None):
         store = self.app.store
         queue = store.subscribe()
         disconnected = asyncio.create_task(reader.read(1))
         pending = None
+        if device:
+            self._device_streams[writer] = device             # 12-03 전수 조사 S3: PC 에서 그 기기를 끊으면 바로 닫는다
         try:
             writer.write(self._headers(200, "text/event-stream; charset=utf-8", stream=True))
             writer.write(b"retry: 3000\n\n")
@@ -1623,6 +1831,8 @@ class Server:
             while True:
                 rows = store.read_events(last)
                 for event in rows:
+                    if still is not None and not still():
+                        return                              # GPT 검토 뒤: 지난 사건을 다시 보내는 동안에도 사건마다 다시 본다(묶음마다는 499개를 더 썼다)
                     writer.write(f"id: {event['seq']}\ndata: ".encode("ascii") + _json(event) + b"\n\n")
                     last = event["seq"]
                     await asyncio.wait_for(writer.drain(), 60)
@@ -1634,6 +1844,8 @@ class Server:
                                              return_when=asyncio.FIRST_COMPLETED)
                 if disconnected in done:
                     break
+                if still is not None and not still():
+                    break                                   # 12-03 전수 조사 S3: 그 사이 끊긴 기기다 — 보내지 않고 닫는다
                 if pending in done:
                     event = pending.result()
                     if event.get("kind") == "app.show":
@@ -1649,6 +1861,7 @@ class Server:
                     writer.write(b": \n\n")
                 await asyncio.wait_for(writer.drain(), 60)
         finally:
+            self._device_streams.pop(writer, None)
             self._app_streams.pop(queue, None)
             store.unsubscribe(queue)
             disconnected.cancel()

@@ -93,6 +93,11 @@ def overlap_error(project: Path, listed=None) -> str:
         return "프로그램을 깐 폴더 안은 프로젝트로 쓰지 않는다 — 게임 폴더를 고른다"
     if project in PROGRAM.parents:
         return "프로그램을 깐 폴더가 이 안에 있다 — 그 폴더 말고 게임 폴더를 고른다"
+    if listed is None:
+        rows = projects.read_entries()
+        if rows is None:                             # 12-03 전수 조사 S7 뒤: 목록을 모르면 이 안의 다른 프로젝트를 다 보지 못한다 — 만들지 않는다
+            return projects.UNKNOWN + " — 이 폴더 안에 다른 프로젝트가 있는지 다 보지 못해 만들지 않았다(잠시 뒤 다시 고른다)"
+        listed = [row["root"] for row in rows]
     inner = inner_project(project, listed)
     if inner is not None:
         return f"이 폴더 안에 이미 프로젝트({inner})가 있다 — 그 프로젝트를 열거나 게임 폴더를 고른다"
@@ -187,7 +192,12 @@ def add(folder: str = "", parent: str = "", name: str = "", *, engine=None, plan
 
         if init is None:
             from .cli import _init as init
+        from .config import DEFAULTS
+
         had_team, had_wiki = paths.team.exists(), (project / "wiki").exists()
+        # 12-03 전수 조사 S2: 이미 있던 team/ 안에 이번에 만든 총괄 폴더 · 공통 글도 「없던 것」으로 쥔다(설치 firstrun 과 같게) —
+        # 남기면 다음 시도의 init 이 빈 총괄 폴더를 「있다」로 보고 총괄 없이 성공했다.
+        made_here = [(place, place.exists()) for place in (paths.role_dir(DEFAULTS["lead"]["role"]), paths.team / "공통.md")]
         try:
             with contextlib.redirect_stdout(io.StringIO()):          # 첫 파일을 만들며 찍는 글은 터미널용이다
                 code = init(paths, engine=engine, **lead_defaults(plan, engine=engine))
@@ -203,6 +213,15 @@ def add(folder: str = "", parent: str = "", name: str = "", *, engine=None, plan
                 for created, there in ((paths.team, had_team), (project / "wiki", had_wiki)):
                     if not there:
                         shutil.rmtree(created, ignore_errors=True)
+                if had_team:
+                    for created, there in made_here:
+                        if there:
+                            continue
+                        if created.is_dir():
+                            shutil.rmtree(created, ignore_errors=True)
+                        else:
+                            with contextlib.suppress(OSError):
+                                created.unlink()
             raise ProjectError("프로젝트의 첫 파일을 만들지 못했다 — 폴더에 쓸 수 있는지 확인한다")
     try:
         from .config import load_config

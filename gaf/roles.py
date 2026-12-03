@@ -1,18 +1,21 @@
 """역할 글, 인계, 세션 기록을 다룬다."""
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
 from .config import Config
-from . import preferences
+from . import preferences, scope
 from .engines.base import Engine
 from .engines.codex import CodexEngine
-from .paths import Paths, _atomic_json, _atomic_text, _read_json, _replace
+from .paths import Paths, _atomic_text, _move, _read_json, _replace, _unlink
 
 _TEMPLATES = Path(__file__).parent / "templates"
 # 인계에 적을 항목 — 재촉 · 압축 글(지휘자)은 이 값에서 만들고, 틀 셋(역할.md · 총괄.md · 인계.md)에는 같은 항목이 글자로 적혀
@@ -26,6 +29,186 @@ WIKI_ROLE = "위키관리자"                 # 12-02: 위키 쓰기를 한 역�
 # Codex는 모델을 지정하지 않으면 CLI의 권장 모델을 쓴다: https://learn.chatgpt.com/docs/models
 LEAD_MODELS = {"claude": ("", "max"), "codex": ("", "ultra")}
 FALLBACK_ERROR = 'fallback: {"engine": …} 꼴의 객체여야 한다'
+
+# 12-03 전수 조사 K2: 이 프로세스(지휘자)가 쓴 역할 파일(역할 글 · 인계 · 지난 인계 · 세션 기록 · Custom · 위키 목록과 기록)의 기록 —
+# 파일마다 (차례, 쓰기 앞 상태, 쓴 뒤 상태, 덧붙이기)를 몇 개만 둔다. 상태는 (지문(수정 시각 ns, 크기), 내용 sha256)이고 없는 파일은
+# None 이다. 일 끝의 「범위 밖」 셈은 일 앞 상태부터 쓰기마다 앞 상태(내용까지)가 이어지고 지금 파일이 마지막 쓰기의 내용 그대로일
+# 때만 지휘자의 쓰기로 뺀다 — GPT 검토 K2: 지문만 이으면 크기 · 시각을 남긴 밖의 고침을 지휘자가 읽어 고쳐 쓸 때 그 고침이 묻혔다.
+# 내용을 모르는 것(너무 큼 · 못 읽음 · 읽는 사이 바뀜)은 빼지 않는다. 폴더를 통째로 빼거나 시각만으로 지휘자가 썼다고 보지 않는다.
+# 파일마다 남기는 쓰기 수(넘치면 그 앞 차례의 일은 빼지 않는다) — 세션 기록은 턴마다 쓴다. 세션 기록 전용의 시각 · 크기 예외를
+# 없앤 뒤(12-03 GPT 마지막 확인 K2-R1) 긴 일 하나 동안 다른 역할이 턴을 많이 돌아도 사슬이 끊겨 범위 밖에 오르지 않게 넉넉히 둔다.
+OWN_ROWS = 256
+OWN_FILES = 4096                      # 남기는 파일 수(넘치면 가장 오래 안 쓴 것부터 버린다)
+OWN_HASH_BYTES = 8 * 1024 * 1024      # 다른 스레드에서 내용 지문을 낼 때의 한도(일 앞 상태 · 일 끝 맞춰 보기)
+OWN_LOOP_BYTES = 1024 * 1024          # 루프에서 쓰기 · 옮기기 앞 내용을 읽을 때의 한도 — 넘으면 「모름」(빼지 않는다)
+ROLE_FILES = ("역할.md", "인계.md", "세션.json", "CUSTOM.md")      # 지휘자가 고쳐 쓰는 역할 폴더의 파일
+_EMPTY = hashlib.sha256(b"").hexdigest()
+_own_lock = threading.Lock()
+_own: dict[str, dict] = {}
+_own_count = 0
+
+
+def _sig(path) -> tuple[int, int] | None:
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return info.st_mtime_ns, info.st_size
+
+
+def _state(path, limit: int = OWN_HASH_BYTES):
+    """파일의 (지문, 내용 sha256) — 없으면 None. limit 보다 크거나 못 읽거나 읽는 사이 바뀌면 내용은 ""(모름)."""
+    sig = _sig(path)
+    if sig is None:
+        return None
+    if sig[1] > limit:
+        return sig, ""
+    try:
+        with open(path, "rb") as stream:
+            data = stream.read(limit + 1)
+    except OSError:
+        return sig, ""
+    if len(data) > limit or _sig(path) != sig:
+        return sig, ""
+    return sig, hashlib.sha256(data).hexdigest()
+
+
+def _own_key(path) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _note_own(path, before, after, extra=None) -> None:
+    """before · after 는 상태(_state 꼴 · 없으면 None) · extra 는 덧붙이기의 (덧붙인 바이트 수, 그 sha256)."""
+    global _own_count
+    key = _own_key(path)
+    with _own_lock:
+        _own_count += 1
+        entry = _own.pop(key, None) or {"rows": [], "dropped": 0}
+        entry["rows"].append((_own_count, before, after, extra))
+        if len(entry["rows"]) > OWN_ROWS:
+            entry["dropped"] = entry["rows"][-OWN_ROWS - 1][0]
+            del entry["rows"][:-OWN_ROWS]
+        _own[key] = entry                                 # 맨 뒤로 — 오래 안 쓴 것이 앞에 남는다
+        while len(_own) > OWN_FILES:
+            _own.pop(next(iter(_own)))
+
+
+def own_seq() -> int:
+    """지금까지의 지휘자 쓰기 차례 — 일 앞 상태(conductor.git_state)가 이 값을 읽은 뒤의 쓰기만 그 일의 몫으로 본다."""
+    with _own_lock:
+        return _own_count
+
+
+def _starts(row, start) -> bool:
+    """이 쓰기가 일 앞 상태에서 시작하는가 — 덧붙이기는 지문만 견주고 앞 내용은 맞춰 볼 때 읽는다."""
+    before = row[1]
+    if row[3] is None or before is None or start is None:
+        return before == start
+    return before[0] == start[0]
+
+
+def _appended(path, base, parts) -> bool:
+    """덧붙이기만 이어진 파일 — 앞 내용(base · 없던 파일은 None)이 그대로이고 그 뒤가 지휘자가 덧붙인 글 그대로인가."""
+    size, digest = (0, _EMPTY) if base is None else (base[0][1], base[1])
+    if not digest or size + sum(length for length, _ in parts) > OWN_HASH_BYTES:
+        return False
+    try:
+        with open(path, "rb") as stream:
+            if hashlib.sha256(stream.read(size)).hexdigest() != digest:
+                return False
+            for length, part in parts:
+                if hashlib.sha256(stream.read(length)).hexdigest() != part:
+                    return False
+            return not stream.read(1)
+    except OSError:
+        return False
+
+
+def own_change(path, *, start, since: int) -> bool:
+    """since 차례 뒤 이 파일의 바뀜이 모두 이 프로세스의 쓰기로 설명되는가 — start 는 일 앞 상태((지문, 내용 sha256) · 없던 파일 None).
+
+    첫 쓰기의 앞 상태가 start 와 같고, 쓰기마다 앞 상태(내용까지)가 앞 쓰기의 뒤 상태와 같고, 지금 파일이 마지막 쓰기의 내용
+    그대로여야 한다. 덧붙이기가 이어지면 그 앞 내용과 덧붙인 조각을 지금 파일에서 맞춰 본다. 다른 스레드에서 부른다(내용을 읽는다)."""
+    if start is not None and not start[1]:
+        return False                                      # 일 앞 내용을 모른다
+    with _own_lock:
+        entry = _own.get(_own_key(path))
+        if entry is None or entry["dropped"] > since:
+            return False
+        rows = [row for row in entry["rows"] if row[0] > since]
+    # 일 앞 상태를 읽는 사이에 든 쓰기는 일 앞 상태에 이미 들어 있을 수 있다 — 앞 상태가 일 앞 상태와 같은 쓰기부터 잇는다
+    first = next((index for index, row in enumerate(rows) if _starts(row, start)), None)
+    if first is None:
+        return False
+    expected, base, parts = start, None, []
+    for _, before, after, extra in rows[first:]:
+        if extra is None:
+            if parts or before != expected or (before is not None and not before[1]):
+                return False                              # 덧붙인 뒤의 통째 쓰기 · 앞 내용을 모르는 쓰기는 맞춰 볼 수 없다
+        else:
+            if (before is None) != (expected is None) or (before is not None and before[0] != expected[0]):
+                return False
+            if not parts:
+                base = expected
+            parts.append(extra)
+        expected = after
+    if expected is None:
+        return _sig(path) is None
+    if _sig(path) != expected[0]:
+        return False
+    if parts:
+        return _appended(path, base, parts)
+    return bool(expected[1]) and _state(path) == expected
+
+
+def _write_text(path: Path, text: str) -> None:
+    """_atomic_text 와 같되 지휘자의 쓰기로 적어 둔다(K2) — 앞 상태는 루프에서 읽으니 OWN_LOOP_BYTES 까지만 내용을 본다."""
+    before = _state(path, OWN_LOOP_BYTES)
+    _atomic_text(path, text)
+    after = _sig(path)
+    _note_own(path, before, None if after is None else (after, hashlib.sha256(text.encode("utf-8")).hexdigest()))
+
+
+def _remove(path: Path, *, patient: bool = False) -> None:
+    """지우고 지휘자의 쓰기로 적는다. patient 면 잠깐 쥔 파일을 기다려 지운다(_unlink — 12-03 전수 조사 R8)."""
+    before = _state(path, OWN_LOOP_BYTES)
+    if patient:
+        _unlink(path)
+    else:
+        path.unlink(missing_ok=True)
+    left = _sig(path)
+    _note_own(path, before, None if left is None else (left, ""))
+
+
+def append_own(path: Path, text: str | bytes) -> None:
+    """글을 덧붙이고(없으면 만든다) 지휘자의 쓰기로 적는다 — 앞 내용은 읽지 않고 덧붙인 조각의 지문만 둔다(맞춰 보기는 일 끝의 스레드)."""
+    data = text if isinstance(text, bytes) else text.encode("utf-8")
+    before = _sig(path)
+    with Path(path).open("ab") as stream:
+        stream.write(data)
+    after = _sig(path)
+    _note_own(path, None if before is None else (before, ""), None if after is None else (after, ""),
+              (len(data), hashlib.sha256(data).hexdigest()))
+
+
+def note_written(path: Path, before, data: bytes) -> None:
+    """다른 길로 쓴 파일(위키 틀)을 지휘자의 쓰기로 적는다 — before 는 쓰기 바로 앞의 상태(_state · 없던 파일 None), data 는 쓴 뒤
+    그 파일에 있어야 할 내용 전체다. 쓴 뒤의 파일을 다시 읽어 지문을 내지 않는다(그 사이 끼어든 역할의 고침을 지휘자의 것으로 적지 않게)."""
+    after = _sig(path)
+    _note_own(path, before, None if after is None else (after, hashlib.sha256(data).hexdigest()))
+
+
+write_own = _write_text                 # 지휘자의 다른 쓰기(Custom · 위키 목록 · 되돌리기)도 같은 기록에 남긴다
+remove_own = _remove
+
+
+def _moved(source: Path, target: Path, before) -> None:
+    """옮긴 파일 하나를 적는다 — 옛 자리는 지워졌고 새 자리에 같은 내용이 생겼다. before 는 옮기기 바로 앞의 상태(_state)다.
+    새 자리의 크기가 다르거나 앞 내용을 모르면 새 자리의 내용은 「모름」이다(빼지 않는다)."""
+    left, after = _sig(source), _sig(target)
+    _note_own(source, before, None if left is None else (left, ""))
+    same = before is not None and after is not None and after[1] == before[0][1]
+    _note_own(target, None, None if after is None else (after, before[1] if same else ""))
 
 
 def render_template(text: str, **values) -> str:
@@ -169,6 +352,9 @@ def _check_name(name: str) -> None:
         raise RoleError("역할 이름은 점이나 공백으로 끝날 수 없다")
     if any(ord(char) < 32 for char in name):
         raise RoleError("역할 이름에 제어 문자를 넣을 수 없다")
+    # 12-03 전수 조사 R7: 줄을 나누는 글자(U+2028 · U+0085 …)와 보이지 않는 글자도 막는다 — 다른 역할의 under 줄을 깨뜨렸다.
+    if not name.isprintable():
+        raise RoleError("역할 이름에 줄바꿈 · 보이지 않는 글자를 넣을 수 없다")
     if re.fullmatch(r"CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", name.split(".", 1)[0], re.IGNORECASE):
         raise RoleError("역할 이름에 Windows 예약 이름을 쓸 수 없다")
 
@@ -259,6 +445,7 @@ def load_roles(paths: Paths, config: Config) -> dict[str, Role]:
 
 
 REA_TEMPLATE = "reverse-engineer"      # 서랍의 역할 글 「역분석가」 — 이 글로 만든 역할에만 REA 가 붙는다
+LEAD_WRITE = ["team/**", "wiki/raw/서랍/**", "docs/**"]    # 새 총괄의 쓰기 범위(12-03 전수 조사 W20 — 틀 templates/총괄.md 와 같다)
 
 
 def create_role(paths: Paths, config: Config, name: str, *, duty="", engine=None, model=None,
@@ -270,8 +457,10 @@ def create_role(paths: Paths, config: Config, name: str, *, duty="", engine=None
     if directory.exists() and not wiki_partial:
         raise RoleError(f"이미 있는 역할 폴더다: {name}")
     lead_template = lead or name == config.lead_role
+    # 12-03 전수 조사 W20: 새 총괄은 위키 목록 · 기록 · 페이지를 쓰지 않는다(켜기는 위키관리자의 wiki_init · 쓰기는 위키관리자 하나) —
+    # wiki/ 에서는 서랍 꺼내기(library_take → wiki/raw/서랍/)만. 이미 만든 총괄의 범위는 그대로다.
     values = {"name": name, "duty": duty,
-              "write": json.dumps(write if write is not None else ["team/**", "wiki/**", "docs/**"] if lead_template else [], ensure_ascii=False)}
+              "write": json.dumps(write if write is not None else LEAD_WRITE if lead_template else [], ensure_ascii=False)}
     for key, value in (("engine", engine), ("effort", effort)):
         values[key] = config.defaults[key] if value is None else value
     if effort is None:
@@ -325,15 +514,20 @@ def create_role(paths: Paths, config: Config, name: str, *, duty="", engine=None
         directory.mkdir(parents=True, exist_ok=wiki_partial)
     except FileExistsError as exc:
         raise RoleError(f"이미 있는 역할 폴더다: {name}") from exc
-    _atomic_text(directory / "역할.md", text)
+    _write_text(directory / "역할.md", text)
     if not wiki_partial or not (directory / "인계.md").exists():
-        _atomic_text(directory / "인계.md", render_template((_TEMPLATES / "인계.md").read_text(encoding="utf-8"), name=name))
+        _write_text(directory / "인계.md", render_template((_TEMPLATES / "인계.md").read_text(encoding="utf-8"), name=name))
     return load_role(paths, config, name)
 
 
-def ensure_wiki_role(paths: Paths, config: Config) -> bool:
-    """12-02: 위키가 있는 프로젝트만 기본값으로 쓰는 담당을 둔다."""
-    if not (paths.root / "wiki/index.md").is_file() or (paths.role_dir(WIKI_ROLE) / "역할.md").is_file():
+def ensure_wiki_role(paths: Paths, config: Config, *, requested: bool = False) -> bool:
+    """12-02: 위키가 있는 프로젝트만 기본값으로 쓰는 담당을 두었다. 1.27.1: 위키가 없어도 둔다.
+
+    같은 날 고침: 위키가 없으면 총괄이 처음 맡긴 때(requested)에만 만든다.
+    """
+    if not requested and not (paths.root / "wiki/index.md").is_file():
+        return False
+    if (paths.role_dir(WIKI_ROLE) / "역할.md").is_file():
         return False
     create_role(paths, config, WIKI_ROLE, write=["wiki/pages/**"])
     return True
@@ -433,7 +627,7 @@ def write_header(role: Role, values: dict[str, str]) -> None:
     wrong = [key for key, value in values.items() if type(meta.get(key)) is not str or meta[key] != value]
     if wrong or rest != body:
         raise RoleError(f"고친 역할 글에서 {' · '.join(wrong) or '본문'} 이(가) 청한 대로 다시 읽히지 않아 적지 않았다")
-    _atomic_text(role.role_path, text)
+    _write_text(role.role_path, text)
 
 
 def write_fallback_model(role: Role, model: str, effort: str) -> None:
@@ -462,7 +656,7 @@ def write_fallback_model(role: Role, model: str, effort: str) -> None:
     expected = {**meta, "fallback": {**fallback, **values}}
     if parse_role_text(text) != (expected, body):
         raise RoleError("고친 대체 설정이 청한 대로 다시 읽히지 않아 적지 않았다")
-    _atomic_text(role.role_path, text)
+    _write_text(role.role_path, text)
 
 
 def set_role_under(role: Role, under: str) -> None:
@@ -487,12 +681,242 @@ def set_role_under(role: Role, under: str) -> None:
         if under and not found:
             lines.insert(end, f"under: {value}{newline}")
         text = "".join(lines)
-    _atomic_text(role.role_path, text)
+    _write_text(role.role_path, text)
     role.under = under or None
     if under:
         role.meta["under"] = under
     else:
         role.meta.pop("under", None)
+
+
+def _json_header(text: str, values: dict) -> str:
+    """지정한 머리말만 JSON 값으로 바꾼다. 본문 · 주석 · 줄 끝은 보존한다."""
+    lines = text.splitlines(keepends=True)
+    end, newline = _header_end(lines), _newline(lines)
+    if end is None:
+        bom = "\ufeff" if text.startswith("\ufeff") else ""
+        return (bom + "---" + newline
+                + "".join(f"{key}: {json.dumps(value, ensure_ascii=False)}{newline}" for key, value in values.items())
+                + "---" + newline + text[len(bom):])
+    for key, value in values.items():
+        found = False
+        for index in range(1, end):
+            match = re.match(rf"^([ \t]*{re.escape(key)}[ \t]*:[ \t]*)", lines[index])
+            if match:
+                lines[index] = match[1] + json.dumps(value, ensure_ascii=False) + (_line_end(lines[index]) or newline)
+                found = True
+        if not found:
+            lines.insert(end, f"{key}: {json.dumps(value, ensure_ascii=False)}{newline}")
+            end += 1
+    return "".join(lines)
+
+
+def set_role_write(role: Role, write: list) -> None:
+    """같은 팀에서 복사한 원문 쓰기 범위를 적는다. 이름 참조 객체도 그대로 둔다."""
+    text = role.role_path.read_bytes().decode("utf-8")
+    updated = _json_header(text, {"write": write})
+    meta, body = parse_role_text(updated)
+    if meta.get("write") != write or body != parse_role_text(text)[1]:
+        raise RoleError("쓰기 범위를 다시 읽지 못해 적지 않았다")
+    _write_text(role.role_path, updated)
+
+
+def _moved_glob(value: str, old: str, new: str, base: str) -> str:
+    """문이 `team/<old>/…` 로 읽는 글롭이면 `team/<new>/…` 로 — 아니면 그대로. 문처럼 `\\` 와 앞의 `./`(여러 번)를 걷고 Windows 는
+    대소문자를 접어 견주며, 프로젝트 안 절대 글롭은 풀어 본 뿌리(base)를 마디마다 접어 견준다(12-03 GPT 교차 검토 R4)."""
+    text = scope.plain_glob(value)
+    absolute = Path(text).is_absolute()
+    if absolute:
+        parts = os.path.normpath(text).replace("\\", "/").split("/")
+        roots = base.rstrip("/").split("/")
+        if len(parts) <= len(roots) or any(scope._case(a) != scope._case(b) for a, b in zip(parts, roots)):
+            return value
+        head, rest = parts[:len(roots)], parts[len(roots):]
+    else:
+        head, rest = [], text.split("/")
+    if len(rest) < 2 or scope._case(rest[0]) != scope._case("team") or scope._case(rest[1]) != scope._case(old):
+        return value
+    return "/".join([*head, rest[0], new, *rest[2:]])
+
+
+def _head_lines(text: str) -> list[str]:
+    """머리말 줄들(첫 `---` 다음부터 닫는 `---` 앞까지 · 닫는 줄이 없으면 끝까지) — 깨진 글도 읽는다."""
+    lines = text.lstrip("﻿").splitlines()
+    head: list[str] = []
+    if lines and lines[0].strip() == "---":
+        for line in lines[1:]:
+            if line.strip() == "---":
+                break
+            head.append(line)
+    return head
+
+
+def _broken_points(text: str, old: str, own_glob, known: Role | None) -> bool:
+    """다시 읽지 못한 역할 글이 그 이름을 가리킬 수 있나(12-03 GPT 교차 검토 R9). 지휘자는 다시 읽지 못한 글 대신 앞에 읽어 둔 그 역할의
+    값(known)을 통째로 쓴다(_reload_roles) — 그 값의 under · 쓰기 범위가 가리키면 글의 줄이 다른 이름을 적어도 가리키는 것이다(12-03 GPT
+    확인 R9: 읽히는 줄만 믿어 지휘자가 실제로 쓰는 옛 참조를 놓쳤다). 글의 under · write 줄은 하나씩 JSON 으로 읽어 정확히 견주고
+    (이스케이프로 적은 이름 · 끝이 다른 이름도 가린다), 못 읽는 줄은 그 이름이 글자로 들었는지로 넉넉히 본다(고쳐 읽히면 그 값이 된다)."""
+    if known is not None:
+        if old in (known.under, known.meta.get("under")):
+            return True
+        listed = known.meta.get("write")
+        if any(isinstance(item, str) and own_glob(item) != item
+               for item in [*(listed if isinstance(listed, list) else []), *known.write]):
+            return True
+    for line in _head_lines(text):
+        if ":" not in line:
+            continue
+        key, value = (part.strip() for part in line.split(":", 1))
+        if key not in ("under", "write"):
+            continue
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            parsed = None
+        if key == "under" and isinstance(parsed, str):
+            if parsed == old:
+                return True
+        elif key == "write" and isinstance(parsed, list):
+            if any(isinstance(item, str) and own_glob(item) != item for item in parsed):
+                return True
+        elif old in value or json.dumps(old)[1:-1] in value:
+            return True
+    return False
+
+
+def _reread_error(text: str, updated: str, values: dict, *, heading: bool) -> str:
+    """고친 역할 글을 다시 읽어 본다 → 청한 값 그대로 · 다른 줄 그대로면 빈 글, 아니면 까닭(12-03 전수 조사 R7)."""
+    try:
+        before_meta, before_body = parse_role_text(text)
+        meta, body = parse_role_text(updated)
+    except RoleError as exc:
+        return str(exc)
+    if any(meta.get(key) != value for key, value in values.items()):
+        return "바꾼 값이 청한 대로 다시 읽히지 않는다"
+    if {k: v for k, v in meta.items() if k not in values} != {k: v for k, v in before_meta.items() if k not in values}:
+        return "다른 머리말 줄이 바뀌었다"
+    if body != before_body and (not heading or len(body.splitlines()) != len(before_body.splitlines())):
+        return "본문이 바뀌었다"
+    return ""
+
+
+def rename_role(paths: Paths, config: Config, old: str, new: str, *, known: dict | None = None) -> dict:
+    """폴더와 이름 줄 · 제 폴더 범위 · 팀 관계를 옮긴다. 실패하면 앞 파일로 되돌린다. known 은 지휘자가 앞에 읽어 둔 역할들(깨진 글을 볼 때).
+
+    → {"skipped": 건너뛴 깨진 역할 글(그 역할 이름) · "moved": 그 폴더 글롭을 따라 고친 다른 역할 · "note": 옮긴 뒤 마무리하지 못한 것}.
+    """
+    _check_name(old)
+    _check_name(new)
+    if old in (config.lead_role, WIKI_ROLE) or new in (config.lead_role, WIKI_ROLE):
+        raise RoleError("총괄 · 위키관리자 이름은 바꾸거나 가져올 수 없다")
+    source, target = paths.role_dir(old), paths.role_dir(new)
+    team = paths.team.resolve()
+    if (source.resolve().parent != team or target.resolve().parent != team or source.is_symlink()
+            or getattr(source, "is_junction", lambda: False)()):
+        raise RoleError("역할 폴더는 team 바로 아래의 실제 폴더여야 한다")
+    if target.exists():
+        raise RoleError(f"이미 있는 역할 폴더다: {new}")
+    load_role(paths, config, old)
+    base = scope._root(paths.root).as_posix()
+
+    def own_glob(value):
+        if not isinstance(value, str):
+            return value
+        # 프로젝트 밖 절대 글롭과 이름 참조는 손대지 않는다. 경로 구분자도 적힌 대로 남긴다.
+        match = re.match(rf"^((?:\.[/\\])?team[/\\]){re.escape(old)}(?=[/\\]|$)", value)
+        if match is None:
+            root = re.escape(paths.root.as_posix()).replace("/", r"[/\\]")
+            match = re.match(rf"^({root}[/\\]team[/\\]){re.escape(old)}(?=[/\\]|$)", value)
+        # 그 밖에 문이 같은 자리로 읽는 적기(대소문자 · 겹친 ./ · 뿌리의 다른 적기)는 문의 꼴로 고쳐 적는다
+        return match[1] + new + value[match.end():] if match else _moved_glob(value, old, new, base)
+
+    changes, skipped, moved = [], [], []
+    for folder in _role_folders(paths):
+        path = folder / "역할.md"
+        try:
+            text = path.read_bytes().decode("utf-8")
+            meta, _ = parse_role_text(text)
+            # 12-03 GPT 확인 R9(R3): 지휘자는 역할로 불러오지 못하는 글(머리말은 읽히나 값의 자료형이 틀린 것 — `model: []` 등)도 앞에
+            # 읽은 값을 쓴다(_reload_roles) — 깨진 글을 같은 잣대(load_role)로 가린다.
+            load_role(paths, config, folder.name)
+        except (OSError, UnicodeError, RoleError) as exc:
+            # 12-03 전수 조사 R9: 상관없는 깨진 역할 글 하나가 모든 이름 바꾸기를 막지 않게 건너뛰고 알린다 — 그 글이 이 이름을
+            # 가리킬 수 있으면(under · team/<이름>) 고칠 수 없으니 그 역할을 밝혀 거절한다.
+            try:
+                raw = path.read_bytes().decode("utf-8", "replace")
+            except OSError:
+                raw = None
+            if folder == source or raw is None or _broken_points(raw, old, own_glob, (known or {}).get(folder.name)):
+                raise RoleError(f"역할 「{folder.name}」의 역할 글을 다시 읽지 못해 그 안의 「{old}」를 고칠 수 없다 — "
+                                f"그 글을 먼저 고친다: {exc}") from exc
+            skipped.append(folder.name)
+            continue
+        values = {}
+        if meta.get("under") == old:
+            values["under"] = new
+        if folder == source:
+            for key in ("name", "title"):
+                if meta.get(key) == old:
+                    values[key] = new
+        if isinstance(meta.get("write"), list):
+            # 12-03 전수 조사 R4: 다른 역할이 적은 그 폴더의 글롭(like 로 옮겨 적은 것 · 사람이 준 것)도 폴더를 따라간다 — 같은 파일이다.
+            write = [own_glob(value) for value in meta["write"]]
+            if folder == source or write != meta["write"]:
+                values["write"] = write
+            if folder != source and write != meta["write"]:
+                moved.append(folder.name)
+        updated = _json_header(text, values) if values else text
+        if folder == source:
+            lines = updated.splitlines(keepends=True)
+            end = _header_end(lines)
+            for index in range((end + 1) if end is not None else 0, len(lines)):
+                if re.match(r"^[ \t]*#{1,6}[ \t]+", lines[index].lstrip("\ufeff")):
+                    match = re.match(rf"^(\ufeff?[ \t]*#{{1,6}}[ \t]+){re.escape(old)}([ \t].*|)$",
+                                     lines[index].rstrip("\r\n"))
+                    if match:
+                        lines[index] = match[1] + new + match[2] + _line_end(lines[index])
+                    break
+            updated = "".join(lines)
+        if updated != text:
+            if folder.resolve().parent != team or path.resolve().parent != folder.resolve() or path.is_symlink():
+                raise RoleError("역할 글은 역할 폴더 안의 실제 파일이어야 한다")
+            # 12-03 전수 조사 R7: 고친 글은 다시 읽어 청한 값 그대로일 때만 쓴다(이름의 줄 나누는 글자가 다른 역할의 글을 깨뜨렸다).
+            problem = _reread_error(text, updated, values, heading=folder == source)
+            if problem:
+                raise RoleError(f"역할 「{folder.name}」의 글을 고친 뒤 다시 읽지 못해 이름을 바꾸지 않았다: {problem}")
+            changes.append((path, text, updated))
+    written = []
+    try:
+        for path, before, after in changes:
+            _write_text(path, after)
+            written.append((path, before))
+        # 12-03 전수 조사 K2(GPT 검토 K3-b): 옮기기 바로 앞의 역할 파일(넷까지 · 하나에 OWN_LOOP_BYTES)만 내용까지 적는다 — 폴더를
+        # 훑지 않는다. 그 밖의 파일은 지휘자의 쓰기로 빼지 않는다(같은 때 돌던 일의 「범위 밖」에 그 경로가 그대로 오른다).
+        moving = {name: _state(source / name, OWN_LOOP_BYTES) for name in ROLE_FILES}
+        _move(source, target)                     # 12-03 전수 조사 R8: 잠깐 쥔 파일이 있으면 조금 기다려 옮긴다
+    except (OSError, RoleError) as exc:
+        # 되돌리기는 단계마다 따로 해 끝까지 한다 — 하나가 막혀도 나머지는 되돌리고, 남은 것을 밝힌다(12-03 전수 조사 R8).
+        left = []
+        for path, before in reversed(written):
+            try:
+                _write_text(path, before)         # 되돌리기도 지휘자의 쓰기로 적는다(12-03 전수 조사 K2)
+            except OSError:
+                left.append(path.parent.name)
+        if left:
+            raise RoleError(f"{exc} — 되돌리지 못한 역할 글: {' · '.join(left)}(「{new}」를 가리킨 채다 · 그 글의 이름을 "
+                            f"「{old}」로 되돌린다)") from exc
+        raise
+    for name, before in moving.items():
+        if before is not None:
+            _moved(source / name, target / name, before)
+    # 폴더를 옮기면 이름 바꾸기는 끝났다 — 뒤의 마무리가 막혀도 되돌리지 않고 알린다(되돌리는 옮기기가 또 막히면 반쯤 남는다).
+    note = ""
+    try:
+        # 앞 이름의 엔진 대화는 잇지 않는다. 인계와 나머지 파일은 그대로 옮긴다(지우기도 지휘자의 쓰기로 적는다 — K2).
+        _remove(target / "세션.json", patient=True)
+    except OSError as exc:
+        note = f"앞 대화 기록(team/{new}/세션.json)을 지우지 못했다 — 다음 글이 앞 대화를 이을 수 있다: {exc}"
+    return {"skipped": skipped, "moved": moved, "note": note}
 
 
 def set_role_off(role: Role, off: bool) -> None:
@@ -514,7 +938,7 @@ def set_role_off(role: Role, off: bool) -> None:
         if not found:
             lines.insert(end, f"off: {value}{newline}")
         text = "".join(lines)
-    _atomic_text(role.role_path, text)
+    _write_text(role.role_path, text)
     role.off = off
     role.meta["off"] = off
 
@@ -529,8 +953,10 @@ def archive_handoff(role: Role, now: float | None = None) -> Path | None:
     while target.exists():
         target = role.past_dir / f"{stamp}-{number}.md"
         number += 1
+    before = _state(role.handoff_path, OWN_LOOP_BYTES)          # 옮기기 앞 내용(K2 — 지난 인계도 지휘자의 쓰기로 적는다)
     _replace(role.handoff_path, target)
-    _atomic_text(role.handoff_path, render_template((_TEMPLATES / "인계.md").read_text(encoding="utf-8"), name=role.name))
+    _moved(role.handoff_path, target, before)
+    _write_text(role.handoff_path, render_template((_TEMPLATES / "인계.md").read_text(encoding="utf-8"), name=role.name))
     return target
 
 
@@ -539,11 +965,12 @@ def read_session(role: Role) -> dict | None:
 
 
 def write_session(role: Role, data: dict) -> None:
-    _atomic_json(role.session_path, data)
+    # 지휘자 쓰기 기록(K2)에도 남긴다 — 같은 일 안에서 쓴 뒤 지운(새로 시작 · 이름 바꾸기) 세션 기록의 지문이 이어지게
+    _write_text(role.session_path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")     # _atomic_json 과 같은 글
 
 
 def clear_session(role: Role) -> None:
-    role.session_path.unlink(missing_ok=True)
+    _remove(role.session_path)
 
 
 def handoff_mtime(role: Role) -> float | None:

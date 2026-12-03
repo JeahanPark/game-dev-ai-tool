@@ -12,7 +12,7 @@ import time
 from datetime import datetime
 from itertools import chain, islice
 
-from .paths import (JsonlLog, Paths, _atomic_json, _json_lines, _last_record, _no_constant, _read_json, _replace,
+from .paths import (JsonlLog, Paths, _atomic_json, _json_lines, _last_record, _move, _no_constant, _read_json, _replace,
                     _reverse_lines)
 
 OPEN_TASK = ("queued", "running")           # 끝나지 않은 일의 상태
@@ -58,6 +58,7 @@ class Store:
         # 일 기록도 못 쓰면 쥐고 있다가 쓴다. 끝나지 않은 일은 쓴 뒤에도 쥐고 있다 — 읽기는 이것이 먼저다(11-12 QA 결함-17)
         self._tasks: dict[str, dict] = {}
         self._tasks_unwritten: dict[str, str] = {}       # 파일에 못 쓴 일 번호 → 까닭
+        self.task_writes = 0                             # 12-03 GPT 검토 T1-d: 쥔 일 기록이 바뀐 수(지휘자가 기다림 그림을 다시 쓸지 본다)
         self.seq = max(((_last_record(path, "seq") or {}).get("seq", 0)
                         for path in self._event_files()), default=0)
         self._chat_n = (_last_record(paths.chat, "n") or {}).get("n", 0)
@@ -303,6 +304,36 @@ class Store:
                 return number
         return 0
 
+    def rename_talk(self, old: str, new: str) -> None:
+        """대화 원문 · 넘긴 파일 · 아직 못 쓴 줄과 줄 번호를 함께 옮긴다."""
+        old, new = self._talk_name(old), self._talk_name(new)
+        with self._lock:
+            pairs = [(self._talk_path(old, old=archive), self._talk_path(new, old=archive)) for archive in (False, True)]
+            if new in self._talk_logs or new in self._talk_n or any(target.exists() for _, target in pairs):
+                raise ValueError(f"새 이름의 대화 기록이 이미 있다: {new}")
+            moved = []
+            try:
+                for source, target in pairs:
+                    if source.exists():
+                        _move(source, target)            # 12-03 전수 조사 R8: 화면이 대화를 읽는 순간이면 조금 기다려 옮긴다
+                        moved.append((source, target))
+            except OSError as exc:
+                left = []                                # 되돌리기도 파일마다 끝까지 하고 남은 것을 밝힌다
+                for source, target in reversed(moved):
+                    try:
+                        _move(target, source)
+                    except OSError:
+                        left.append(target.name)
+                if left:
+                    raise OSError(f"{exc} — 대화 파일을 옛 이름으로 되돌리지 못했다: {' · '.join(left)}") from exc
+                raise
+            if old in self._talk_logs:
+                log = self._talk_logs.pop(old)
+                log.path = self._talk_path(new)
+                self._talk_logs[new] = log
+            if old in self._talk_n:
+                self._talk_n[new] = self._talk_n.pop(old)
+
     def append_talk(self, role: str, kind: str, **data) -> dict:
         """역할의 대화 줄 하나를 적는다 → 적은 줄({"n", "ts", "kind", …}). 화면의 역할별 대화가 읽는다.
 
@@ -425,6 +456,7 @@ class Store:
             snapshot = _copy(record)                     # 사본을 쥔다 — 부르는 쪽이 뒤에 고쳐도 바뀌지 않는다 · NaN 은 값 없음으로(결함-15)
             self._task_counter = max(self._task_counter, int(task_id[2:]))
             self._tasks[task_id] = snapshot
+            self.task_writes += 1
             return self._write_task_file(task_id, patient=task_id not in self._tasks_unwritten)
 
     def _write_task_file(self, task_id: str, *, patient: bool) -> bool:
@@ -448,7 +480,9 @@ class Store:
         record = _read_json(path)
         if record is not None and record.get("id") == task_id and record.get("status") in OPEN_TASK:
             with self._lock:                             # 지난 실행이 남긴 끝나지 않은 일 — 이제부터 쥐고 있는다
-                self._tasks.setdefault(task_id, _copy(record))
+                if task_id not in self._tasks:
+                    self._tasks[task_id] = _copy(record)
+                    self.task_writes += 1
         return record
 
     def open_tasks(self) -> list[dict]:
@@ -478,6 +512,11 @@ class Store:
                     if len(records) >= limit:
                         break
         return records
+
+    @property
+    def last_task_number(self) -> int:
+        """마지막으로 매긴 일 번호(없으면 0) — 파일을 다시 읽지 않는다."""
+        return self._task_counter
 
     def next_task_id(self) -> str:
         with self._lock:

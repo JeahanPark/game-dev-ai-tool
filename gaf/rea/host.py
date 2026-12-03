@@ -74,6 +74,14 @@ STOPPED = {"ok": False, "error": "그 호출은 멈췄다(REA 를 내렸다) —
 
 
 @dataclass
+class ReaCall:
+    """호출 번호 하나의 기록(12-03 전수 조사 E5) — 그 작업과 끝을 가져갔는지."""
+
+    job: Any
+    taken: bool = False
+
+
+@dataclass
 class ReaSession:
     """역할 하나가 쥔 REA — 자식 프로세스 하나와 그 역할의 승인 상태.
 
@@ -90,8 +98,14 @@ class ReaSession:
     denied: set = field(default_factory=set)             # 이 일에서 사람이 거절한 도구
     pending: dict | None = None                          # 턴이 끝나면 사람에게 물을 것 — {"kind": "enable"} 또는 {"kind": "tool", "name", "words", "arguments"}
     asked: int = 0                                       # 이 일에서 사람에게 물은 횟수
-    calls: dict = field(default_factory=dict)            # 끝을 아직 받지 않은 호출 번호 → 작업
+    calls: dict = field(default_factory=dict)            # 끝을 아직 받지 않은 호출 번호 → 작업(내리기가 거둔다)
     issued: dict = field(default_factory=dict)           # 내준 호출 번호 → 부른 일의 번호(떼어 내도 옮긴다 — 번호를 다시 쓰지 않는다)
+    # 12-03 전수 조사 E5(GPT 교차 · 재검토 뒤): 호출 번호 → ReaCall(작업 · 끝을 가져갔나) 한 기록. 떼어 내도 **같은 사전**을 넘긴다 —
+    # 프로세스의 수명과 결과의 수명을 나눠, 최종 시간 초과로 내린 호출의 끝도 나중의 wait 가 받고, 같은 번호를 둘이 기다려도 끝은
+    # await 없이 한 요청만 가져간다(_rea_take). 75초를 넘긴 기다림 · 끊긴 기다림은 가져가지 않는다. 가져간 기록은 지우고(E3-새1) 일이
+    # 바뀌면 앞 일의 기록을 치운다 — 끝을 받지 않은 기록이 ISSUED_KEEP 개면 새 호출을 받지 않는다(상한이 도는 분석의 끝을 버리지 않게)
+    records: dict = field(default_factory=dict)
+    exited: bool | None = None                           # 내리기가 닫은 손의 프로세스가 끝난 것을 확인했나(None = 닫은 손이 없다)
     call_n: int = 0
     task: str = ""                                       # 승인 상태가 속한 일의 번호(일이 바뀌면 비운다)
     temps: list = field(default_factory=list)            # 띄울 때마다 만든 자식의 임시 폴더 — 내릴 때 제 것만 치운다
@@ -124,6 +138,9 @@ class ReaHost:
         task = str(getattr(w, "task_id", "") or "")
         if state.task != task:
             state.task, state.grants, state.denied, state.pending, state.asked = task, set(), set(), None, 0
+            # 12-03 전수 조사 E3-새1: 앞 일의 호출은 받을 수 없다(_rea_wait 의 주인 확인) — 그 기록은 여기서 치운다(떼어 낸 것과 같은 사전)
+            for gone in [key for key in state.records if state.issued.get(key) != task]:
+                del state.records[gone]
         return state
 
     def _rea_work(self, name: str) -> Path:
@@ -249,16 +266,17 @@ class ReaHost:
             return {"ok": False, "error": f"없는 도구다: {tool} — 비슷한 이름: {near}(찾기는 rea_tools)"}
         row = state.table.get(tool)
         flags = frozenset((row or {}).get("effects") or ())
-        # 임시 자리(Windows — PC 의 임시 폴더의 gaf-rea)는 띄울 때와 같은 셈으로 넘긴다(_make_temp) — 제 자리만 받는다
-        refusal = gateway.check_paths(tool, arguments, flags, work=state.work, secrets=gaf_paths.run_dir(), root=self.paths.root,
-                                      temp_root=gaf_paths.rea_temp_root(),
-                                      temp_home=gaf_paths.rea_temp_home(Path(state.work).resolve()))
+        # 임시 자리(Windows — PC 의 임시 폴더의 gaf-rea)는 띄울 때와 같은 셈으로 넘긴다(_make_temp) — 제 자리만 받는다.
+        # 12-03 전수 조사 E2: 거르기가 지역 경로를 디스크로 풀어 보므로(연결 · 짧은 이름) 다른 스레드에서 한다
+        refusal = await asyncio.to_thread(gateway.check_paths, tool, arguments, flags, work=state.work, secrets=gaf_paths.run_dir(),
+                                          root=self.paths.root, temp_root=gaf_paths.rea_temp_root(),
+                                          temp_home=gaf_paths.rea_temp_home(Path(state.work).resolve()))
         if refusal:
             return {"ok": False, "error": refusal}
         if tool == "import_evidence_bundle":
             # 들이는 것은 지휘자가 내보낸 것으로 적어 둔 묶음만 — 지어 쓴 묶음을 들였다가 다시 내보내면 「REA 가 내보낸 묶음」이 된다
             # (11-27 다른 눈의 검수). 제가 내보낸 묶음을 다음 일에서 들여 이어 보는 것은 된다.
-            refusal = await asyncio.to_thread(self._rea_import_refusal, w.name, arguments.get("path"))
+            refusal = await asyncio.to_thread(self._rea_import_refusal, w.name, arguments.get("path"), state.work)
             if refusal:
                 return {"ok": False, "error": refusal}
         words = effects.ask_words(tool, row)
@@ -287,19 +305,42 @@ class ReaHost:
             return {"ok": False, "error": error}
         if state.closed or state.client is None:
             return {"ok": False, "error": CLOSED}
+        running = [number for number, job in state.calls.items() if not job.done()]
+        if len(running) >= RUNNING_MAX:
+            # 12-03 전수 조사 E6: 위의 기다림(윗폴더 만들기) 사이에 같이 들어온 부름들이 같은 빈자리를 보고 상한을 함께 넘겼다 — 등록까지
+            # 기다림 없이 한 번 더 본다
+            return {"ok": False, "error": f"도는 호출이 이미 {len(running)}개다({', '.join(running)}) — wait 로 끝을 받은 뒤에 부른다"}
+        if len(state.records) >= ISSUED_KEEP:
+            # 12-03 전수 조사 E3-새1: 끝을 받지 않은 호출의 기록은 상한으로 버리지 않는다(버리면 도는 분석의 끝을 잃었다) — 가져간 기록은
+            # 가져갈 때 지운다(_rea_take). 내리기로 멈춘(거둔) 기록부터 치우고, 그래도 차 있으면 새 호출을 받지 않는다
+            for gone in [key for key, row in state.records.items() if row.job is None or row.job.cancelled()]:
+                del state.records[gone]
+            if len(state.records) >= ISSUED_KEEP:
+                return {"ok": False, "error": f"끝을 받지 않은 호출이 {len(state.records)}개다 — rea_call 의 wait 로 끝을 받은 뒤에 부른다"}
         state.call_n += 1
         number = f"c-{state.call_n}"
         client, work = state.client, state.work
 
         async def run() -> str:
             result = await client.call(tool, arguments, timeout=CALL_MAX)
+            if result.get("timeout"):
+                # 12-03 전수 조사 E5: 최종 상한을 넘겼다 — REA 는 취소 알림을 무시해(6.10.1 · 머리말) 분석이 뒤에서 이어진다. 추적이 사라지면
+                # 일이 끝나도 내리지 않았다(_rea_reap). 그 REA 를 나무째 내리고, 내린 뒤에 알린다. GPT 교차 검토 뒤: 프로세스가 끝난 것을
+                # 본 때만 「확인했다」고 쓴다(닫기는 예외 · 15초 넘김을 삼킨다 — _close_client)
+                if await self._rea_timed_out(w.name, state, number):
+                    return (f"오류: REA 가 {CALL_MAX:g}초 안에 끝내지 않아 이 역할의 REA 를 내렸다(REA 는 취소를 받지 않아 분석이 뒤에서 "
+                            "이어지고 있었다). 그 프로세스가 끝난 것을 확인했다(딸린 프로세스는 나무째 끄기를 청했다). 다음 부름은 REA 를 "
+                            "새로 띄운다 — 같은 분석을 다시 부를지는 이 끝을 보고 정한다")
+                return (f"오류: REA 가 {CALL_MAX:g}초 안에 끝내지 않아 이 역할의 REA 를 떼어 내고 끄기를 청했다 — 그 프로세스가 끝난 것은 "
+                        "확인하지 못했다(분석이 뒤에서 이어지고 있을 수 있다). 다음 부름은 REA 를 새로 띄운다")
             if tool == "export_evidence_bundle" and result.get("ok") and not result.get("is_error"):
                 # 내보낸 묶음의 지문을 적어 둔다 — 형식 확인과 들이기가 그것과 견준다(세션이 셸로 고친 묶음이 통과하지 못하게)
-                await asyncio.to_thread(self._rea_note_export, w.name, arguments.get("path"))
+                await asyncio.to_thread(self._rea_note_export, w.name, arguments.get("path"), work)
             return await asyncio.to_thread(gateway.shape, tool, result, work=work)
         job = asyncio.get_running_loop().create_task(run(), name=f"gaf-rea:{w.name}:{number}")
         job.add_done_callback(_consume)
         state.calls[number] = job
+        state.records[number] = ReaCall(job)              # 12-03 전수 조사 E5: 번호마다 한 기록(떼어 내도 같은 사전 · 상한은 위에서)
         state.issued[number] = state.task
         while len(state.issued) > ISSUED_KEEP:
             state.issued.pop(next(iter(state.issued)))
@@ -307,35 +348,69 @@ class ReaHost:
         return await self._rea_wait(state, number, deadline)
 
     async def _rea_wait(self, state: ReaSession, number: str, deadline: float | None = None) -> dict:
-        """그 호출의 끝을 마감까지 기다린다. 지금 일의 호출만 받는다 — 앞 일의 호출은 그 일이 끝날 때 거뒀다(_rea_reap)."""
-        job = state.calls.get(number)
+        """그 호출의 끝을 마감까지 기다린다. 지금 일의 호출만 받는다 — 앞 일의 호출은 그 일이 끝날 때 거뒀다(_rea_reap).
+        12-03 전수 조사 E5: 끝은 번호의 기록(records)에서 받는다 — 최종 시간 초과로 내린 호출의 끝도 받고, 받는 것은 한 요청뿐이다(_rea_take)."""
+        record = state.records.get(number)
         owner = state.issued.get(number)
         if owner is not None and owner != state.task:
             return {"ok": False, "error": f"없는 호출 번호다: {number} — 앞 일의 호출은 그 일이 끝날 때 거뒀다(이 일의 호출이 아니다). "
                                           "필요하면 다시 부른다"}
-        if job is None:
+        if record is None or record.taken:
             # 번호는 지휘자가 사는 동안만 이어진다(c-N) — 지휘자를 다시 켜면 1부터다. 옛 번호로 다른 호출의 결과를 받지 않게 알린다.
-            why = ("그 끝은 이미 받았거나, 그 사이 REA 를 내려 멈췄다" if owner is not None else
+            why = ("그 끝은 이미 받았다" if record is not None else
+                   "그 끝은 이미 받았거나, 그 사이 REA 를 내려 멈췄다" if owner is not None else
                    "지휘자가 다시 떴거나 그 일이 끝나 그 호출은 사라졌다")
             return {"ok": False, "error": f"없는 호출 번호다: {number} — {why}. 필요하면 다시 부른다"}
+        job = record.job
         limit = CALL_WAIT if deadline is None else max(min(WAIT_FLOOR, CALL_WAIT * 0.02), deadline - _now())
         try:
             text = await asyncio.wait_for(asyncio.shield(job), limit)
         except asyncio.TimeoutError:
+            # 마감을 넘긴 기다림은 끝을 가져가지 않는다 — 다음 wait 가 받는다
             return {"ok": True, "text": f"아직 도는 중이다(호출 {number} · {CALL_WAIT:g}초 넘음) — rea_call 을 "
                                         f'{{"wait": "{number}"}} 로 다시 불러 결과를 받는다(같은 도구를 새로 부르지 않는다).'}
         except asyncio.CancelledError:
-            # 부른 쪽이 끊긴 것이면 그대로 올린다(호출은 돈다 — 다음 턴이 wait 로 받는다). 호출이 멈춘 것이면(REA 를 내렸다) 도구의
-            # 답으로 돌려준다 — 올리면 그 턴이 「턴을 끊었다」로 끝났다(11-27 다른 눈의 검수).
+            # 부른 쪽이 끊긴 것이면 그대로 올린다(호출은 돈다 — 다음 턴이 wait 로 받는다 · 가져가지 않는다). 호출이 멈춘 것이면(REA 를
+            # 내렸다) 도구의 답으로 돌려준다 — 올리면 그 턴이 「턴을 끊었다」로 끝났다(11-27 다른 눈의 검수).
             if _cancelling() or not job.cancelled():
                 raise
-            state.calls.pop(number, None)
-            return dict(STOPPED)
+            return self._rea_take(state, number, record, dict(STOPPED))
         except Exception as exc:  # noqa: BLE001
-            state.calls.pop(number, None)
-            return {"ok": False, "error": f"REA 호출이 실패했다: {_brief(str(exc), 400)}"}
+            return self._rea_take(state, number, record, {"ok": False, "error": f"REA 호출이 실패했다: {_brief(str(exc), 400)}"})
+        return self._rea_take(state, number, record, {"ok": True, "text": text})
+
+    def _rea_take(self, state: ReaSession, number: str, record: ReaCall, answer: dict) -> dict:
+        """그 호출의 끝을 가져간다 — await 없이 한 요청만(12-03 전수 조사 E5 · GPT 재검토 뒤: 같은 번호를 둘이 기다리면 둘 다 받았다).
+        먼저 깬 요청이 가져가고, 뒤의 요청은 「이미 받았다」를 받는다. 추적(calls)에서도 뺀다 — 떼어 내 바꿔 끼운 지금 것까지.
+        가져간 기록은 사전에서 지운다(E3-새1 — 사전에는 끝을 받지 않은 기록만 남아 상한이 그것을 버리지 않는다 · 같은 번호를 기다리던
+        다른 요청은 기록을 쥐고 있어 「이미 받았다」를 받는다)."""
+        if record.taken:
+            return {"ok": False, "error": f"없는 호출 번호다: {number} — 그 끝은 같은 번호를 기다린 다른 요청이 이미 받았다. "
+                                          "필요하면 다시 부른다"}
+        record.taken, record.job = True, None
+        for holder in (state, (self.__dict__.get("_rea_sessions") or {}).get(state.name)):
+            if holder is not None:
+                holder.calls.pop(number, None)
+                if holder.records.get(number) is record:
+                    del holder.records[number]
+        return answer
+
+    async def _rea_timed_out(self, name: str, state: ReaSession, number: str) -> bool:
+        """최종 상한(CALL_MAX)을 넘긴 호출(12-03 전수 조사 E5) — 그 REA 를 떼어 내 나무째 내리고 끝을 기다린다. 이 호출의 작업(지금 도는
+        이것)은 내리기가 거두지 않게 calls 에서 먼저 뺀다 — 끝은 이 작업이 내고, 번호의 기록(records — 떼어 내도 같은 사전)에 남아 그때
+        기다리던 쪽이 없으면 나중의 wait 가 한 번 받는다(GPT 교차 검토 뒤 — 앞의 고침은 추적에서 빼기만 해 「없는 호출 번호」가 됐다).
+        같은 REA 의 다른 호출은 내리기가 멈춘다(그 끝은 STOPPED). 돌려주는 값 = 그 프로세스가 끝난 것을 확인했나(손의 exited — 닫기가
+        오류 · 시간 넘김을 삼켜도 돌아오므로 따로 본다)."""
         state.calls.pop(number, None)
-        return {"ok": True, "text": text}
+        sessions = self.__dict__.get("_rea_sessions") or {}
+        current = sessions.get(name)
+        old = self._rea_detach(name) if current is state else (state if state.closed else None)
+        if old is not None:
+            await self._rea_shutdown(old)
+        stopped = old is not None and old.exited is True
+        with contextlib.suppress(Exception):
+            self.store.emit("rea.timeout", role=name, data={"call": number, "seconds": CALL_MAX, "stopped": stopped})
+        return stopped
 
     # ------------------------------------------------------------------ 내보낸 묶음의 지문
     def _rea_exports_file(self) -> Path:
@@ -350,13 +425,59 @@ class ReaHost:
         return {key: row["sha256"] for key, row in rows.items()
                 if isinstance(key, str) and isinstance(row, dict) and isinstance(row.get("sha256"), str)} if isinstance(rows, dict) else {}
 
-    def _rea_note_export(self, name: str, path) -> None:
+    def _rea_rename(self, old: str, new: str, *, resume: bool = False) -> str:
+        """역할 이름을 바꾸면 그 역할의 REA 작업 폴더(.gaf/rea/<옛>)와 내보낸 묶음의 지문을 새 이름으로 옮긴다(12-03 전수 조사 R6 · GPT 교차
+        검토 R6-c — 지문 장부만 옮기면 새 역할의 문 · REA 는 제 이름의 작업 폴더만 읽어 옛 묶음을 다시 들이지 못했다). 그 REA 는 부르기
+        전에 내린다(세션을 닫을 때). 묶음의 열쇠(온전한 경로)도 새 폴더로 고치고, 새 이름에 남아 있던 기록(전에 지운 같은 이름 역할의 것)은
+        잇지 않는다. resume 은 켤 때 이어 하는 것이다(12-03 GPT 확인 R6-c — 옮기기 전에 꺼졌거나 옮기다 막힌 이름 바꾸기): 어디까지 했는지
+        모르니 남은 것만 한다 — 새 폴더가 없을 때만 옮기고, 새 이름의 기록은 지우지 않고 옛 이름의 기록과 합치며, 옛 폴더가 새 자리에 있으면
+        새 이름의 기록 열쇠도 고친다(앞에서 폴더를 못 옮긴 채 기록만 옮겼어도 잇는다). → 못 한 것 한 줄(빈 글 = 됐다 · 옮길 것이 없다 —
+        부르는 쪽은 빈 글이 아니면 「끝」으로 적지 않는다)."""
+        from ..paths import _atomic_json, _move, _read_json, file_lock
+        from . import check as rea_check
+
+        notes = []
+        source, target_work = self._rea_work(old), self._rea_work(new)
+        old_key, new_key = rea_check.export_key(source), rea_check.export_key(target_work)
+        if source.is_dir():
+            if resume and target_work.exists():
+                notes.append(f"REA 작업 폴더를 옮기지 못했다(.gaf/rea/{new} 가 이미 있다 · .gaf/rea/{old} 에 남았다)")
+            else:
+                try:
+                    _move(source, target_work)
+                except OSError as exc:
+                    notes.append(f"REA 작업 폴더를 옮기지 못했다(.gaf/rea/{old} 에 남았다): {exc}")
+        moved = not source.exists() and target_work.is_dir()      # 옛 폴더가 새 자리에 있다(이번에 · 꺼지기 전에 옮겼다)
+        exports = self._rea_exports_file()
+        if exports.is_file():
+            try:
+                with file_lock(exports):
+                    data = _read_json(exports)
+                    if not isinstance(data, dict):
+                        notes.append(f"REA 가 내보낸 묶음의 기록({EXPORTS_FILE})을 읽지 못해 새 이름으로 옮기지 못했다")
+                    else:
+                        before = dict(data)
+                        rows, kept = data.pop(old, None), data.pop(new, None)
+                        merged = {**(kept if resume and isinstance(kept, dict) else {}), **(rows if isinstance(rows, dict) else {})}
+                        if moved:
+                            merged = {(new_key + key[len(old_key):] if key == old_key or key.startswith(old_key + "/") else key): row
+                                      for key, row in merged.items()}
+                        if merged:
+                            data[new] = merged
+                        if data != before:
+                            _atomic_json(exports, data)
+            except OSError as exc:
+                notes.append(f"REA 가 내보낸 묶음의 기록을 새 이름으로 옮기지 못했다: {exc}")
+        return " · ".join(notes)
+
+    def _rea_note_export(self, name: str, path, work=None) -> None:
         """`export_evidence_bundle` 이 돌아온 그 파일의 지문을 `.gaf/rea-exports.json` 에 적는다(스레드에서 부른다 · 못 적어도 넘어간다 —
         그때는 형식 확인이 「적어 둔 파일이 아니다」로 알린다). 그 파일은 세션의 Write · Edit · 셸 · REA 모두에게 닫힌 자리다."""
         from . import check as rea_check
         from ..paths import _atomic_json, _read_json, file_lock
 
         try:
+            path = _in_work(path, work)                          # 12-03 전수 조사 E11: 상대 경로는 REA 처럼 작업 폴더에서 푼다
             if not isinstance(path, str) or not os.path.isfile(path):
                 return
             row = {"sha256": rea_check.fingerprint(path), "bytes": os.path.getsize(path),
@@ -373,12 +494,14 @@ class ReaHost:
         except Exception:  # noqa: BLE001
             pass
 
-    def _rea_import_refusal(self, name: str, path) -> str:
+    def _rea_import_refusal(self, name: str, path, work=None) -> str:
         """`import_evidence_bundle` 을 받을지 — "" 면 받는다. 이 역할이 내보낸 것으로 적어 둔 묶음이고 지문이 그대로일 때만."""
         from . import check as rea_check
 
         if not isinstance(path, str) or not path.strip():
             return ""                                             # 꼴이 틀린 값은 REA 가 까닭을 알려 준다
+        # 12-03 전수 조사 E11: REA 는 자식의 cwd(작업 폴더)에서 상대 경로를 푼다 — 지휘자의 지금 폴더로 풀어 제 묶음을 거절했다
+        path = _in_work(path, work)
         try:
             wanted = self._rea_exports(name).get(rea_check.export_key(path))
             if not wanted:
@@ -503,7 +626,7 @@ class ReaHost:
             if old is None or not (old.client is not None or old.opening is not None or old.calls or old.temps):
                 return None
             sessions[name] = ReaSession(name=name, work=old.work, grants=old.grants, denied=old.denied, asked=old.asked,
-                                        task=old.task, issued=dict(old.issued), call_n=old.call_n)
+                                        task=old.task, issued=dict(old.issued), call_n=old.call_n, records=old.records)
             old.closed = True
             # 내리기 전까지 쥐어 둔다 — 떼어 낸 쪽(세션 닫기)이 닫기를 기다리다 끊겨도 끌 때 `_rea_close_all` 이 내린다
             self.__dict__.setdefault("_rea_detached", {})[id(old)] = old
@@ -542,6 +665,7 @@ class ReaHost:
         client, state.client = state.client, None
         if client is not None:
             await _close_client(client)
+            state.exited = getattr(client, "exited", None) is True    # 12-03 전수 조사 E5: 닫기가 돌아온 것과 끝난 것을 가른다
             with contextlib.suppress(Exception):
                 self.store.emit("rea.closed", role=state.name)
         if jobs:
@@ -829,6 +953,13 @@ def _drop_temps(temps) -> None:
         if folder.parent.name == gaf_paths.REA_TEMP_FOLDER and _TEMP_HOME.fullmatch(folder.name):
             with contextlib.suppress(OSError):
                 os.rmdir(folder.parent)
+
+
+def _in_work(path, work):
+    """REA 가 푸는 꼴로 — 상대 경로는 작업 폴더(자식의 cwd)에 붙인다. 글이 아니거나 작업 폴더를 모르면 그대로(12-03 전수 조사 E11)."""
+    if not isinstance(path, str) or work is None or os.path.isabs(path):
+        return path
+    return os.path.join(str(work), path)
 
 
 def _make_parents(paths: list[str], work: Path) -> None:

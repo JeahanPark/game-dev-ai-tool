@@ -11,10 +11,17 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from .paths import Paths, _atomic_json, _read_json, file_lock, run_dir
+from .paths import Paths, Unknown, _atomic_json, _known, _read_json, file_lock, run_dir
 
 FILE = "projects.json"
 KEEP = 50                       # 적어 두는 프로젝트 수의 한도(오래 안 연 것부터 버린다)
+UNKNOWN = "이 PC 의 프로젝트 목록(projects.json)을 확실히 읽지 못했다"   # 모름(12-03 확인 S7) — 부른 쪽이 「잠시 뒤 다시」 등을 붙인다
+REMOTE_OPEN = ("원격 접속을 켜 둔 프로젝트다 — 목록에서 빼면 그 넘김을 끌 기록을 잃는다. 먼저 끈다: "
+               "python -m gaf remote off --root \"{root}\"")
+
+
+class RemoteOpen(ValueError):
+    """원격(공개 · 사설망) 넘김을 켜 둔 줄은 목록에서 빼지 않는다 — 그 줄이 넘김을 끌 유일한 기록이다(12-03 GPT 확인 S8-1)."""
 
 
 def _resolved(root) -> str:
@@ -55,31 +62,59 @@ def _entry(raw) -> dict | None:
             "public": raw.get("public") is True and serve != 0, "public_port": public_port}
 
 
-def read_entries() -> list[dict] | None:
-    """적어 둔 프로젝트 — 최근에 연 것 먼저. 파일을 읽지 못했으면(없다 · 잠겼다 · 깨졌다) None — 「비었다」와 가린다."""
-    data = _read_json(_file())
-    if data is None:
-        return None
-    items = data.get("projects")
+def known_entries() -> list[dict]:
+    """적어 둔 프로젝트를 확실히 본다 — 최근에 연 것 먼저. 목록은 모두 이것(paths._known — 「확실함 / 모름」 하나)으로 읽는다:
+    파일이 없으면 빈 목록(확실함), 못 읽었거나 깨졌으면 Unknown(「비었다」로 보지 않는다 · 12-03 GPT 확인 S7). 고르거나 바꾸는 길 ·
+    공개 길 · 원격 길은 이것을 보고, 모르면 하려던 것을 그대로 두고 알린다."""
+    data = _known(_file())
+    items = [] if data is None else data.get("projects")
     if not isinstance(items, list):
-        return []
+        raise Unknown(f"{FILE} 의 목록이 깨졌다", broken=True)
     return [entry for entry in map(_entry, items) if entry is not None]
 
 
+def read_entries() -> list[dict] | None:
+    """known_entries 와 같다 — 모르면 None(「비었다」와 가린다 · 앞에 본 것을 지키는 길이 쓴다)."""
+    try:
+        return known_entries()
+    except Unknown:
+        return None
+
+
 def entries() -> list[dict]:
-    """적어 둔 프로젝트 — 최근에 연 것 먼저. 파일이 없거나 깨졌으면 빈 목록."""
+    """보여 주기만 하는 길 — 모르면 빈 목록. 고르거나 바꾸는 길은 known_entries(모르면 Unknown)를 쓴다."""
     return read_entries() or []
 
 
+def row_of(root, rows: list[dict]) -> dict | None:
+    """그 프로젝트의 줄(rows 는 known_entries 로 확실히 읽은 것) — 없으면 None."""
+    key = _same(root)
+    return next((row for row in rows if _same(row["root"]) == key), None)
+
+
+def _rows_to_change() -> list[dict]:
+    """고치는 길(적기 · 빼기 · 포트)이 읽는 목록 — known_entries 를 거친다. 없으면 빈 목록, 있는데 못 읽었으면(잠김 · 권한) OSError
+    (Unknown) — 12-03 전수 조사 C10: 잠깐 못 읽은 목록을 빈 것으로 보고 덮어써, 다른 프로젝트 줄과 원격 설정(port · serve · tailscale)이
+    지워졌다. 깨졌으면 빈 목록에서 다시 시작한다(C10 설계 — 공개 길 · 원격 길은 그 전에 known_entries 로 보고 모르면 멈춘다)."""
+    try:
+        return known_entries()
+    except Unknown as error:
+        if error.broken:
+            return []
+        raise
+
+
 def _write(rows: list[dict]) -> None:
-    _atomic_json(_file(), {"v": 1, "projects": rows[:KEEP]})
+    """적는다 — 한도(KEEP)를 넘으면 오래 안 연 것부터 버리되, 원격(공개 · 사설망) 넘김을 켜 둔 줄은 버리지 않는다(그 넘김을 끌 유일한
+    기록 · 12-03 GPT 확인 S8-1)."""
+    _atomic_json(_file(), {"v": 1, "projects": rows[:KEEP] + [row for row in rows[KEEP:] if row.get("serve")]})
 
 
-def remember(root, name: str, *, clock: Callable[[], float] = time.time) -> None:
-    """프로젝트를 목록 맨 앞에 적는다. 같은 뿌리는 하나만 두고 이름 · 시각을 고친다(port 는 그대로).
+def remember(root, name: str, *, clock: Callable[[], float] = time.time) -> bool:
+    """프로젝트를 목록 맨 앞에 적는다. 같은 뿌리는 하나만 두고 이름 · 시각을 고친다(port 는 그대로) → 적었으면 True.
 
-    못 써도 오류를 올리지 않는다 — 목록을 못 고친다고 지휘자가 못 뜨면 안 된다. 읽고-고치고-쓰는 동안 파일을 잠근다(다른
-    지휘자가 같은 때 적어도 서로의 것을 지우지 않게 — 11-13 QA 결함-31).
+    못 써도 오류를 올리지 않는다 — 목록을 못 고친다고 지휘자가 못 뜨면 안 된다(False 를 돌려 부르는 쪽이 알린다). 읽고-고치고-쓰는 동안
+    파일을 잠근다(다른 지휘자가 같은 때 적어도 서로의 것을 지우지 않게 — 11-13 QA 결함-31).
     """
     try:
         key = _same(root)
@@ -87,11 +122,12 @@ def remember(root, name: str, *, clock: Callable[[], float] = time.time) -> None
         with file_lock(_file()):
             _remember(root, name, key, opened)
     except (OSError, ValueError, OverflowError):
-        pass
+        return False
+    return True
 
 
 def _remember(root, name, key, opened) -> None:
-    rows = entries()
+    rows = _rows_to_change()
     old = next((row for row in rows if _same(row["root"]) == key), {})
     rows = [row for row in rows if _same(row["root"]) != key]
     rows.insert(0, {"root": _resolved(root), "name": str(name), "opened_at": opened, "port": old.get("port", 0),
@@ -102,14 +138,17 @@ def _remember(root, name, key, opened) -> None:
 
 
 def forget(root) -> bool:
-    """목록에서 뺀다 → 있었으면 True. 프로젝트 폴더는 건드리지 않는다."""
+    """목록에서 뺀다 → 있었으면 True. 프로젝트 폴더는 건드리지 않는다. 원격 넘김을 켜 둔 줄은 빼지 않는다(RemoteOpen — 명령줄 ·
+    화면 · 서버 API 가 모두 이 함수를 지난다 · 12-03 GPT 확인 S8-1)."""
     key = _same(root)
     with file_lock(_file()):
-        rows = entries()
-        kept = [row for row in rows if _same(row["root"]) != key]
-        if len(kept) == len(rows):
+        rows = _rows_to_change()
+        gone = [row for row in rows if _same(row["root"]) == key]
+        if not gone:
             return False
-        _write(kept)
+        if any(row["serve"] for row in gone):
+            raise RemoteOpen(REMOTE_OPEN.format(root=gone[0]["root"]))
+        _write([row for row in rows if _same(row["root"]) != key])
     return True
 
 
@@ -139,7 +178,7 @@ def _set_port(root, port, field):
         raise ValueError(f"포트는 0~65535 사이의 정수여야 한다: {port!r}")
     key = _same(root)
     with file_lock(_file()):
-        rows = entries()
+        rows = _rows_to_change()
         for row in rows:
             if _same(row["root"]) == key:
                 row[field] = port
@@ -173,7 +212,7 @@ def set_serve(root, serve: int, https: bool = False, *, tailscale: bool = False,
         raise ValueError(f"포트는 0~65535 사이의 정수여야 한다: {serve!r}")
     key = _same(root)
     with file_lock(_file()):
-        rows = entries()
+        rows = _rows_to_change()
         for row in rows:
             if _same(row["root"]) == key:
                 row["serve"], row["https"] = serve, bool(https) and serve != 0
@@ -198,14 +237,22 @@ def last() -> Path | None:
 
 
 def overview(entry: dict, *, alive: Callable[[int], bool] | None = None) -> dict:
-    """프로젝트 하나의 지금 모습 — 파일만 읽는다(HTTP · 접근 값 파일 없음)."""
-    if alive is None:
-        from .app import pid_alive as alive           # gaf.app 쪽이 이 모듈을 쓰므로 여기서 늦게 가져온다
+    """프로젝트 하나의 지금 모습 — 파일만 읽는다(HTTP · 접근 값 파일 없음). alive 는 시험이 갈아 끼우는 pid 확인이다."""
+    real_alive = alive is None
     root = str(entry.get("root", ""))
     paths = Paths(Path(root))
     exists = _usable(root)
     server = _read_json(paths.server) if exists else None
-    running = bool(server) and bool(alive(server.get("pid")))
+    if real_alive:
+        from .app import server_alive                 # 12-03 전수 조사 S1: pid · 뜬 시각(옛 기록 · 못 읽으면 포트)까지 본다
+
+        running = bool(server) and server_alive(server)
+    else:
+        running = bool(server) and bool(alive(server.get("pid")))
+        if running and server.get("born") is not None:
+            from .doors import born                   # 12-03 전수 조사 S1: 다시 쓰인 pid 는 「켜짐」이 아니다(뜬 시각까지 본다)
+
+            running = born(server.get("pid")) == server["born"]
     live_port = server.get("port") if running else None
     state = (_read_json(paths.state) if exists else None) or {}
     decisions = state.get("decisions")

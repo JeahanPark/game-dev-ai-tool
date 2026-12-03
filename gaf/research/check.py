@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import urllib.parse
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from . import text
@@ -84,8 +85,26 @@ def _urls(body: str) -> list[str]:
     return [url.rstrip(".,;:!?」』") for url in _URL.findall(body)]
 
 
+SLASH_SITES = ("reddit.com",)            # 경로 끝 `/` 하나를 떼고 견주는 곳(12-03 전수 조사 E10 — 수집하는 갈래 가운데 그 꼴을 쓰는 곳)
+
+
 def _same(url: str) -> str:
-    return url.rstrip("/").casefold()
+    """주소를 견줄 꼴(12-03 전수 조사 E10) — scheme · 호스트만 소문자로(둘은 대소문자를 안 가린다) · 경로 · 질의 · 조각은 그대로다(영상
+    번호처럼 대소문자가 뜻이 있다 — 전에는 통째로 접어 대소문자만 다른 영상을 같은 증거로 봤다). 경로 끝의 `/` 하나는 Reddit 주소에서만
+    뗀다(수집한 글 주소는 끝 `/` 가 있든 없든 같은 글이다 — GPT 교차 검토 뒤: 다른 곳의 `/manual` 과 `/manual/` 은 같은 자원이라는
+    보장이 없다). 뿌리(`/`)는 어디서나 빈 경로와 같다. 질의 속은 건드리지 않는다. 못 나누는 꼴은 그대로."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        name = parts.hostname or ""
+    except ValueError:
+        return url
+    user, at, host = parts.netloc.rpartition("@")
+    path = parts.path
+    if path == "/":
+        path = ""
+    elif path.endswith("/") and any(name == site or name.endswith("." + site) for site in SLASH_SITES):
+        path = path[:-1]
+    return urllib.parse.urlunsplit((parts.scheme.lower(), user + at + host.lower(), path, parts.query, parts.fragment))
 
 
 def _quote(line: str) -> str:

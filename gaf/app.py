@@ -31,23 +31,32 @@ def build(root: Path, *, engines: dict | None = None, clock=time.time,
     paths = Paths(Path(root).resolve())
     config = load_config(paths)
     store = Store(paths, clock=clock)
+    choice = None
     if engines is None:
+        from . import hooks
         from .engines.claude import ClaudeEngine, ClaudeEngineOptions
 
         from .engines.codex import CodexEngine, CodexEngineOptions
 
+        # 12-03 전수 조사 E1(GPT 교차 검토 뒤): gaf.json 의 엔진 실행 파일 · 설정 출처는 이 PC 의 사람이 믿은 값만 쓴다 — 믿지 않았거나
+        # 못 쓰는 꼴이면 기본값(설정 출처 없음 · PATH 다음 딸린 Codex)으로 열고 지휘자가 알림 한 줄을 띄운다(hooks.engine_choice)
+        choice = hooks.engine_choice(paths.root, config)
         engines = {
             "claude": ClaudeEngine(ClaudeEngineOptions(
-                setting_sources=config.claude["setting_sources"],
+                setting_sources=choice["setting_sources"],
                 system_prompt=config.claude["system_prompt"])),
             # Codex SDK 는 세션을 열 때 불러온다 — 안 깔려 있으면 그 엔진을 쓰는 역할에만 「쓸 수 없다」가 뜬다.
-            "codex": CodexEngine(CodexEngineOptions(codex_bin=config.codex.get("bin") or None)),
+            # 12-03 전수 조사 E1-a: 믿은 내용 지문도 넘긴다 — 엔진이 띄우기 직전마다 대조한다(켠 뒤 같은 자리의 파일이 바뀌면 쓰지 않는다)
+            "codex": CodexEngine(CodexEngineOptions(codex_bin=choice["codex_bin"], codex_sha256=choice["codex_sha256"])),
             # 역할 글에 `engine: fake` 라고 적은 역할(시험 · 탐침)이 돌게 붙여 둔다 — 시험 전용 엔진이라 고르는 자리(set_role · 새 역할 ·
             # 화면의 엔진 칸)에는 내놓지 않는다(engines/base.py 의 selectable · GAF_TEST_ENGINES=1 이면 내놓는다 · 1.18.0 검수 M2).
             "fake": FakeEngine(),
         }
     conductor = Conductor(paths, config, store, engines, clock=clock,
                           sleep=sleep, tick_seconds=tick_seconds)
+    # 12-03 전수 조사 새-2: 켤 때 실제로 쓴 엔진 · 환경 값 — 지휘자가 지금의 gaf.json · 믿음과 견줘 「다시 켠 뒤」 알림을 지킨다.
+    # 환경 정리(gaf serve 의 clean_env)도 이 값의 pass_env 를 쓴다(적은 것과 쓴 것이 어긋나지 않게)
+    conductor.engine_started = choice
     return App(paths, config, store, conductor)
 
 
@@ -131,6 +140,66 @@ def pid_alive(pid: int) -> bool:
 _RUN_ID = re.compile(r"[0-9a-f]{32}")
 
 
+def server_state(record, *, alive=None) -> str:
+    """적힌 지휘자가 아직 그 프로세스인가 → "alive" · "dead" · "unknown"(그 지휘자인지 가리지 못했다).
+
+    12-03 전수 조사 S1: pid 는 다시 쓰인다(PC 를 끄고 켜면 기록이 남는다) — 다른 프로그램이 그 번호를 받으면 「떠 있다」로 보여
+    아이콘 · 화면 · 명령줄 어느 길로도 지휘자를 못 켰다. 뜬 시각을 적었으면 그것을 견준다. GPT 검토 뒤 · 재검토 뒤: 뜬 시각이 없는
+    옛 기록(1.27.0 까지) · 뜬 시각을 못 읽는 때는 그 지휘자의 본 포트를 「누가 쥐었나」까지 본다 — 떠 있는 지휘자는 늘 제 포트를
+    듣는다. 아무도 안 들으면 · 다른 프로세스가 들으면 죽은 기록이고, 적힌 pid 가 들으면 살아 있다. 누가 쥐었는지 이 PC 에서 못
+    읽으면(그런 OS) 「살아 있다」로 확정하지 않고 unknown 이다 — 부른 쪽이 둘째 지휘자를 띄우지 않고 확인 · 복구 길을 알린다
+    (unknown_server_text · 남의 프로세스는 끄지 않는다). 포트 없는 옛 기록(접근 값 파일)도 unknown 이다. alive 는 시험의 손이다."""
+    from .doors import born, port_free, port_held_by
+
+    pid = record.get("pid") if isinstance(record, dict) else None
+    if not (alive or pid_alive)(pid):
+        return "dead"
+    if record.get("born") is not None:
+        now = born(pid)
+        if now is not None:
+            return "alive" if now == record["born"] else "dead"
+    port = record.get("port")
+    if not (type(port) is int and 0 < port <= 65535):
+        return "unknown"
+    if port_free(port):
+        return "dead"
+    held = port_held_by(port, pid)                   # 세 번째 검토: 그 pid 를 가려낼 만큼 다 읽었을 때만 죽었다고 한다
+    return "unknown" if held is None else ("alive" if held else "dead")
+
+
+def server_alive(record, *, alive=None) -> bool:
+    """적힌 지휘자가 떠 있다고 확인했나(server_state 가 alive) — unknown 은 떠 있다고 보지 않는다."""
+    return server_state(record, alive=alive) == "alive"
+
+
+def check_server(paths: Paths) -> tuple[str, dict | None]:
+    """server.json 의 지휘자 → (상태, 적힌 것). 상태는 "none"(기록 없음) · "alive" · "dead" · "unknown"."""
+    record = _read_json(paths.server)
+    return ("none", None) if not record else (server_state(record), record)
+
+
+def unknown_server_text(paths: Paths, record: dict) -> str:
+    """주인을 가리지 못한 지휘자 기록의 확인 · 복구 길(12-03 전수 조사 S1 · GPT 재검토)."""
+    root = paths.root
+    return (f"지휘자 기록(pid {record.get('pid')} · 포트 {record.get('port')})이 이 프로젝트의 지휘자인지 확인하지 못했다 — 그 포트를 쥔 "
+            f"프로그램을 이 PC 에서 읽지 못했다(둘째 지휘자는 띄우지 않았다). python -m gaf shutdown --root \"{root}\" 로 꺼 보고(그 포트의 "
+            f"프로그램이 이 지휘자가 아니면 거절된다), 아니면 그 포트를 쓰는 프로그램을 끄거나 낡은 기록 {paths.server} 를 지운 뒤 "
+            f"python -m gaf open --root \"{root}\" 로 다시 연다")
+
+
+def unknown_record(paths: Paths) -> dict | None:
+    """주인을 가리지 못한 기록(unknown)에 접근 값을 붙인 것 → 아니면 None. 끄기(shutdown)만 이것으로 청해 본다 — 그 포트의
+    프로그램이 이 지휘자가 아니면 접근 값을 몰라 거절한다(죽은 지휘자의 접근 값은 다른 곳에서 통하지 않는다)."""
+    state, record = check_server(paths)
+    if state != "unknown":
+        return None
+    secret_file = _key_file(record.get("run"))
+    secret = _read_json(secret_file) if secret_file is not None else None
+    if not (secret and secret.get("pid") == record.get("pid") and secret.get("key")):
+        return None
+    return {**record, "key": secret.get("key"), "url": secret.get("url")}
+
+
 def _key_file(run_id) -> Path | None:
     return run_dir() / f"{run_id}.json" if isinstance(run_id, str) and _RUN_ID.fullmatch(run_id) else None
 
@@ -144,13 +213,16 @@ def write_server(paths: Paths, *, port: int, key: str, url: str, started_at: str
     if os.name != "nt":
         with contextlib.suppress(OSError):
             folder.chmod(0o700)
-    for stale in folder.glob("*.json"):              # 죽은 지휘자가 남긴 파일을 치운다
-        if _RUN_ID.fullmatch(stale.stem) and not pid_alive((_read_json(stale) or {}).get("pid")):
+    for stale in folder.glob("*.json"):              # 죽은 지휘자가 남긴 파일을 치운다(가리지 못한 것은 둔다)
+        if _RUN_ID.fullmatch(stale.stem) and server_state(_read_json(stale) or {}) == "dead":
             with contextlib.suppress(OSError):
                 stale.unlink()
     run_id = secrets.token_hex(16)
-    _atomic_json(folder / f"{run_id}.json", {"pid": os.getpid(), "key": key, "url": url, "root": str(paths.root)})
-    _atomic_json(paths.server, {"pid": os.getpid(), "port": port, "run": run_id, "started_at": started_at})
+    from .doors import born
+
+    me = born(os.getpid())                           # 12-03 전수 조사 S1: 뜬 시각도 적는다(pid 가 다시 쓰여도 가린다)
+    _atomic_json(folder / f"{run_id}.json", {"pid": os.getpid(), "born": me, "key": key, "url": url, "root": str(paths.root)})
+    _atomic_json(paths.server, {"pid": os.getpid(), "born": me, "port": port, "run": run_id, "started_at": started_at})
 
 
 def clear_server(paths: Paths) -> None:
@@ -167,7 +239,7 @@ def clear_server(paths: Paths) -> None:
 def read_server(paths: Paths) -> dict | None:
     """떠 있는 지휘자(pid · port · key · url) → 없으면 None. 접근 값 파일을 못 읽으면 key · url 이 없다."""
     record = _read_json(paths.server)
-    if not record or not pid_alive(record.get("pid")):
+    if not record or not server_alive(record):
         return None
     secret_file = _key_file(record.get("run"))
     secret = _read_json(secret_file) if secret_file is not None else None

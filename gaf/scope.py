@@ -1,9 +1,11 @@
 """역할이 쓸 수 있는 경로와 셸 명령을 확인한다."""
 from __future__ import annotations
 
+import base64
 import os
 import re
 import tempfile
+import time
 from fnmatch import fnmatchcase
 from functools import lru_cache
 from pathlib import Path, PurePath
@@ -87,6 +89,17 @@ _TAILNET_COMMAND = re.compile(r"\btailscale(?:\.exe)?[\"']?\s+(?:funnel|serve|se
                               re.IGNORECASE)
 TAILNET_REASON = ("원격 접속(Tailscale 의 serve · funnel · 설정)은 세션이 켜고 끄지 않는다 — "
                   "사람이 PC 화면의 설정이나 `python -m gaf remote` 로 한다")
+# 12-03(C2 검토 뒤 총괄 결정): git 설정은 세션이 바꾸지 않는다 — 승인한 push 는 원격 이름으로 나가서, 그 사이 설정(url.<x>.insteadOf ·
+# remote 의 url · 훅 · 돌릴 프로그램)이 바뀌면 목적지가 바뀌거나 지휘자가 돌리는 git 이 세션이 고른 것을 돌린다. 저장소의 설정 파일(.git/**)은
+# ALWAYS_DENY, 사용자 설정 파일은 _can_write_place 가 막는다. 알아볼 수 있는 꼴만 본다(스크립트 · 프로그램 속은 못 본다).
+GIT_CONFIG_REASON = ("git 설정(git config 쓰기 · git remote 바꾸기 · GIT_CONFIG_* 환경값 심기)은 세션이 바꾸지 않는다 — 사람이 바꾼다. "
+                     "읽기(git config --get · --list)는 되고, 한 번만 쓸 값은 `git -c 이름=값 …` 으로 준다")
+GIT_CONFIG_FILE_REASON = "늘 막는 곳이다: git 의 사용자 설정(~/.gitconfig · ~/.config/git/config — 사람만 고친다)"
+_GIT_CONFIG_ENV = re.compile(
+    r"GIT_CONFIG\w*[\"']?\s*[:+]?=(?!=)"                                         # 넣기(bash · env · cmd 의 set · PowerShell 의 $env:)
+    r"|\b(?:export|declare|typeset|readonly|local|unset|setx)\b[^;&|\n]*\bGIT_CONFIG"   # 내보내기 · 지우기 · 사용자 환경에 심기
+    r"|(?<![$\w])env:[^;|\n]*GIT_CONFIG"                                            # PowerShell 의 env: 드라이브(Set-Item · New-Item …)
+    r"|SetEnvironmentVariable\s*\(\s*[\"']GIT_CONFIG", re.IGNORECASE)
 LOOSE_PATCH_REASON = ("이 세션의 작업 폴더는 프로젝트 뿌리가 아니다. "
                       "패치의 경로는 전체 경로({root}/…)로 적는다: {paths}")
 
@@ -111,8 +124,21 @@ def tool_denied(tool_name) -> bool:
     return _TOOL_DENIED.fullmatch(str(tool_name or "")) is not None
 
 
+try:                                              # Windows 가 파일 이름을 견주는 법(ntpath.normcase 가 쓰는 것과 같다)
+    from _winapi import LCMAP_LOWERCASE as _LOWERCASE, LCMapStringEx as _lcmap, LOCALE_NAME_INVARIANT as _INVARIANT
+except ImportError:                               # Windows 가 아니거나 옛 Python — 소문자로만 접는다
+    _lcmap = None
+
+
 def _case(text: str) -> str:
-    return text.casefold() if os.name == "nt" else text
+    """Windows 의 이름 견주기 꼴 — NTFS 처럼 글자 하나씩 소문자로 접는다(그 밖의 OS 는 그대로).
+    12-03 전수 조사 G14: casefold 는 ß/ss · K(켈빈)/k · ſ/s 를 같게 봐서 승인한 `Strasse/**` 가 다른 폴더 `Straße/…` 까지 열었다
+    (outside._key 는 normcase 다 — 이 PC 의 NTFS 와 CompareStringOrdinal 로 잰 짝과 같다)."""
+    if os.name != "nt":
+        return text
+    if text.isascii() or _lcmap is None:
+        return text.lower()
+    return _lcmap(_INVARIANT, _LOWERCASE, text)
 
 
 def plain_glob(pattern) -> str:
@@ -227,10 +253,37 @@ def _root(root) -> Path:
     return Path(str(root).replace("\\", "/")).resolve()
 
 
+_BAD_NAME = frozenset('<>"|?*') | frozenset(map(chr, range(32)))
+
+
+def _impossible_name(part: str) -> bool:
+    """파일 · 폴더 이름이 될 수 없는 조각인가 — 255 자를 넘거나(Windows 는 UTF-16 단위 · 그 밖은 바이트) Windows 가 받지 않는 글자가 든 것."""
+    if os.name == "nt":
+        return len(part.encode("utf-16-le", "surrogatepass")) // 2 > 255 or not _BAD_NAME.isdisjoint(part)
+    return len(part.encode("utf-8", "surrogatepass")) > 255
+
+
+def _resolved(path: Path) -> Path:
+    """resolve — 12-03(실제 명령 되돌려 보기): 운영체제가 이름을 풀지 못하면(긴 한글 글의 `이름:…:…` 꼴에서 WinError 1113 · 사라진 공유
+    64 …) 문 전체가 오류로 막혔다.
+    12-03 두 번째 검토 E1: 파일 이름이 될 수 없는 조각부터만 글자로 붙이고 그 앞은 그대로 푼다(앞의 링크는 따른다 — 그 뒤에는 있는 것이
+    없다). 그런 조각이 없는데 풀지 못한 것(진짜 쓰기 대상 · 링크 대상일 수 있다)은 OSError 그대로 — 부르는 쪽이 막는다(PATH_REASON).
+    Windows 는 `..` 를 글자로 푼다."""
+    try:
+        return path.resolve()
+    except OSError as exc:
+        error = exc
+    parts = Path(os.path.normpath(path)).parts
+    for at in range(1, len(parts)):
+        if _impossible_name(parts[at]):
+            return Path(*parts[:at]).resolve().joinpath(*parts[at:])
+    raise error
+
+
 def _canon(path, base: Path) -> str:
     """경로 하나를 견줄 꼴로: 절대 경로로 · 링크와 `..` 를 풀고 · Windows 가 떼는 것(끝 점 · `:` 뒤 · `\\\\?\\`)을 떼고 · `/` 로."""
     candidate = Path(_plain(str(path).replace("\\", "/")))
-    candidate = (candidate if candidate.is_absolute() else base / candidate).resolve()
+    candidate = _resolved(candidate if candidate.is_absolute() else base / candidate)
     if os.name == "nt" and candidate.parts:
         parts = (_win_part(part) for part in candidate.parts[1:])
         candidate = Path(candidate.parts[0], *(part for part in parts if part))
@@ -281,7 +334,9 @@ def _glob_regex(pattern: str) -> re.Pattern:
         else:
             parts.append(re.escape(char))
             index += 1
-    return re.compile("^" + "".join(parts) + "$")
+    # 12-03 전수 조사 R 뒤(총괄 결정): `**` 는 그 아래 전부다 — 줄바꿈이 든 이름까지(DOTALL). 그 앞에는 `*`([^/]*)는 줄바꿈 이름을 받고
+    # `**`(.*)는 못 받아 `docs/**` 역할이 `docs/ui/*.md` 를 「범위 밖」으로 봤다.
+    return re.compile("^" + "".join(parts) + "$", re.DOTALL)
 
 
 def glob_match(path_posix: str, pattern: str) -> bool:
@@ -299,11 +354,52 @@ def can_write(path, globs, root, *, library_raw=False) -> tuple[bool, str]:
     if os.name == "nt" and _DEVICE_HEAD.match(str(path)):
         return False, DEVICE_REASON
     base = _root(root)
+    # 12-03 두 번째 검토 C3: 사용자 git 설정이 링크여도 — 링크를 풀기 전의 이름으로도 본다(푼 대상 · 같은 파일은 _can_write_place)
+    lexical = _git_user_guard(base)[0]
+    if any(_case(_lexical(spelling, base)) in lexical for spelling in _spellings(path)):
+        return False, GIT_CONFIG_FILE_REASON
     for full in _readings(path, base):
         allowed, reason = _can_write_place(full, globs, base, library_raw=library_raw)
         if not allowed:
             return False, reason
     return True, ""
+
+
+def _lexical(path, base: Path) -> str:
+    """링크를 풀지 않은 전체 경로(`..` 는 글자로 · Windows 가 떼는 것은 뗀다)."""
+    candidate = Path(_plain(str(path).replace("\\", "/")))
+    candidate = Path(os.path.normpath(candidate if candidate.is_absolute() else base / candidate))
+    if os.name == "nt" and candidate.parts:
+        candidate = Path(candidate.parts[0], *(part for part in map(_win_part, candidate.parts[1:]) if part))
+    return _plain(candidate.as_posix())
+
+
+def _git_user_configs() -> list[str]:
+    """git 이 읽는 사용자 설정 파일(집 폴더 후보마다 ~/.gitconfig · ~/.config/git/config · $XDG_CONFIG_HOME/git/config)."""
+    found = [os.path.join(home, *parts) for home in _homes() for parts in ((".gitconfig",), (".config", "git", "config"))]
+    if os.environ.get("XDG_CONFIG_HOME"):
+        found.append(os.path.join(os.environ["XDG_CONFIG_HOME"], "git", "config"))
+    return found
+
+
+def _git_user_guard(base: Path):
+    """12-03 두 번째 검토 C3: 사용자 git 설정을 견줄 꼴 — (링크를 풀지 않은 이름들, 푼 대상들, 파일 번호들). 잠깐(몇 초) 담아 둔다
+    (쓰기 대상마다 다시 풀지 않게)."""
+    return _git_user_guard_at(base.as_posix(), tuple(_git_user_configs()), int(time.monotonic() // 5))
+
+
+@lru_cache(maxsize=8)
+def _git_user_guard_at(base_text: str, configs: tuple, _bucket: int):
+    base = Path(base_text)
+    lexical = frozenset(_case(_lexical(path, base)) for path in configs)
+    resolved = []
+    for path in configs:
+        try:
+            resolved.append(_canon(path, base))
+        except OSError:
+            continue
+    ids = frozenset(found for found in (_own_id(place) for place in resolved) if found is not None)
+    return lexical, tuple(resolved), ids
 
 
 def _can_write_place(full: str, globs, base: Path, *, library_raw=False) -> tuple[bool, str]:
@@ -323,9 +419,14 @@ def _can_write_place(full: str, globs, base: Path, *, library_raw=False) -> tupl
     temp = _rea_temp_place()
     if temp is not None and _reaches(full, temp, search=False):
         return False, REA_TEMP_REASON
+    # 12-03(C2 검토 뒤 총괄 결정): git 의 사용자 설정 파일은 프로젝트 밖 쓰기 승인이 집 폴더를 열어도 쓰지 않는다(GIT_CONFIG_REASON 의 까닭)
+    # 12-03 두 번째 검토 C3: 이름으로 고르지 않는다 — 링크를 푼 대상 · 다른 이름의 같은 파일(하드 링크)도 같은 곳이다
+    _, guarded, guarded_ids = _git_user_guard(base)
+    if any(_case(full).rstrip("/") == _case(place).rstrip("/") for place in guarded) or (guarded_ids and _own_id(full) in guarded_ids):
+        return False, GIT_CONFIG_FILE_REASON
     inside, relative = _under(full, base)
     # 절대 경로 비교에도 정리된 전체 경로를 쓴다.
-    absolute = (base / relative).resolve().as_posix() if inside else relative
+    absolute = _resolved(base / relative).as_posix() if inside else relative
     for pattern in ALWAYS_DENY:
         # 지휘자의 서랍 복사만 예외다. 세션 도구는 이 값을 넘기지 않는다. 다른 금지와 쓰기 범위는 그대로 본다.
         if library_raw and pattern == "wiki/raw/**" and inside and glob_match(relative, "wiki/raw/서랍/**"):
@@ -475,10 +576,197 @@ def bash_denied(command: str, patterns: list[str]) -> str | None:
         # 따옴표를 벗긴 글로도 읽는다 — PowerShell 이 배치 파일(.cmd)에 넘긴 인자는 cmd.exe 가 다시 읽어서,
         # 따옴표 안에 있던 `&` · 괄호가 명령을 잇는다(`gaf ask 'a&git' push` 가 `git push` 를 돌린다)
         calls += git_calls(_QUOTES.sub(" ", command))
+    if _BRACE_HINT.search(command):
+        # 12-03 두 번째 검토 덤: bash 는 중괄호를 펼친 뒤에 명령을 읽는다(`git {push,origin}` · `g{i..i}t push`) — 펼친 인자로도 본다
+        try:
+            expanded = [" ".join(raw) for raw, _, _ in _shell_commands(command, "bash")]
+        except _ShellWriteLimit:
+            expanded = []
+        texts += expanded
+        calls += [call for text in expanded for call in git_calls(text)]
     if calls:
         texts.append("\n".join(dict.fromkeys(calls)))
     return next((pattern for pattern in patterns
                  if any(re.search(pattern, text, re.IGNORECASE) for text in texts)), None)
+
+
+# ---- 12-03(C2 검토 뒤 총괄 결정): git 설정을 바꾸는 명령(GIT_CONFIG_REASON)
+_GIT_CONFIG_READS = frozenset({"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool",
+                               "-l", "--list", "-h", "--help"})
+_GIT_CONFIG_WRITES = frozenset({"--add", "--replace-all", "--unset", "--unset-all", "--rename-section", "--remove-section",
+                                "-e", "--edit"})
+_GIT_CONFIG_VALUES = frozenset({"-f", "--file", "--blob", "--type", "--default", "--comment", "--value", "--url"})
+_GIT_CONFIG_ACTIONS = {"set": True, "unset": True, "rename-section": True, "remove-section": True, "edit": True,
+                       "get": False, "list": False}                     # 새 꼴(git 2.46 —) `git config <하위 명령>`
+_GIT_REMOTE_CHANGES = frozenset({"add", "rename", "remove", "rm", "set-url", "set-branches", "set-head"})
+_GIT_CONFIG_HINT = re.compile(r"config|remote", re.IGNORECASE)
+
+
+def _config_writes(args) -> bool:
+    """`git config` 의 인자가 설정을 쓰는가 — 쓰는 선택지 · 새 꼴의 set · unset … · `이름 값`(이름만이면 읽기).
+    12-03 두 번째 검토 C1 · C2: 인자 경계를 지닌 낱말을 받는다(`'cat --help'` 는 값 하나 · `--file 'a b'` 는 파일 하나) · `--` 뒤는 이름 · 값이다."""
+    positional, index, options = [], 0, True
+    while index < len(args):
+        word = args[index]
+        index += 1
+        if options and word == "--":
+            options = False
+            continue
+        if options and word.startswith("-") and len(word) > 1:
+            key = word.split("=", 1)[0].lower()
+            if key in _GIT_CONFIG_READS:
+                return False
+            if key in _GIT_CONFIG_WRITES:
+                return True
+            index += 1 if key in _GIT_CONFIG_VALUES and "=" not in word else 0
+            continue
+        positional.append(word.lower())
+    if positional and positional[0] in _GIT_CONFIG_ACTIONS:
+        return _GIT_CONFIG_ACTIONS[positional[0]]
+    return len(positional) >= 2
+
+
+def _changes_git_config_text(command: str) -> bool:
+    """옛 꼴(다 읽지 못한 글에만 쓴다) — git 을 부르는 곳을 git_calls 로 풀고 GIT_CONFIG_* 넣기는 정규식으로 본다."""
+    if _GIT_CONFIG_ENV.search(command):
+        return True
+    if not _GIT_CONFIG_HINT.search(command):
+        return False
+    calls = git_calls(command)
+    if "\\" in command:
+        calls += git_calls(_ESCAPE.sub("", command))
+    if "'" in command or '"' in command:
+        calls += git_calls(_QUOTES.sub(" ", command))
+    for call in calls:
+        words = call.split()[1:]
+        sub, args = words[0].lower(), words[1:]
+        if sub == "config" and _config_writes(args):
+            return True
+        if sub == "remote" and any(not word.startswith("-") for word in args):
+            if next(word for word in args if not word.startswith("-")).lower() in _GIT_REMOTE_CHANGES:
+                return True
+    return False
+
+
+# 12-03 두 번째 검토 C1 · C2: 환경값 GIT_CONFIG_* 를 넣는 꼴 — 읽기(`$GIT_CONFIG_X` 찍기 · Get-Item Env: · Test-Path)는 지난다
+_ENV_ASSIGN = re.compile(r"git_config\w*[+:]?=", re.IGNORECASE)                     # bash · env · cmd 의 set 의 `이름=값`
+_PS_ENV_NAME = re.compile(r"\$\{?env:git_config\w*\}?", re.IGNORECASE)
+_PS_ENV_GLUED = re.compile(r"\$\{?env:git_config\w*\}?(?:[-+*/%]|\?\?)?=(?!=)", re.IGNORECASE)
+_GIT_CONFIG_SET_ENV = re.compile(r"SetEnvironmentVariable\s*\(\s*[\"']?GIT_CONFIG", re.IGNORECASE)
+_ENV_WRITE_VERBS = frozenset({"set-item", "si", "new-item", "ni", "remove-item", "ri", "rm", "del", "erase", "rd", "rmdir",
+                              "clear-item", "cli", "rename-item", "rni", "ren", "copy-item", "cpi", "copy", "cp", "move-item",
+                              "mi", "move", "mv", "set-content", "sc", "add-content", "ac", "clear-content", "clc",
+                              "new-itemproperty", "set-itemproperty", "sp"})
+
+
+def _bash_argv(words):
+    """12-03 두 번째 검토 덤: bash 는 모든 낱말의 중괄호를 펼친 뒤에 명령을 읽는다(`{touch,../x}` · `git {config,--global} …`) — 머리의
+    `이름=값` · 문법 낱말은 펼치지 않는다. 따옴표 속(표시한) 중괄호와 남은 글자 중괄호는 표시해 두어 두 번 펼치지 않는다."""
+    if not any("{" in word for word in words):
+        return words
+    lead = 0
+    while lead < len(words) and (words[lead] in _BASH_SYNTAX or _BASH_ASSIGN.match(words[lead])):
+        lead += 1
+    return words[:lead] + [branch.translate(_MARK) for word in words[lead:] for branch in _brace_all(word, _WRITE_WORDS)]
+
+
+_BRACE_HINT = re.compile(r"\{[^}]*(?:,|\.\.)")     # bash 가 펼칠 수 있는 중괄호(쉼표 · 차례) — 미리 거르기에서 이름이 숨을 수 있다
+
+
+def _shell_commands(command, mode, depth=0):
+    """셸 글의 명령마다 (날것의 낱말 — 리다이렉트만 뗀 것, 벗긴 낱말, 셸) — 넘긴 글(bash -c · eval · iex · cmd /c …)도 다시 읽는다.
+    낱말은 따옴표 · 이스케이프를 푼 인자 하나씩이다(12-03 두 번째 검토 C1)."""
+    if depth > _PARSE_DEPTH:
+        raise _ShellWriteLimit
+    reader = _ShellText(mode)
+    reader.read(command.replace("\r\n", "\n"))
+    for item in reader.out:
+        if not isinstance(item, list):
+            continue
+        raw, index = [], 0
+        while index < len(item):
+            word = item[index]
+            index += 1
+            if word.startswith(_OP) and word != _COMMA:
+                index += 0 if _FD_DUP.search(word) else 1      # 리다이렉트와 그 파일
+                continue
+            raw.append(word)
+        if not raw:
+            continue
+        raw = [word.translate(_UNMARK) for word in (_bash_argv(raw) if mode == "bash" else raw)]
+        yield from _argv_commands(raw, mode, depth)
+
+
+def _argv_commands(raw, mode, depth):
+    """명령 하나의 낱말 → (날것, 벗긴 낱말, 셸)들 — 넘긴 글은 다시 읽고, 12-03 GPT 마지막 확인 ③: find -exec · xargs 의 안쪽 명령도
+    그 낱말 그대로 다시 본다(git 설정 검사가 안쪽 git 을 놓치지 않게)."""
+    if depth > _PARSE_DEPTH:
+        raise _ShellWriteLimit
+    words, nested, _, _ = _unwrap(raw, mode)
+    yield raw, words, mode
+    for text, inner, _, _ in nested:
+        if isinstance(text, tuple):
+            yield from _argv_commands([word.replace(_FOUND, ".") for word in text[1]], inner, depth + 1)
+        else:
+            yield from _shell_commands(text, inner, depth + 1)
+
+
+def _plants_git_env(raw, mode) -> bool:
+    """GIT_CONFIG_* 환경값을 넣거나 내보내거나 지우는 명령인가(한 번만 쓰는 머리 `GIT_CONFIG_X=… git …` 도)."""
+    lowered = [word.lower() for word in raw]
+    if any(_ENV_ASSIGN.match(word) for word in raw):
+        return True
+    head = _command_name(raw[0])
+    if head in ("export", "declare", "typeset", "readonly", "local", "unset", "setx") and any("git_config" in word for word in lowered[1:]):
+        return True
+    if mode == "ps":
+        for at, word in enumerate(raw):
+            if _PS_ENV_GLUED.match(word) or _PS_ENV_NAME.fullmatch(word) and at + 1 < len(raw) and raw[at + 1] in _PS_ASSIGN_OPS:
+                return True
+        if head in _ENV_WRITE_VERBS and any("env:" in word for word in lowered) and any("git_config" in word for word in lowered):
+            return True
+    return False
+
+
+def _git_config_call(words) -> bool:
+    """벗긴 낱말이 git 설정을 바꾸는 git 인가 — config 쓰기 · remote 바꾸기 · `-c alias.…` 로 하위 명령을 바꿔 부르기."""
+    if not words or _command_name(words[0]) != "git":
+        return False
+    index = 1
+    while index < len(words) and words[index].startswith("-") and words[index] != "--":
+        word = words[index]
+        key = word.split("=", 1)[0]
+        if key in ("-c", "--config-env"):
+            value = word.partition("=")[2] if "=" in word else (words[index + 1] if index + 1 < len(words) else "")
+            if value.lower().startswith("alias."):
+                return True                            # 한 번만 쓰는 별칭으로 config 를 부를 수 있다
+        index += 2 if word in _GIT_VALUE_OPTIONS else 1
+    if index < len(words) and words[index] == "--":
+        index += 1
+    if index >= len(words):
+        return False
+    sub, args = words[index].lower(), words[index + 1:]
+    if sub == "config":
+        return _config_writes(args)
+    if sub == "remote":
+        return next((word.lower() for word in args if not word.startswith("-")), "") in _GIT_REMOTE_CHANGES
+    return False
+
+
+def _changes_git_config(command: str, mode: str = "bash") -> bool:
+    """git 설정을 바꾸는 명령인가 — git config 의 쓰기(어느 자리든 · --file 도), 원격을 바꾸는 git remote(add · rename · remove ·
+    set-url …), GIT_CONFIG_* 넣기. 읽기(--get · --list · 이름만)와 `git -c` 한 번 쓰기는 지난다.
+    12-03 두 번째 검토 C1: 그 셸의 문법으로 읽은 인자(경계를 지닌 낱말)로 본다 — 미리 거르기는 따옴표 · 이스케이프를 지운 글에 한다.
+    다 읽지 못한 글은 옛 꼴(_changes_git_config_text)로 본다."""
+    plain = _plain_text(command)
+    if plain is not None and "git" not in plain.lower() and not (mode == "bash" and _BRACE_HINT.search(command)):
+        return False                                   # 12-03 두 번째 검토 덤: `g{i..i}t` 처럼 펼쳐야 보이는 이름은 거르지 않는다
+    if _GIT_CONFIG_SET_ENV.search(command) or plain is not None and _GIT_CONFIG_SET_ENV.search(plain):
+        return True
+    try:
+        return any(_plants_git_env(raw, inner) or _git_config_call(words) for raw, words, inner in _shell_commands(command, mode))
+    except _ShellWriteLimit:
+        return _changes_git_config_text(command)
 
 
 # ---- `gaf assign|tell|ask|send` · `SendMessage` 한 번뿐인 명령 — 인자와 본문은 지휘자에 넘기는 글이다.
@@ -652,10 +940,11 @@ _DRIVE_PLACE = re.compile(r"([A-Za-z]):/")
 _EXPAND_COUNT, _EXPAND_VALUE = 256, 1024         # 값으로 바꾸는 횟수 · 바꿔 넣는 값의 길이(아주 긴 명령이 글을 부풀리지 못하게)
 
 
-def _expanded(text: str) -> list[str]:
+def _expanded(text: str, ps: bool = False) -> list[str]:
     """셸 글과, 그 글의 변수(`$이름` · `${이름}` · `$env:이름` · `%이름%`) · 낱말 머리의 `~` 를 값으로 바꾼 글들(적힌 그대로가 먼저).
 
     값은 지휘자의 환경변수에서 읽는다(세션은 그 환경을 물려받는다). 집 폴더 후보(_homes)가 여럿이면 후보마다 글 하나다.
+    ps 면 PowerShell 의 글이다 — `$이름` 은 그 셸의 변수라 풀지 않는다(환경변수는 `$env:이름` · `$HOME` 은 같은 값).
     """
     if not any(mark in text for mark in "$%~`"):
         return [text]
@@ -663,6 +952,11 @@ def _expanded(text: str) -> list[str]:
 
     def value(found: re.Match) -> str:
         name = found.group(1) or found.group(2) or found.group(3)
+        # 12-03 전수 조사 G2: `$_` 는 셸의 값(bash 의 앞 명령 끝 인자 · PowerShell 의 파이프 값)이지 Git Bash 가 둔 환경변수 `_`(마지막
+        # 명령의 경로)가 아니다 — 블록 속 `Move-Item $_.FullName …` 을 Git 폴더로 풀어 막았다(실제 명령 되돌려 보기)
+        if found.group(3) is None and not found.group().lower().startswith(("$env:", "${env:")) and (
+                name == "_" or ps and name.upper() != "HOME"):
+            return found.group()
         known = os.environ.get(name)
         if known is None and name.upper() == "HOME" and homes:
             known = homes[0]                     # PowerShell 의 $HOME 은 환경변수가 없어도 있다
@@ -704,30 +998,9 @@ _WORD_PIECE = re.compile(r"[^\s;|&<>()]+")
 _BRACES = re.compile(r"(?<!\$)\{([^{}]*,[^{}]*)\}")
 _BASH_ESCAPE = re.compile(r"\\(?:\r?\n|(.))", re.DOTALL)
 _PS_ESCAPE = re.compile(r"`(?:\r?\n|(.))", re.DOTALL)
-_PATH_COUNT, _BRACE_COUNT = 256, 64
-
-
-def _brace_words(word: str) -> list[str]:
-    """중괄호의 쉼표 갈래를 펼친다. 낱말 하나가 만드는 갈래와 푸는 횟수는 64까지다."""
-    words = [word]
-    for _ in range(_BRACE_COUNT):
-        result, changed = [], False
-        for item in words:
-            found = _BRACES.search(item)
-            if found is None:
-                result.append(item)
-            else:
-                changed = True
-                for choice in found.group(1).split(",", _BRACE_COUNT):
-                    result.append(item[:found.start()] + choice + item[found.end():])
-                    if len(result) == _BRACE_COUNT:
-                        break
-            if len(result) == _BRACE_COUNT:
-                break
-        words = result
-        if not changed:
-            break
-    return words
+_PATH_COUNT = 256
+# 12-03 교차 검토 G12: 중괄호 갈래를 64개에서 잘라 버리던 _brace_words 는 뺐다 — 쓰기는 _brace_all(넘치면 막는다), 읽기 이름 검사는
+# _brace_reads(넘치면 낱말 통째로 이름을 본다)가 끝까지 펼친다.
 
 
 def _glob_reaches(word: str, place: str, base: Path) -> bool:
@@ -759,12 +1032,14 @@ def _glob_reaches(word: str, place: str, base: Path) -> bool:
     return False
 
 
-def _names_run_folder(text: str, root) -> bool:
+def _names_run_folder(text: str, root, cwd=None) -> bool:
     """셸 낱말마다 접근 값 폴더를 견준다. 모르는 부분과 한도를 넘은 낱말만 이름으로 본다.
 
-    변수에 담아 잇기 · 스크립트 · cd 뒤의 상대 경로 · 더 윗폴더를 통째로 뒤지기는 못 본다(설계 §7 의 한계).
+    변수에 담아 잇기 · 스크립트 · cd 뒤의 상대 경로 · 더 윗폴더를 통째로 뒤지기는 못 본다(설계 §7 의 한계 — cd 뒤는 12-03 교차 검토 R5 부터
+    _runs_in_closed 가 본다).
+    상대 경로는 cwd(도는 폴더 · 모르면 뿌리)에서 푼다(12-03 전수 조사 G1).
     """
-    run, base = _run_place(), _root(root)
+    run, base = _run_place(), (Path(_canon(cwd, _root(root))) if cwd else _root(root))
     parent = run.rpartition("/")[0]
     own_parent = parent if _case(parent.rpartition("/")[2]) == "gaf" else None
     place = _place_in_text(run)
@@ -778,7 +1053,10 @@ def _names_run_folder(text: str, root) -> bool:
         if word in seen:
             return False
         seen.add(word)
-        for branch in _brace_words(word):
+        branches = _brace_reads(word)
+        if branches is None:                       # 12-03 교차 검토 G12: 너무 많이 펼쳐지면 자르지 않고 낱말 통째로 이름을 본다
+            return named(word)
+        for branch in branches:
             for candidate in _expanded(branch):
                 if candidate in checked:
                     continue
@@ -836,12 +1114,15 @@ def _external_place(full, base):
     return folder == _case(target).rpartition("/")[0] and name.startswith(".external-tools.json.") and name.endswith(".tmp")
 
 
-_WRITE_REDIRECT = re.compile(r"(?:\d+|\*)?>>?(?:&(?:\d+|-))?")
 _PS_PATH_OPTIONS = {"-path", "-literalpath", "-filepath", "-destination", "-outfile", "-destinationpath"}
 _PS_VALUE_OPTIONS = _PS_PATH_OPTIONS | {
     "-value", "-inputobject", "-encoding", "-itemtype", "-type", "-name", "-newname", "-filter", "-include", "-exclude",
     "-credential", "-stream", "-variable", "-uri", "-method", "-headers", "-body", "-compressionlevel",
     "-erroraction", "-warningaction", "-informationaction", "-errorvariable", "-outvariable", "-outbuffer",
+    # 12-03 전수 조사 G13 · G2: Export-Csv 의 둘째 자리 · Start-Process · Invoke-Expression 의 값
+    "-delimiter", "-depth", "-source", "-outputdirectory", "-command", "-argumentlist", "-args", "-workingdirectory",
+    "-redirectstandardoutput", "-redirectstandarderror", "-redirectstandardinput", "-rso", "-rse", "-rsi", "-verb",
+    "-windowstyle", "-environment",
 }
 _WRITE_ALIASES = {
     "sc": "set-content", "ac": "add-content", "clc": "clear-content", "ni": "new-item", "md": "mkdir",
@@ -849,161 +1130,1001 @@ _WRITE_ALIASES = {
     "rmdir": "remove-item", "ri": "remove-item", "cp": "copy-item", "copy": "copy-item", "cpi": "copy-item",
     "mv": "move-item", "move": "move-item", "mi": "move-item", "ren": "rename-item", "rni": "rename-item",
     "iwr": "invoke-webrequest", "sl": "set-location", "cd": "set-location", "pushd": "push-location",
+    # 12-03 전수 조사 G13
+    "chdir": "set-location", "epcsv": "export-csv", "irm": "invoke-restmethod", "7za": "7z", "7zr": "7z",
 }
 _WRITE_COMMANDS = set(_WRITE_ALIASES) | set(_WRITE_ALIASES.values()) | {
     "out-file", "tee", "tee-object", "expand-archive", "compress-archive", "touch", "ln", "truncate", "install", "dd", "sed", "curl", "wget",
+    # 12-03 전수 조사 G13: 목적지가 명령 글에 드러나는 흔한 쓰기
+    "export-csv", "export-clixml", "start-transcript", "start-bitstransfer", "git", "tar", "unzip", "sort", "shuf",
+    "find",                                        # 12-03 두 번째 검토 덤: -delete · -exec 쓰는 명령 · -fprint
 }
+# 12-03 전수 조사 G2: 명령 글을 넘겨 돌리는 셸 · 식 — 그 글을 다시 본다
+_SHELL_MODES = {"bash": "bash", "sh": "bash", "zsh": "bash", "dash": "bash", "ksh": "bash", "mksh": "bash", "ash": "bash",
+                "powershell": "ps", "pwsh": "ps", "cmd": "cmd"}
+_RUNNERS = {"iex", "invoke-expression", "eval", "start-process", "saps", "start", "env", "xargs", "exec", "nohup", "time",
+            "timeout", "command", "builtin", "nice", "stdbuf", "sudo", "doas", "winpty", "gaf",
+            "chronic", "unbuffer", "setsid", "ionice", "taskset", "chrt", "flock", "watch", "trap"}    # 12-03 두 번째 검토 덤
 _WRITE_HINT = re.compile(
-    r"[>\\`'\"]|(?<![\w.-])(?:" + "|".join(sorted(_WRITE_COMMANDS | {"popd", "pop-location"}))
+    r"[>\\`'\"]|(?<![\w.-])(?:" + "|".join(sorted(_WRITE_COMMANDS | set(_SHELL_MODES) | _RUNNERS | {"popd", "pop-location"}))
     + r")(?:\.exe)?(?![\w.-])", re.IGNORECASE)
 _WRITE_CHARS, _WRITE_WORDS, _WRITE_SEGMENTS, _WRITE_TARGETS = 65536, 4096, 256, 256
 SHELL_WRITE_LIMIT_REASON = "셸 쓰기 검사 한도를 넘었다 — 범위 밖 쓰기가 남을 수 있으니 명령을 나눠 다시 부른다"
+HEREDOC_REASON = ("여기 글(<<표 · @' '@)의 끝 표시 줄을 찾지 못했다 — 범위 밖 쓰기가 가려질 수 있으니 끝 표시를 줄 맨 앞에 "
+                  "홀로 두거나 명령을 나눠 다시 부른다")
+SHELL_PARSE_REASON = "셸 글을 다 읽지 못했다(풀 수 없는 인코딩 명령 등) — 범위 밖 쓰기가 남을 수 있으니 풀어 쓴 명령으로 다시 부른다"
 
 
 class _ShellWriteLimit(ValueError):
     """12-02: 아직 못 본 쓰기 대상을 통과시키지 않기 위한 한도 신호다."""
+    reason = SHELL_WRITE_LIMIT_REASON
 
 
-def _write_segments(command):
-    """12-02: 따옴표 속 자료와 식을 보존해 명령 경계 · 리다이렉트만 나눈다."""
-    # 12-02: 쓰기 · 이동 표시가 없으면 긴 읽기 명령을 낱말로 풀 필요가 없다.
-    if not _WRITE_HINT.search(command):
-        return
-    if len(command) > _WRITE_CHARS:
-        raise _ShellWriteLimit
-    text = re.sub(r"[\\`]\r?\n", " ", command)
-    words, word, quote, index = [], [], "", 0
-    while index < len(text):
-        if len(words) > _WRITE_WORDS:
+class _Unparsed(_ShellWriteLimit):
+    """12-03 전수 조사 G3: 셸이 읽는 대로 읽을 수 없는 글 — 통과시키지 않고 까닭과 함께 막는다."""
+
+    def __init__(self, reason: str = SHELL_PARSE_REASON):
+        super().__init__(reason)
+        self.reason = reason
+
+
+# 12-03 두 번째 검토(총괄의 원칙): 문이 정확히 흉내 내지 못하는 꼴이 작업 폴더 · 쓰기 판정에 닿으면 모르는 채로 들이지 않고 막는다 —
+# PowerShell 의 break · continue · return 과 cmd 의 괄호 없는 if · for · goto · call 이 폴더 옮기기와 함께 나올 때, 16번 안에 자리가
+# 다 모이지 않는 되풀이, 갈래 · 하위 셸 안에서 만든 함수, bash 의 `break 2` 같은 여러 겹 건너뛰기.
+UNMODELED_REASON = "이 꼴은 문이 읽지 못해 막는다 — 명령을 나눠 쓴다"
+PATH_REASON = "경로를 풀지 못해 막는다(운영체제가 이 이름을 읽지 못한다) — 다른 꼴의 경로로 적는다"
+
+
+class _Unmodeled(_ShellWriteLimit):
+    reason = UNMODELED_REASON
+
+
+_OP = "\x00"                                      # 리다이렉트 연산자 낱말의 머리 — 따옴표 속 `>` 낱말과 가른다(12-03 전수 조사 G9)
+_COMMA = "\x00,"                                  # PowerShell 의 배열 쉼표(따옴표 속 쉼표와 가른다)
+_UNKNOWN = "$(…)"                                 # 값을 모르는 식 · 블록 자리 — _literal_places 가 건너뛴다
+# 12-03 두 번째 검토 N1: bash 가 펼치지 않는 중괄호 · 쉼표(따옴표 · 이스케이프 속)는 다른 글자로 표시해 두고, 경로 · 넘길 글로 쓸 때 되돌린다
+_MARK = str.maketrans({"{": "", "}": "", ",": ""})
+_UNMARK = str.maketrans({"": "{", "": "}", "": ","})
+# 12-03 두 번째 검토 R5: bash `$'…'` 의 이스케이프(`\xHH` · `\uHHHH` · `\UHHHHHHHH` · `\NNN` · `\cX` · `\n` …)
+_ANSI_ESCAPE = re.compile(r"\\(?:x([0-9A-Fa-f]{1,2})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|([0-7]{1,3})|c(.)|(.))", re.DOTALL)
+_ANSI_SIMPLE = {"a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f", "n": "\n", "r": "\r", "t": "\t", "v": "\v",
+                "\\": "\\", "'": "'", '"': '"', "?": "?"}
+
+
+def _ansi_char(found: re.Match) -> str:
+    hex2, hex4, hex8, octal, control, other = found.groups()
+    if other is not None:
+        return _ANSI_SIMPLE.get(other, "\\" + other)
+    code = ord(control) & 0x1F if control is not None else int(octal, 8) if octal else int(hex2 or hex4 or hex8, 16)
+    try:
+        return chr(code)
+    except (ValueError, OverflowError):
+        return ""
+_PUSH, _POP = "\x00(", "\x00)"                    # 하위 셸의 시작 · 끝 — 그 안의 cd 는 밖으로 새지 않는다
+# 12-03 교차 검토 G2: 조각 사이 · 짜임의 표시(out 에 조각과 섞인다 — _Tree 가 셸의 짜임으로 묶는다)
+_SEQ, _AND, _OR, _PIPE, _BG = "\x00;", "\x00&&", "\x00||", "\x00|", "\x00&"    # 차례 · 그리고 · 아니면 · 파이프 · 배경
+_GOPEN, _GCLOSE = "\x00{", "\x00}"                                            # bash 의 묶음 `{ …; }`
+_CLAUSE, _DSEMI, _FALL = "\x00case)", "\x00;;", "\x00;&"                      # case 의 무늬 끝 · 갈래 끝 · 다음 갈래로 이어 감
+_BLOCK, _BCLOSE = "\x00block", "\x00block-end"                                 # PowerShell `{ … }` · cmd `( … )`(여는 표시는 튜플)
+_LOOP_TURNS, _WRITE_WORK = 16, 4096                                           # 되풀이를 따라가는 횟수 · 조각을 보는 횟수
+_BASES_LIMIT = 64                                                             # 한 상태의 폴더 후보 수(넘으면 막는다)
+_MOVES = frozenset({"cd", "chdir", "pushd", "popd", "sl", "set-location", "push-location", "pop-location"})
+# `>` `>>` `2>` `*>` `&>` `>|` `>&2` `2>&1` `>&-` `>&파일` · `<` `<<` `<<-` `<<<` `<&0` · `<>`(읽고 쓰기)
+_FD_OP = re.compile(r"(?:\d+|\*|&)?>(?:>|\|)?(?:&(?:\d+-?|-)?)?|\d*<(?:>|<<|<-?|&(?:\d+-?|-)?)?")
+_FD_DUP = re.compile(r"&(?:\d+-?|-)$")            # `2>&1` · `>&-` · `<&0` — 파일이 아니다
+_SQ, _DQ = "'‘’‚‛", "\"“”„"     # PowerShell 은 굽은 따옴표도 따옴표로 읽는다
+_HERE_HEAD = re.compile("@([" + _SQ + _DQ + "])[ \t]*\n")
+_COND_END = re.compile(r"\]\](?=[\s;&|)]|\Z)")
+_BASH_HEADS = frozenset({"!", "then", "do", "else", "elif", "if", "while", "until", "time", "-p"})
+_PARSE_DEPTH = 32                                  # 묶음 · 감싼 명령을 다시 푸는 깊이(넘으면 막는다)
+_FEEDERS = {**_SHELL_MODES, "iex": "ps", "invoke-expression": "ps"}
+_FEED_HEADS = {"source": "bash", ".": "bash", "eval": "bash"}
+# 12-03 교차 검토 G2: PowerShell 블록이 도는 꼴 — 앞의 열쇠말(없으면 명령 이름)로 정한다. if 는 갈래 · loop 는 0번 이상 · seq 는
+# 늘 한 번 · opt 는 한 번 돌거나 안 돈다 · fn 은 함수(부를 때 돈다)
+_PS_BLOCK_WORDS = {"if": "if", "elseif": "elif", "else": "else", "try": "seq", "finally": "seq", "begin": "seq", "end": "seq",
+                   "catch": "opt", "trap": "opt", "foreach": "loop", "for": "loop", "while": "loop", "do": "loop",
+                   "until": "loop", "switch": "loop", "process": "loop", "function": "fn", "filter": "fn"}
+_PS_LOOP_COMMANDS = frozenset({"foreach-object", "%", "foreach", "where-object", "?", "where"})
+# 12-03 두 번째 검토 덤: 블록을 다른 프로세스 · 스레드에서 돌리는 명령 — 시작 폴더가 지금 폴더가 아니다(이 PC 의 5.1 은 문서 폴더)
+_PS_JOB_COMMANDS = frozenset({"start-job", "sajb", "start-threadjob"})
+_FUNCTION_NAME = re.compile(r"[^\s$`'\"=(){}<>|&;]+")
+
+
+def _function_name(words) -> str | None:
+    """12-03 교차 검토 G2: bash 의 함수 머리(`이름()` · `이름 ()` · `function 이름` · `function 이름()`) → 이름 · 아니면 None."""
+    if words[:1] == ["function"] and len(words) in (2, 3) and (len(words) == 2 or words[2] == "()"):
+        name = words[1][:-2] if words[1].endswith("()") else words[1]
+    elif len(words) == 1 and words[0].endswith("()"):
+        name = words[0][:-2]
+    elif len(words) == 2 and words[1] == "()":
+        name = words[0]
+    else:
+        return None
+    return name if _FUNCTION_NAME.fullmatch(name) else None
+
+
+def _group_opens(words) -> bool:
+    """bash 의 `{` 가 묶음을 여는 자리인가 — 명령 머리(열쇠말 뒤 포함)이거나 함수 머리(`then f() {` 도) 뒤."""
+    at = 0
+    while at < len(words) and words[at] in _BASH_HEADS:
+        at += 1
+    return at == len(words) or _function_name(words[at:]) is not None
+
+
+def _command_name(word: str) -> str:
+    """명령 낱말의 이름(소문자 · 앞의 경로 · `.exe` 등을 뗀다). 두 셸의 이스케이프를 푼 꼴도 본다(`S\\et-Content` · ``S`et-Content``)."""
+    found = ""
+    for text in (word, _PS_ESCAPE.sub(lambda m: m.group(1) or "", word), _BASH_ESCAPE.sub(lambda m: m.group(1) or "", word)):
+        name = re.sub(r"\.(?:exe|cmd|bat|com)$", "", text.replace("\\", "/").rsplit("/", 1)[-1].lower())
+        if name in _WRITE_COMMANDS or name in _SHELL_MODES or name in _RUNNERS or name in _FEEDERS:
+            return name
+        found = found or name
+    return found
+
+
+def _feed_mode(items) -> str | None:
+    """12-03 전수 조사 G3: 여기 글의 본문을 셸이 명령으로 돌리는 줄인가(`bash <<표` · `cat <<표 | sh` · `@' '@ | iex`) → 그 셸."""
+    for words in items:
+        if not isinstance(words, list):
+            continue
+        for at, word in enumerate(words):
+            name = _command_name(word)
+            if name in _FEEDERS:
+                return _FEEDERS[name]
+            if at == 0 and name in _FEED_HEADS:
+                return _FEED_HEADS[name]
+    return None
+
+
+class _ShellText:
+    """12-03 전수 조사 G2 · G3 · G4 · G9 · G11 · G12: 셸 글 하나를 그 셸(bash · ps · cmd)의 문법으로 읽어 조각(낱말 목록)과
+    하위 셸 표시(_PUSH · _POP)를 out 에 쌓는다.
+
+    낱말은 따옴표 · 이스케이프를 푼 글이다 — bash 의 역슬래시는 다음 글자를, PowerShell 의 백틱은 다음 한 글자를 이스케이프한다
+    (짝 맞춘 백틱은 bash 에서만 명령 치환이다). 묶음(`$( … )` · 백틱 · `( … )` · `<( … )` · PowerShell 블록)은 그 안을 따로
+    조각으로 읽고 낱말에는 모르는 값으로 남긴다. 여기 글(bash `<<표` · PowerShell `@' '@`)의 본문은 자료다 — 셸에 먹이는
+    줄이면 명령으로 읽고, 따옴표 없는 bash 표 · `@" "@` 의 본문은 `$( … )` · 백틱만 다시 읽는다. 끝 표시가 없으면 _Unparsed.
+    `(( … ))` · `[[ … ]]` 의 `>` 는 견주기다."""
+
+    def __init__(self, mode: str, out: list | None = None, level: int = 0):
+        self.mode, self.out, self.level = mode, out if out is not None else [], level
+
+    def nested(self, text: str, mode: str | None = None, scoped: bool = True) -> None:
+        if scoped:
+            self.out.append(_PUSH)
+        reader = _ShellText(mode or self.mode, self.out, self.level)
+        reader.read(text)
+        if scoped:
+            self.out.append(_POP)
+
+    def read(self, text: str, i: int = 0, closer: str = "") -> int:
+        """text[i:] 를 closer(`)` · `}`) 앞까지 읽는다 → closer 의 자리(없으면 글의 끝)."""
+        self.level += 1
+        if self.level > _PARSE_DEPTH:
             raise _ShellWriteLimit
-        char = text[index]
-        if quote:
-            word.append(char)
-            if char == quote:
-                quote = ""
-            elif char in "\\`" and quote == '"' and text[index + 1:index + 2] == '"':
-                index += 1
-                word.append(text[index])
-        elif char in "'\"":
-            quote = char
-            word.append(char)
-        elif text.startswith("$(", index):
-            end = _group_end(text, index + 1)
-            word.append(text[index:end + 1])
-            index = end
-        elif char == "`" and text.find("`", index + 1) >= 0:
-            end = text.find("`", index + 1)
-            word.append(text[index:end + 1])
-            index = end
-        elif char == "`" or (char == "\\" and text[index + 1:index + 2] in (" ", "\t", "'", '"', ";", "|", "&", ">", "<", ",")):
-            word.append(text[index:index + 2])
-            index += 1
-        elif char == "#" and not word:
-            end = text.find("\n", index)
-            index = len(text) if end < 0 else end - 1
-        elif char.isspace() or char in ";|&<>," or (not word and _WRITE_REDIRECT.match(text, index)):
-            if word:
-                words.append("".join(word))
-                word = []
-            redirect = _WRITE_REDIRECT.match(text, index)
-            if redirect:
-                words.append(redirect.group())
-                index = redirect.end() - 1
-            elif char in ";|&\r\n":
-                if words:
-                    yield words
-                    words = []
-            elif char in "<,":
-                words.append(char)
+        mode, n = self.mode, len(text)
+        bash, ps, cmd = mode == "bash", mode == "ps", mode == "cmd"
+        state = {"words": [], "word": [], "started": False, "pending": [], "strings": [], "line": len(self.out), "token": None}
+
+        def end_word():
+            if state["started"]:
+                state["words"].append("".join(state["word"]))
+                if len(state["words"]) > _WRITE_WORDS:
+                    raise _ShellWriteLimit
+            state["word"], state["started"] = [], False
+
+        def end_segment():
+            end_word()
+            state["token"] = None                          # 12-03 교차 검토 G2: PowerShell if 의 블록들을 한 문장으로 묶는 표
+            if state["words"]:
+                self.out.append(state["words"])
+                state["words"] = []
+
+        def put(piece: str):
+            state["word"].append(piece)
+            state["started"] = True
+
+        def end_line(at: int) -> int:
+            """줄의 끝 — 이 줄의 여기 글 본문을 읽고 본문 다음 자리를 돌려준다(본문은 이 줄 다음부터다)."""
+            end_segment()
+            feed = _feed_mode(self.out[state["line"]:])
+            for body in state["strings"]:
+                if feed:
+                    self.nested(body, feed)
+            for mark, quoted, dash in state["pending"]:
+                if at + 1 >= n:
+                    break                                  # 본문이 없다 — bash 도 빈 본문으로 본다
+                start = position = at + 1
+                while True:
+                    eol = text.find("\n", position)
+                    row = text[position:n if eol < 0 else eol]
+                    if (row.lstrip("\t") if dash else row) == mark:
+                        break
+                    if eol < 0:
+                        raise _Unparsed(HEREDOC_REASON)
+                    position = eol + 1
+                body, at = text[start:position], (n if eol < 0 else eol)
+                if feed:
+                    self.nested(body, feed)
+                elif not quoted:
+                    self.expansions(body)
+            state["pending"], state["strings"], state["line"] = [], [], len(self.out)
+            self.out.append(_SEQ)                          # 12-03 교차 검토 G2: 줄바꿈은 차례다
+            return at
+
+        while i < n:
+            c = text[i]
+            if closer and c == closer:
+                break
+            if c == "\n":
+                i = end_line(i) + 1
+                continue
+            if bash and c == "\\" or cmd and c == "^":
+                if text.startswith("\n", i + 1):
+                    i += 2                                 # 줄 이음 — bash 는 빈칸 없이 붙인다(12-03 전수 조사 G4)
+                    continue
+                if i + 1 < n:
+                    put(text[i + 1].translate(_MARK) if bash else text[i + 1])    # 12-03 두 번째 검토 N1: `\{` 는 펼치지 않는다
+                i += 2
+                continue
+            if ps and c == "`":
+                if text.startswith("\n", i + 1):
+                    end_word()                             # PowerShell 의 줄 이음은 빈칸이다
+                elif i + 1 < n:
+                    put(text[i + 1])                       # 다음 한 글자만 이스케이프한다(12-03 전수 조사 G11)
+                i += 2
+                continue
+            if c in " \t" or ps and c.isspace():
+                end_word()
+                i += 1
+                continue
+            if c == "#" and not state["started"] and not cmd:
+                end = text.find("\n", i)
+                i = n if end < 0 else end
+                continue
+            if ps and text.startswith("<#", i):
+                end = text.find("#>", i + 2)
+                i = n if end < 0 else end + 2
+                continue
+            if bash and c == "'" or ps and c in _SQ:
+                i = self.single(text, i, state["word"])
+                state["started"] = True
+                continue
+            if (bash or cmd) and c == '"' or ps and c in _DQ:
+                i = self.double(text, i, state["word"])
+                state["started"] = True
+                continue
+            if c == "$" and not cmd and i + 1 < n:
+                following = text[i + 1]
+                if following == "(":
+                    if bash and text.startswith("((", i + 1):
+                        end = self.arith(text, i + 3)
+                        put(text[i:end + 2])
+                        i = end + 2
+                    else:
+                        i = self.group(text, i, state["word"], skip=2, push=bash, raw=True)
+                        state["started"] = True
+                    continue
+                if following == "{":
+                    end = self.brace_end(text, i + 2)
+                    if bash:
+                        self.expansions(text[i + 2:end])
+                    put(text[i:end + 1])
+                    i = end + 1
+                    continue
+                if bash and following == "'":
+                    i = self.ansi(text, i + 1, state["word"])
+                    state["started"] = True
+                    continue
+                if bash and following == '"':
+                    i = self.double(text, i + 1, state["word"])
+                    state["started"] = True
+                    continue
+            if bash and c == "`":
+                end = self.tick_end(text, i + 1)
+                self.nested(text[i + 1:end].replace("\\`", "`"))
+                put(text[i:end + 1])
+                i = end + 1
+                continue
+            if bash and c in "<>" and text.startswith("(", i + 1):
+                i = self.group(text, i, state["word"], skip=2, push=True, raw=True)     # `<( … )` · `>( … )`
+                state["started"] = True
+                continue
+            found = None
+            if c in "<>" or bash and text.startswith("&>", i) or (not state["started"] and c in "0123456789*"):
+                found = _FD_OP.match(text, i)
+            if found:
+                end_word()
+                state["words"].append(_OP + found.group())
+                i = found.end()
+                # 12-03 교차 검토 G3: 번호를 붙인 `0<<표` · `0<<-표` 도 여기 글이다
+                if bash and found.group().lstrip("0123456789") in ("<<", "<<-"):
+                    i = self.mark(text, i, state)
+                continue
+            if c in ";|&":
+                had = state["started"] or bool(state["words"])
+                end_segment()
+                i = self.operator(text, i, had)            # 12-03 교차 검토 G2: 어떤 경계인지 남긴다
+                continue
+            if c == ")" or ps and c == "}":
+                end_segment()                              # 짝 없는 `)` · `}` 도 경계다(case 의 `x)` 등)
+                if bash and c == ")":
+                    self.out.append(_CLAUSE)
+                i += 1
+                continue
+            if c == "(":
+                if bash and text.startswith("((", i):    # 산술 명령 — 안의 `>` 는 견주기다(12-03 전수 조사 G12)
+                    end = self.arith(text, i + 2)
+                    put(text[i:end + 2])
+                    i = end + 2
+                elif cmd:
+                    # 12-03 GPT 마지막 확인 ④: FOR 의 `in ( … )` 는 자료(명령이 아니다) · `do ( … )` 는 되풀이 · 그 밖은 한 번 돌거나 안 돈다
+                    before = [item.lower() for item in state["words"]] + (["".join(state["word"]).lower()] if state["started"] else [])
+                    how = "data" if before[-1:] == ["in"] and "for" in before else "loop" if before[-1:] == ["do"] else "opt"
+                    end_segment()                          # cmd 의 괄호는 블록의 경계다
+                    i = self.group(text, i, [], skip=1, push=False, raw=False, block=(_BLOCK, how, None, ""))
+                else:
+                    i = self.group(text, i, state["word"], skip=1, push=bash, raw=bash)
+                    state["started"] = True
+                continue
+            if ps and c == "{":
+                i = self.group(text, i, state["word"], skip=1, push=False, raw=False, closer="}", block=self.kind(state))
+                state["started"] = True
+                continue
+            if ps and c == "@" and i + 1 < n:
+                head = _HERE_HEAD.match(text, i)
+                if head:
+                    i = self.here_string(text, head, state)
+                    continue
+                if text[i + 1] in "({":
+                    i = self.group(text, i, state["word"], skip=2, push=False, raw=False, closer=")" if text[i + 1] == "(" else "}")
+                    state["started"] = True
+                    continue
+            if bash and c == "{" and state["started"] and (i + 1 >= n or text[i + 1] in " \t\n;&|)<>"):
+                current = "".join(state["word"])
+                if re.fullmatch(r"[^\s(){}]+\(\)", current) and _group_opens(state["words"] + [current]):
+                    end_word()                             # 12-03 두 번째 검토 덤: 붙여 쓴 함수 몸 `f(){ …; }` 도 묶음이다
+            if (bash and c in "{}" and not state["started"] and (i + 1 >= n or text[i + 1] in " \t\n;&|)<>")
+                    and (not state["words"] if c == "}" else _group_opens(state["words"]))):
+                end_segment()                              # 묶음 명령 `{ …; }` 의 경계(중괄호 펼침 `{a,b}` 는 낱말이다)
+                self.out.append(_GOPEN if c == "{" else _GCLOSE)   # 12-03 교차 검토 G2: 명령 자리의 것만(`echo }` 는 낱말)
+                i += 1
+                continue
+            if (bash and c == "[" and text.startswith("[[", i) and not state["started"]
+                    and all(word in _BASH_HEADS for word in state["words"]) and (i + 2 >= n or text[i + 2] in " \t\n")):
+                end = _COND_END.search(text, i + 2)
+                stop = end.start() if end else n
+                self.expansions(text[i + 2:stop])         # 견주기 식 — 안의 `>` 는 쓰기가 아니다(12-03 전수 조사 G12)
+                put(text[i:stop + 2])
+                i = stop + 2
+                continue
+            if ps and c == ",":
+                end_word()
+                state["words"].append(_COMMA)
+                i += 1
+                continue
+            put(c)
+            i += 1
+        if closer and state["pending"]:
+            raise _Unparsed(HEREDOC_REASON)
+        if not closer or i >= n:
+            end_line(n)
         else:
-            word.append(char)
-        index += 1
-    if word:
-        words.append("".join(word))
-    if words:
-        if len(words) > _WRITE_WORDS:
-            raise _ShellWriteLimit
-        yield words
+            end_segment()
+            if state["strings"] and _feed_mode(self.out[state["line"]:]):
+                for body in state["strings"]:
+                    self.nested(body, _feed_mode(self.out[state["line"]:]))
+        self.level -= 1
+        return i
+
+    # ---------------------------------------------------------------- 읽기 도우미
+    def group(self, text, i, word, *, skip, push, raw, closer=")", block=None):
+        """`$(` · `(` · `<(` · `@(` · `{` 로 연 묶음 — 안을 조각으로 읽고 낱말에는 날것(모르는 값)을 남긴다 → 묶음 다음 자리.
+        12-03 교차 검토 G2: block(PowerShell `{ … }` · cmd `( … )`)이면 안의 앞뒤에 블록 표시를 둔다."""
+        if push:
+            self.out.append(_PUSH)
+        if block:
+            self.out.append(block)
+        end = self.read(text, i + skip, closer)
+        if block:
+            self.out.append(_BCLOSE)
+        if push:
+            self.out.append(_POP)
+        word.append(text[i:end + 1] if raw else _UNKNOWN)
+        return end + 1
+
+    def operator(self, text, i, had):
+        """12-03 교차 검토 G2: `;` `|` `&` 와 그 겹(`&&` `||` `|&` `;;` `;&` `;;&`) → 조각 사이 표시를 두고 다음 자리.
+        cmd 의 `&` 는 차례이고, PowerShell 의 머리 `&`(had 가 거짓)는 부르기 연산자다(표시가 없다)."""
+        bash, two = self.mode == "bash", text[i:i + 2]
+        if two in ("&&", "||"):
+            self.out.append(_AND if two == "&&" else _OR)
+            return i + 2
+        if bash and two == ";;":
+            fall = text.startswith(";;&", i)
+            self.out.append(_FALL if fall else _DSEMI)
+            return i + (3 if fall else 2)
+        if bash and two in (";&", "|&"):
+            self.out.append(_FALL if two == ";&" else _PIPE)
+            return i + 2
+        if text[i] == "|":
+            self.out.append(_PIPE)
+        elif text[i] == ";" or self.mode == "cmd":
+            self.out.append(_SEQ)
+        elif bash or had:
+            self.out.append(_BG)
+        return i + 1
+
+    def kind(self, state):
+        """12-03 교차 검토 G2: PowerShell `{` 블록의 표시 — (_BLOCK, 도는 꼴, 문장의 표, 함수 이름)."""
+        if state["token"] is None:
+            state["token"] = object()
+        words = state["words"]
+        for at in range(len(words) - 1, -1, -1):
+            how = _PS_BLOCK_WORDS.get(words[at].lower())
+            if how == "fn":
+                name = words[at + 1].split(_UNKNOWN, 1)[0] if at + 1 < len(words) else ""
+                return _BLOCK, "fn" if name else "opt", state["token"], name
+            if how:
+                return _BLOCK, how, state["token"], ""
+        head = _command_name(words[0]) if words else ""
+        how = "loop" if head in _PS_LOOP_COMMANDS else "job" if head in _PS_JOB_COMMANDS else "opt"
+        return _BLOCK, how, state["token"], ""
+
+    def single(self, text, i, word):
+        n = len(text)
+        if self.mode == "bash":
+            end = text.find("'", i + 1)
+            end = n if end < 0 else end
+            word.append(text[i + 1:end].translate(_MARK))      # 12-03 두 번째 검토 N1: 따옴표 속 중괄호는 펼치지 않는다
+            return end + 1
+        j = i + 1
+        while j < n:
+            if text[j] in _SQ:
+                if j + 1 < n and text[j + 1] in _SQ:
+                    word.append("'")
+                    j += 2
+                    continue
+                return j + 1
+            word.append(text[j])
+            j += 1
+        return n
+
+    def double(self, text, i, word):
+        n, j = len(text), i + 1
+        bash, ps = self.mode == "bash", self.mode == "ps"
+        while j < n:
+            c = text[j]
+            if c in (_DQ if ps else '"'):
+                if ps and j + 1 < n and text[j + 1] in _DQ:
+                    word.append('"')
+                    j += 2
+                    continue
+                return j + 1
+            if bash and c == "\\" and j + 1 < n and text[j + 1] in '$`"\\\n':
+                if text[j + 1] != "\n":                   # 겹따옴표 안의 줄 이음도 지운다(12-03 전수 조사 G4)
+                    word.append(text[j + 1])
+                j += 2
+                continue
+            if ps and c == "`" and j + 1 < n:
+                word.append(text[j + 1])
+                j += 2
+                continue
+            if self.mode != "cmd" and text.startswith("$(", j):
+                if bash and text.startswith("$((", j):
+                    end = self.arith(text, j + 3)
+                    word.append(text[j:end + 2])
+                    j = end + 2
+                else:
+                    j = self.group(text, j, word, skip=2, push=bash, raw=True)    # 따옴표 속 `$( … )` 도 돈다
+                continue
+            if bash and c == "`":
+                end = self.tick_end(text, j + 1)
+                self.nested(text[j + 1:end].replace("\\`", "`"))
+                word.append(text[j:end + 1])
+                j = end + 1
+                continue
+            if self.mode != "cmd" and text.startswith("${", j):
+                end = self.brace_end(text, j + 2)
+                if bash:
+                    self.expansions(text[j + 2:end])
+                word.append(text[j:end + 1])
+                j = end + 1
+                continue
+            word.append(c.translate(_MARK) if bash else c)  # 12-03 두 번째 검토 N1: 따옴표 속 중괄호는 펼치지 않는다
+            j += 1
+        return n
+
+    def ansi(self, text, i, word):
+        """bash 의 `$'…'` — `\\'` 는 따옴표를 닫지 않는다(12-03 전수 조사 G3). 12-03 두 번째 검토 R5: bash 처럼 `\\xHH` · `\\NNN` ·
+        `\\uHHHH` · `\\cX` 등도 푼다(`$'\\x63\\x64'` 는 cd 다) · 속의 중괄호는 펼치지 않는다."""
+        n, j = len(text), i + 1
+        while j < n:
+            c = text[j]
+            if c == "\\" and j + 1 < n:
+                found = _ANSI_ESCAPE.match(text, j)
+                word.append(_ansi_char(found).translate(_MARK))
+                j = found.end()
+                continue
+            if c == "'":
+                return j + 1
+            word.append(c.translate(_MARK))
+            j += 1
+        return n
+
+    def mark(self, text, i, state):
+        """`<<표` 의 표를 읽어 둔다 — 본문은 이 줄 다음부터 끝 표시 줄 앞까지다."""
+        n = len(text)
+        while i < n and text[i] in " \t":
+            i += 1
+        word, quoted = [], False
+        while i < n and text[i] not in " \t\n;&|<>()":
+            c = text[i]
+            if c in "'\"":
+                end = text.find(c, i + 1)
+                end = n if end < 0 else end
+                word.append(text[i + 1:end])
+                quoted, i = True, end + 1
+            elif c == "\\" and i + 1 < n:
+                word.append(text[i + 1])
+                quoted, i = True, i + 2
+            else:
+                word.append(c)
+                i += 1
+        if word:
+            mark = "".join(word)
+            state["words"].append(mark)
+            state["pending"].append((mark, quoted, state["words"][-2][len(_OP):].lstrip("0123456789") == "<<-"))
+        return i
+
+    def here_string(self, text, head, state):
+        """PowerShell 의 `@' … '@` · `@" … "@` — 본문은 자료다(`@"` 의 `$( … )` 만 돈다) → 끝 표시 다음 자리."""
+        double = head.group(1) in _DQ
+        closing = re.compile("^[ \t]*[" + (_DQ if double else _SQ) + "]@", re.MULTILINE).search(text, head.end())
+        if closing is None:
+            raise _Unparsed(HEREDOC_REASON)
+        body = text[head.end():closing.start()]
+        if double:
+            self.expansions(body)
+        state["strings"].append(body)
+        state["started"] = True                            # 글 하나(빈 글) — 경로로 보지 않는다
+        return closing.end()
+
+    def expansions(self, text):
+        """자료 속에서 셸이 돌리는 것만 읽는다 — bash `$( … )` · 백틱 · `$(( … ))` 속 · PowerShell `$( … )`."""
+        bash, n, i = self.mode == "bash", len(text), 0
+        while i < n:
+            c = text[i]
+            if bash and c == "\\" or self.mode == "ps" and c == "`":
+                i += 2
+                continue
+            if text.startswith("$(", i):
+                if bash and text.startswith("$((", i):
+                    i = self.arith(text, i + 3) + 2
+                    continue
+                i = self.group(text, i, [], skip=2, push=bash, raw=True)
+                continue
+            if bash and c == "`":
+                end = self.tick_end(text, i + 1)
+                self.nested(text[i + 1:end].replace("\\`", "`"))
+                i = end + 1
+                continue
+            i += 1
+
+    def arith(self, text, start):
+        """`(( … ))` · `$(( … ))` 의 닫는 `))` 자리 — 안의 `$( … )` · 백틱은 돈다."""
+        depth, i, n = 0, start, len(text)
+        while i < n:
+            if text[i] == "(":
+                depth += 1
+            elif text[i] == ")":
+                if depth == 0:
+                    break
+                depth -= 1
+            i += 1
+        self.expansions(text[start:i])
+        return i
+
+    def brace_end(self, text, start):
+        depth, i, n = 0, start, len(text)
+        while i < n:
+            if text[i] == "\\":
+                i += 2
+                continue
+            if text[i] == "{":
+                depth += 1
+            elif text[i] == "}":
+                if depth == 0:
+                    return i
+                depth -= 1
+            i += 1
+        return n
+
+    @staticmethod
+    def tick_end(text, start):
+        i, n = start, len(text)
+        while i < n:
+            if text[i] == "\\":
+                i += 2
+                continue
+            if text[i] == "`":
+                return i
+            i += 1
+        return n
 
 
-def _write_word(word):
-    # 12-02: Windows 경로의 역슬래시는 두고, 빈칸 등의 셸 이스케이프만 푼다.
-    word = _TEXT_QUOTES.sub("", word)
-    word = re.sub(r'''\\([\s'";|&<>,])''', r"\1", word)
-    if not re.search(r"`[^`]*`", word):
-        word = _PS_ESCAPE.sub(lambda m: m.group(1) or "", word)
-    return word
+_UNIX_VALUES = {
+    # 12-03 전수 조사 G8: 값을 받는 선택지는 명령마다 다르다 — touch 의 -m · -a · -c, truncate 의 -o, install 의 -s 는 값이 없다
+    "touch": {"-r", "-t", "-d", "--reference", "--date", "--time"},
+    "mkdir": {"-m", "--mode"},
+    "install": {"-m", "-o", "-g", "-t", "-S", "--mode", "--owner", "--group", "--target-directory", "--suffix", "--strip-program"},
+    "truncate": {"-s", "-r", "--size", "--reference"},
+    "ln": {"-t", "-S", "--target-directory", "--suffix"},
+    "sed": {"-e", "--expression", "-f", "--file", "-l", "--line-length"},
+    "sort": {"-o", "--output", "-k", "--key", "-t", "--field-separator", "-S", "--buffer-size", "-T", "--temporary-directory",
+             "--files0-from", "--parallel", "--batch-size", "--compress-program", "--random-source"},
+    "shuf": {"-o", "--output", "-n", "--head-count", "-i", "--input-range", "--random-source"},
+    # 12-03 GPT 확인 G4-1: GNU cp · mv(별칭을 푼 이름) — -t 는 공통으로 더한다
+    "copy-item": {"-S", "--suffix"}, "move-item": {"-S", "--suffix"},
+}
+# GNU 선택지 규칙(묶은 낱자 · 붙인 값)으로 읽는 bash 의 이름 — 값을 받는 선택지가 쓰는 곳을 바꾸는 것들(G4-1)
+_GNU_NAMES = frozenset({"cp", "mv", "rm", "ln", "install", "touch", "mkdir", "truncate", "sed", "sort", "shuf"})
+_NEW_ITEM_NAMES = ("-name", "-n", "-na", "-nam")   # New-Item 의 -Name(앞 글자로 줄여 쓴 꼴도 같다)
 
 
-def _write_arguments(words, cmd):
-    """12-02: 옵션의 값과 위치 인자를 나눠 내용(-Value 등)을 쓰기 경로로 읽지 않는다."""
+def _rooted(path: str) -> bool:
+    return bool(re.match(r"[A-Za-z]:[\\/]|[\\/~]", path))
+
+
+def _joined(folder: str, path: str) -> str:
+    return path if not folder or _rooted(path) else folder.rstrip("/\\") + "/" + path
+
+
+def _option_word(args, index, values, letters=True):
+    """12-03 GPT 마지막 확인 ②: 바깥 프로그램(getopt 꼴)의 선택지 낱말 하나 args[index] 를 읽는다 → ([(이름, 값 | None)], 다음 자리).
+    `--이름=값` · `--이름 값`(values 에 든 이름) · 묶은 낱자 `-abc` · 붙인 값 `-Cdir`(values 에 든 낱자의 뒤는 값 · 없으면 다음 낱말).
+    감싸는 명령(env · sudo · nice · timeout · xargs …) · 출력 선택지(curl · wget · touch · sort …) · find · git 이 같이 쓴다.
+    letters=False 면 `-이름` 을 낱자로 쪼개지 않는다(git 의 `-C 폴더` 처럼 붙여 쓰지 못하는 것)."""
+    word = args[index]
+    index += 1
+    if word.startswith("--") or not letters:
+        key, mark, value = word.partition("=") if word.startswith("--") else (word, "", "")
+        if mark:
+            return [(key, value)], index
+        if key in values:
+            return [(key, args[index] if index < len(args) else "")], index + 1
+        return [(key, None)], index
+    found = []
+    for at, letter in enumerate(word[1:], 1):
+        key = "-" + letter
+        if key in values:
+            value = word[at + 1:]
+            if not value:
+                value, index = (args[index] if index < len(args) else ""), index + 1
+            found.append((key, value))
+            break
+        found.append((key, None))
+    return found, index
+
+
+def _options(args, values, *, stop=False):
+    """_option_word 로 선택지와 자리 인자를 나눈다 — `--` 뒤는 자리 인자 · stop 이면 첫 자리 인자에서 멈춘다(감싼 명령의 머리).
+    → ([(이름, 값 | None)], 자리 인자들, 멈춘 자리)."""
+    opts, positional, index = [], [], 0
+    while index < len(args):
+        word = args[index]
+        if word == "--":
+            index += 1
+            if not stop:
+                positional += args[index:]
+                index = len(args)
+            break
+        if not word.startswith("-") or word == "-":
+            if stop:
+                break
+            positional.append(word)
+            index += 1
+            continue
+        found, index = _option_word(args, index, values)
+        opts += found
+    return opts, positional, index
+
+
+# 12-03 GPT 마지막 확인 ②(G3-7): 쓰기를 판정하는 PowerShell cmdlet 의 매개변수 — 이 PC 의 Windows PowerShell 5.1 에서 뽑았다
+# (`(Get-Command X).Parameters` · 파일 시스템 위치의 동적 매개변수 포함 · `!` 는 스위치 · `|` 뒤는 별칭). PowerShell 7 에만 있는
+# 이름(AsByteStream · SkipCertificateCheck · ProgressAction …)은 PowerShell 문서를 따라 더했다(이 PC 에는 7 이 없어 재지 못함).
+_PS_COMMON = ("Confirm!|cf Debug!|db ErrorAction|ea ErrorVariable|ev InformationAction|infa InformationVariable|iv OutBuffer|ob "
+              "OutVariable|ov PipelineVariable|pv UseTransaction!|usetx Verbose!|vb WarningAction|wa WarningVariable|wv WhatIf!|wi "
+              "ProgressAction|proga")
+_PS_WEB7 = ("AllowUnencryptedAuthentication! Authentication SkipCertificateCheck! SslProtocol Token SkipHeaderValidation! "
+            "AllowInsecureRedirect! MaximumRetryCount RetryIntervalSec PreserveAuthorizationOnRedirect! CustomMethod NoProxy! Form "
+            "Resume! SkipHttpErrorCheck! HttpVersion PreserveHttpMethodOnRedirect! UnixSocket ConnectionTimeoutSeconds "
+            "OperationTimeoutSeconds")
+_PS_PARAMS = {
+    "set-content": "Value PassThru! Path LiteralPath|PSPath Filter Include Exclude Force! Credential NoNewline! Encoding Stream AsByteStream!",
+    "add-content": "Value PassThru! Path LiteralPath|PSPath Filter Include Exclude Force! Credential NoNewline! Encoding Stream AsByteStream!",
+    "clear-content": "Path LiteralPath|PSPath Filter Include Exclude Force! Credential Stream",
+    "out-file": "FilePath LiteralPath|PSPath Encoding Append! Force! NoClobber!|NoOverwrite Width NoNewline! InputObject",
+    "tee-object": "InputObject FilePath LiteralPath|PSPath Append! Variable Encoding",
+    "new-item": "Path Name ItemType|Type Value|Target Force! Credential",
+    "mkdir": "Path Name ItemType|Type Value|Target Force! Credential",
+    "remove-item": "Path LiteralPath|PSPath Filter Include Exclude Recurse! Force! Credential Stream",
+    "copy-item": "Path LiteralPath|PSPath Destination Container! Force! Filter Include Exclude Recurse! PassThru! Credential FromSession ToSession",
+    "move-item": "Path LiteralPath|PSPath Destination Force! Filter Include Exclude PassThru! Credential",
+    "rename-item": "Path LiteralPath|PSPath NewName Force! PassThru! Credential",
+    "export-csv": "InputObject Path LiteralPath|PSPath Force! NoClobber!|NoOverwrite Encoding Append! Delimiter UseCulture! "
+                  "NoTypeInformation!|NTI IncludeTypeInformation!|ITI QuoteFields|QF UseQuotes|UQ NoHeader!",
+    "export-clixml": "Depth Path LiteralPath|PSPath InputObject Force! NoClobber!|NoOverwrite Encoding",
+    "start-transcript": "Path LiteralPath|PSPath OutputDirectory Append! Force! NoClobber!|NoOverwrite IncludeInvocationHeader! UseMinimalHeader!",
+    "expand-archive": "Path LiteralPath|PSPath DestinationPath Force! PassThru!",
+    "compress-archive": "Path LiteralPath|PSPath DestinationPath CompressionLevel Update! Force! PassThru!",
+    "invoke-webrequest": "UseBasicParsing! Uri WebSession SessionVariable|SV Credential UseDefaultCredentials! CertificateThumbprint "
+                         "Certificate UserAgent DisableKeepAlive! TimeoutSec Headers MaximumRedirection Method Proxy ProxyCredential "
+                         "ProxyUseDefaultCredentials! Body ContentType TransferEncoding InFile OutFile PassThru! " + _PS_WEB7,
+    "invoke-restmethod": "Method UseBasicParsing! Uri WebSession SessionVariable|SV Credential UseDefaultCredentials! CertificateThumbprint "
+                         "Certificate UserAgent DisableKeepAlive! TimeoutSec Headers MaximumRedirection Proxy ProxyCredential "
+                         "ProxyUseDefaultCredentials! Body ContentType TransferEncoding InFile OutFile PassThru! FollowRelLink! "
+                         "MaximumFollowRelLink ResponseHeadersVariable|RHV StatusCodeVariable " + _PS_WEB7,
+    "start-bitstransfer": "Asynchronous! Dynamic! CustomHeadersWriteOnly! Authentication Credential Description HttpMethod Destination "
+                          "DisplayName Priority TransferPolicy ACLFlags SecurityFlags UseStoredCredential ProxyAuthentication "
+                          "ProxyBypass ProxyCredential ProxyList ProxyUsage RetryInterval RetryTimeout MaxDownloadTime Source "
+                          "Suspended! TransferType CustomHeaders NotifyFlags NotifyCmdLine CertStoreLocation CertStoreName CertHash",
+    "set-location": "Path LiteralPath|PSPath PassThru! StackName",
+    "push-location": "Path LiteralPath|PSPath PassThru! StackName",
+    "pop-location": "PassThru! StackName",
+    "start-process": "FilePath|PSPath ArgumentList|Args Credential|RunAs WorkingDirectory LoadUserProfile!|Lup NoNewWindow!|nnw PassThru! "
+                     "RedirectStandardError|RSE RedirectStandardInput|RSI RedirectStandardOutput|RSO Verb WindowStyle Wait! "
+                     "UseNewEnvironment! Environment",
+    "invoke-expression": "Command",
+}
+
+
+@lru_cache(maxsize=64)
+def _ps_table(cmd):
+    """cmdlet 의 매개변수 표 → ({제 매개변수}, {공통 매개변수}) — 저마다 {정식 이름(소문자): (스위치인가, [이름 · 별칭들(소문자)])} ·
+    표가 없으면 None."""
+    text = _PS_PARAMS.get(cmd)
+    if text is None:
+        return None
+
+    def read(words):
+        table = {}
+        for item in words.split():
+            names = [name.rstrip("!").lower() for name in item.split("|")]
+            table[names[0]] = (item.split("|")[0].endswith("!"), names)
+        return table
+
+    return read(text), read(_PS_COMMON)
+
+
+def _ps_param(cmd, option):
+    """PowerShell 매개변수 이름 → ("-정식 이름", 스위치인가) | None(표가 없는 cmdlet — 전처럼 적힌 그대로 본다).
+    12-03 GPT 마지막 확인 ②(G3-7): 이름 · 별칭과 같으면 그것, 아니면 앞부분이 맞는 제 매개변수가 하나뿐일 때 그것, 제 것이 없으면
+    공통 매개변수에서 하나뿐일 때 그것(이 PC 의 5.1 에서 잼: `-LiteralPa` · 별칭 `-PSPa` · `Copy-Item -De`(Debug 를 두고 Destination) ·
+    `mkdir -p` 는 풀리고, `Test-Path -P` · `-Pat` 은 「모호하다」, `Remove-Item -rf` 는 「없다」였다). 없거나 여럿이면 막는다."""
+    tables = _ps_table(cmd)
+    if tables is None:
+        return None
+    name = option.lstrip("-").lower()
+    for table in tables:
+        found = [key for key, (_, names) in table.items() if name in names]
+        if found:
+            return "-" + found[0], table[found[0]][0]
+    for table in tables:
+        found = [key for key, (_, names) in table.items() if any(alias.startswith(name) for alias in names)]
+        if len(found) == 1:
+            return "-" + found[0], table[found[0]][0]
+        if found:
+            raise _Unmodeled                               # 모호하다 — PowerShell 도 돌리지 않는다
+    raise _Unmodeled                                       # 없는 이름(`Remove-Item -rf`) — PowerShell 은 오류로 멈춘다
+
+
+def _write_arguments(words, cmd, mode="ps", unix=False):
+    """12-02: 옵션의 값과 위치 인자를 나눠 내용(-Value 등)을 쓰기 경로로 읽지 않는다.
+    12-03 전수 조사 G8: 값을 받는 선택지는 명령마다 본다 · bash 의 `-abc` 는 낱자 선택지로 푼다(`-mt 시각` · `-uo 파일`).
+    12-03 GPT 마지막 확인 ②: bash 는 _option_word(붙인 값 · `--이름=값` · 묶은 낱자), PowerShell 은 그 cmdlet 의 알려진 매개변수의
+    앞부분 일치(_ps_param — 못 풀면 막는다)로 읽는다.
+    12-03 GPT 확인 G4-1: unix(bash 에서 GNU 이름으로 부른 것 — cp · mv · rm · install · ln …)면 모두 _option_word 로(`cp -at dir` ·
+    `mv -tdir`) · G4-3: cmd 의 `/q` · `/s` · `/y` 같은 스위치는 경로가 아니다."""
     positional, named = [], {}
     index, options = 0, True
-    unix_values = {"-t", "--target-directory"}
-    if cmd in ("touch", "mkdir", "install", "truncate", "ln"):
-        unix_values |= {"-m", "-o", "-g", "-s", "-r", "-d", "-t", "--mode", "--size", "--reference", "--date", "--suffix"}
-        if cmd == "ln":
-            unix_values -= {"-s", "-r"}
-        if cmd == "install":
-            unix_values -= {"-d"}
-    if cmd == "sed":
-        unix_values |= {"-e", "--expression", "-f", "--file"}
+    unix_values = {"-t", "--target-directory"} | _UNIX_VALUES.get(cmd, set())
+    ps_values = _PS_VALUE_OPTIONS | (set(_NEW_ITEM_NAMES) if cmd == "new-item" else set())
     while index < len(words):
-        raw = words[index]
-        word = _write_word(raw)
+        word = words[index]
         index += 1
         if options and word == "--":
             options = False
             continue
-        if options and word.startswith("-") and len(word) > 1:
-            option, mark, value = re.match(r"([^:=]+)([:=]?)(.*)", word).groups()
-            key = option if option in unix_values or (cmd == "install" and option == "-D") else option.lower()
-            takes_value = key in _PS_VALUE_OPTIONS or option in unix_values
+        if options and mode == "cmd" and re.fullmatch(r"/[-A-Za-z?][^\\/]*", word):
+            named.setdefault(word.lower(), [])             # cmd 의 스위치(/q · /s · /y · /a:h)
+            continue
+        # 선택지 이름에는 빈칸이 없다 — 따옴표로 싼 `'-Command Set-Content …'` 는 값이다
+        if options and word.startswith("-") and len(word) > 1 and word != _COMMA and not re.search(r"\s", re.split(r"[:=]", word, maxsplit=1)[0]):
+            if unix:
+                found, index = _option_word(words, index - 1, unix_values)
+                for key, value in found:
+                    named.setdefault(key, []).extend([] if value is None else [value])
+                continue
+            option, mark, value = re.match(r"([^:=]+)([:=]?)(.*)", word, re.DOTALL).groups()
+            resolved = None
+            if mode == "ps":
+                if not re.match(r"-[A-Za-z_?]", option):
+                    positional.append([word])              # `-1` 같은 값 — 매개변수가 아니다
+                    continue
+                resolved = _ps_param(cmd, option)          # 표가 있는 cmdlet 만(없으면 None — 전처럼 적힌 그대로)
+            key = resolved[0] if resolved else (option if option in unix_values or (cmd == "install" and option == "-D")
+                                                else option.lower())
+            takes_value = not resolved[1] if resolved else key in ps_values or option in unix_values
             if mark:
                 named.setdefault(key, []).append(value)
-                while index + 1 < len(words) and words[index] == ",":
-                    named[key].append(_write_word(words[index + 1]))
+                while index + 1 < len(words) and words[index] == _COMMA:
+                    named[key].append(words[index + 1])
                     index += 2
             elif takes_value and index < len(words):
-                values = [_write_word(words[index])]
+                values = [words[index]]
                 index += 1
-                while index + 1 < len(words) and words[index] == ",":
-                    values.append(_write_word(words[index + 1]))
+                while index + 1 < len(words) and words[index] == _COMMA:
+                    values.append(words[index + 1])
                     index += 2
                 named.setdefault(key, []).extend(values)
             else:
                 named.setdefault(key, [])
-        elif raw == ",":
+        elif word == _COMMA:
             if positional and index < len(words):
-                positional[-1].append(_write_word(words[index]))
+                positional[-1].append(words[index])
                 index += 1
         else:
             positional.append([word])
     return positional, named
 
 
-def _write_targets(words):
+_FIND_BRACES = ("{}", "{}".translate(_MARK))
+# 모르는 값의 표시 — 쓰기 대상에 들면 막는다(_literal_places). 연산자 표시(_OP = NUL)와 겹치지 않게 사용자 영역 글자로 시작한다
+_UNKNOWN_VALUE = ""
+_FOUND = _UNKNOWN_VALUE + "찾은 것"                      # find -exec 의 `{}` — 판정할 때 시작 자리로 바꾼다
+_STDIN_ARG = _UNKNOWN_VALUE + "표준 입력의 값"            # xargs 가 붙이는 값
+
+
+def _find_split(args):
+    """find 의 낱말 → (시작 자리들, 식 낱말들) — 앞의 -H · -L · -P · -D 값 · -O수 를 건너뛴다. 시작 자리가 없으면 지금 폴더."""
+    index = 0
+    while index < len(args) and (args[index] in ("-H", "-L", "-P", "-D") or re.fullmatch(r"-O\d*", args[index])):
+        index += 2 if args[index] == "-D" else 1
+    starts = []
+    while index < len(args) and not args[index].startswith("-") and args[index] not in ("(", ")", "!", ","):
+        starts.append(args[index])
+        index += 1
+    return starts or ["."], args[index:]
+
+
+def _find_exprs(rest):
+    """find 의 식 낱말을 훑는다 → (식 자신의 낱말들, [(안쪽 명령 낱말들, execdir 인가)]) — `-exec` · `-execdir` · `-ok` · `-okdir` 의
+    낱말은 식에서 뺀다(12-03 GPT 확인 G4 한계 후보: `-exec echo -delete ;` 의 -delete 는 find 의 동작이 아니다)."""
+    own, inners, index = [], [], 0
+    while index < len(rest):
+        word = rest[index]
+        index += 1
+        if word in ("-exec", "-execdir", "-ok", "-okdir"):
+            end = index
+            while end < len(rest) and rest[end] != ";" and not (rest[end] == "+" and end > index and rest[end - 1] in _FIND_BRACES):
+                end += 1
+            inners.append((rest[index:end], word in ("-execdir", "-okdir")))
+            index = end + 1
+        else:
+            own.append(word)
+    return own, inners
+
+
+def _find_targets(args) -> list[str]:
+    """12-03 두 번째 검토 덤: find 자신이 쓰는 곳 — `-delete` 는 시작 자리(그 아래 전부), `-fprint` · `-fprint0` · `-fls` ·
+    `-fprintf` 의 파일. 12-03 GPT 마지막 확인 ③(G3-4): `-exec` 류의 안쪽 명령은 여기서 보지 않고 _find_inner 로 꺼내 그 셸
+    규칙으로 다시 판정한다(대상은 그 명령의 실제 인자 — 그 전에는 셸 · 감싼 명령이면 시작 자리를 쓰는 것으로 봐 새거나 헛막았다)."""
+    starts, rest = _find_split(args)
+    own, _ = _find_exprs(rest)
+    found, index = [], 0
+    while index < len(own):
+        word = own[index]
+        index += 1
+        if word == "-delete":
+            found += starts
+        elif word in ("-fprint", "-fprint0", "-fls", "-fprintf") and index < len(own):
+            found.append(own[index])
+            index += 2 if word == "-fprintf" else 1
+    return found
+
+
+_FOUND_CHILD = "찾은-것"                                  # 시작 자리 아래에서 찾은 것의 대신 이름(G4-4)
+
+
+def _find_inner(args):
+    """find 의 `-exec` · `-execdir` · `-ok` · `-okdir` 로 부르는 안쪽 명령들 → (찾은 것의 대신 경로들, [(낱말들, execdir 인가)]).
+    `{}` 는 _FOUND 로 바꿔 둔다(부른 쪽이 대신 경로로 바꾼다). 12-03 GPT 확인 G4-4: 찾은 것은 시작 자리 아래의 것(`시작/찾은-것` —
+    `{}.bak` 은 그 옆이다)과, 식이 막지 않으면 시작 자리 자신이다 — `-mindepth 1` 이상 · 디렉터리가 아닌 `-type` · 시작 자리 이름에
+    맞지 않는 `-name` 이면 시작 자리 자신은 빼고(`-o` · `!` · 괄호가 섞이면 빼지 않는다), `-maxdepth 0` 이면 아래 것은 뺀다."""
+    starts, rest = _find_split(args)
+    own, inners = _find_exprs(rest)
+    plain = not any(word in ("-o", "-or", "!", "-not", "(", ")", ",") for word in own)
+    pairs = dict(zip(own, own[1:] + [""]))
+    depth = pairs.get("-mindepth", "0")
+    keep_self = not (plain and (depth.isdigit() and int(depth) >= 1 or "-type" in pairs and "d" not in pairs["-type"]))
+    children = pairs.get("-maxdepth", "1") != "0"
+    patterns = [(key, pairs[key]) for key in ("-name", "-iname") if key in pairs] if plain else []
+    found = []
+    for start in starts:
+        stem = re.split(r"[\\/]", start.rstrip("\\/"))[-1] or start
+        matches = all(fnmatchcase(stem.lower(), pattern.lower()) if key == "-iname" else fnmatchcase(stem, pattern)
+                      for key, pattern in patterns)
+        if keep_self and matches:
+            found.append(start)
+        if children:
+            found.append(start.rstrip("\\/") + "/" + _FOUND_CHILD)
+    commands = [([part.replace(_FIND_BRACES[0], _FOUND).replace(_FIND_BRACES[1], _FOUND) for part in command], execdir)
+                for command, execdir in inners if command]
+    return found, commands
+
+
+def _stack_words(words, mode) -> bool:
+    """12-03 두 번째 검토 덤: 문이 따라가지 않는 폴더 더미 꼴 — bash 의 인자 없는 `pushd`(위 둘을 바꾼다) · `pushd` 의 번호(`+1` ·
+    `-0`) · `-n` · 인자를 준 `popd`, PowerShell 의 이름 붙인 더미(`-StackName` · 앞 글자만 적은 것도)."""
+    name, args = _command_name(words[0]), words[1:]
+    if mode == "bash":
+        if name == "pushd":
+            return not args or any(re.fullmatch(r"[+-]\d+|-n", word) for word in args)
+        return name == "popd" and bool(args)
+    return mode == "ps" and any(word.startswith("-") and len(word) > 1
+                                and "stackname".startswith(re.split(r"[:=]", word[1:], maxsplit=1)[0].lower()) for word in args)
+
+
+def _write_targets(words, mode="ps", ps5=False):
     """12-02: 옮기기는 원본도 쓰기다. 복사 · 압축 · 링크는 목적지만 본다."""
-    command = _PS_ESCAPE.sub(lambda m: m.group(1) or "", _write_word(words[0]))
-    name = command.replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
-    if name not in _WRITE_COMMANDS:
-        name = _BASH_ESCAPE.sub(lambda m: m.group(1) or "", command).rsplit("/", 1)[-1].lower().removesuffix(".exe")
+    name = _command_name(words[0])
     if name not in _WRITE_COMMANDS:
         return "write", []
     cmd = _WRITE_ALIASES.get(name, name)
-    args, named = _write_arguments(words[1:], cmd)
+    special = {"git": _git_targets, "tar": _tar_targets, "unzip": _unzip_targets, "7z": _archive_targets}.get(cmd)
+    if special:
+        return "write", special(words[1:])
+    if cmd == "find":
+        return "write", _find_targets(words[1:])
+    if cmd in ("curl", "wget"):
+        # 12-03 교차 검토 R4: PowerShell 5.1 의 맨 이름은 Invoke-WebRequest 의 별칭이다(`wget.exe` · 경로를 붙이면 진짜 프로그램)
+        # 12-03 두 번째 검토 R4: 별칭으로 보는 것은 5.1 이라고 알 때만이다(모르면 진짜 curl · wget — 7 에는 그 별칭이 없다)
+        return "write", _download_targets(cmd, words[1:], mode, alias=mode == "ps" and ps5 and words[0].lower() == cmd)
+    # 12-03 GPT 확인 G4-1: bash 에서 GNU 이름(cp · mv …)으로 부른 것은 GNU 선택지 규칙으로(`sc -Path:…` 같은 PowerShell 꼴은 전처럼)
+    args, named = _write_arguments(words[1:], cmd, mode, unix=mode == "bash" and _command_name(words[0]) in _GNU_NAMES)
     positions = [value for group in args for value in group]
     paths = named.get("-literalpath", named.get("-path", named.get("-filepath", [])))
     first = paths or (args[0] if args else [])
     dest = named.get("-destination", named.get("-destinationpath", named.get("-t", named.get("--target-directory", []))))
     if cmd in ("set-location", "push-location"):
+        if mode == "cmd":
+            first = [value for value in positions if not value.startswith("/")][:1]     # `cd /d D:\폴더`
+            if len([value for value in positions if not value.startswith("/")]) > 1:
+                raise _Unmodeled                       # 12-03 두 번째 검토 덤: cmd 는 빈칸 뒤까지 한 경로로 읽는다(`cd My Documents`)
+        elif len(paths) + len(positions) > 1 or _stack_words(words, mode):
+            raise _Unmodeled                           # 12-03 두 번째 검토 덤: 인자 둘(bash · PowerShell 은 오류로 제자리) · 더미 번호 · 이름 붙인 더미
         return cmd, first
-    if cmd in ("set-content", "add-content", "clear-content", "out-file", "rename-item"):
+    if cmd in ("set-content", "add-content", "clear-content", "out-file", "rename-item", "export-csv", "export-clixml"):
         return "write", first
-    if cmd in ("remove-item", "new-item", "mkdir", "touch", "truncate"):
+    if cmd == "start-transcript":
+        return "write", first + named.get("-outputdirectory", [])
+    if cmd == "new-item":
+        # 12-03 전수 조사 G6: -Name 은 -Path(없으면 지금 폴더) 아래의 이름이다 — 합친 곳을 본다(`-Path docs -Name ../gaf.json`)
+        names = [value for key in _NEW_ITEM_NAMES for value in named.get(key, [])]
+        parents = paths + positions
+        joined = [_joined(parent or ".", value) for parent in (parents or ["."]) for value in names]
+        return "write", parents + joined + [value for value in names if _rooted(value)]
+    if cmd in ("remove-item", "mkdir", "touch", "truncate"):
         return "write", paths + positions
     if cmd in ("tee", "tee-object"):
-        return "write", named.get("-filepath", positions)
+        return "write", named.get("-filepath", named.get("-literalpath", positions))
+    if mode == "ps" and cmd in ("copy-item", "move-item", "expand-archive"):
+        # 12-03 GPT 확인 G4-2: PowerShell 은 원본(-Path · 첫 자리 인자) 다음 자리가 목적지이고, 목적지를 빼면 지금 폴더다
+        # (5.1 에서 -WhatIf 로 잼: `Copy-Item -LiteralPath docs/인계.md` 의 목적지가 지금 폴더의 인계.md)
+        sources = paths or (args[0] if args else [])
+        target = dest or (args[0] if paths and args else args[1] if not paths and len(args) > 1 else ["."])
+        return "write", (sources if cmd == "move-item" else []) + target
     if cmd in ("copy-item", "move-item", "expand-archive", "compress-archive", "ln", "install"):
         target = dest or (args[-1] if args else [])
         if cmd == "move-item":
@@ -1011,98 +2132,1530 @@ def _write_targets(words):
         if cmd == "install" and "-d" in named:
             target = positions
         return "write", target
-    if cmd == "invoke-webrequest":
+    if cmd in ("invoke-webrequest", "invoke-restmethod"):
         return "write", named.get("-outfile", [])
+    if cmd == "start-bitstransfer":
+        return "write", dest or (args[1] if len(args) > 1 else [])
     if cmd == "dd":
         return "write", [word[3:] for word in positions if word.startswith("of=")]
     if cmd == "sed" and any(key == "--in-place" or key.startswith("-i") for key in named):
         scripted = any(key in named for key in ("-e", "--expression", "-f", "--file"))
         scripted |= any(key.startswith(("-e", "-f")) and len(key) > 2 for key in named)
         return "write", positions if scripted else positions[1:]
-    if cmd in ("curl", "wget"):
-        targets = []
-        flag = "-o" if cmd == "curl" else "-O"
-        for index, raw in enumerate(words[1:], 1):
-            word = _write_word(raw)
-            if word in (flag, "--output" if cmd == "curl" else "--output-document"):
-                targets += [_write_word(words[index + 1])] if index + 1 < len(words) else []
-            elif word.startswith(flag) and len(word) > 2:
-                targets.append(word[2:])
-            elif word.startswith("--output=" if cmd == "curl" else "--output-document="):
-                targets.append(word.split("=", 1)[1])
-        return "write", targets
+    if cmd in ("sort", "shuf"):
+        return "write", named.get("-o", []) + named.get("--output", [])
     return "write", []
 
 
-def _literal_places(word, bases):
+# ---- 12-03 전수 조사 G13: 목적지가 명령 글에 드러나는 흔한 쓰기
+_CURL_VALUES, _WGET_VALUES = set("AbcCdDeEFHKmoPQrtTuUwxXyYz"), set("OoaPetTwQUBilARDXI")     # 값을 받는 낱자 선택지
+_DOWNLOAD_LONG = {
+    "curl": {"--output": "file", "--cookie-jar": "log", "--dump-header": "log", "--trace": "log", "--trace-ascii": "log",
+             "--stderr": "log", "--output-dir": "dir", "--remote-name": "remote", "--remote-name-all": "remote",
+             # 12-03 GPT 마지막 확인(G3-5 를 고치며 curl 설명서에서 더 찾음): 이 파일들에도 쓴다
+             "--etag-save": "log", "--libcurl": "log", "--hsts": "log", "--alt-svc": "log", "--ssl-sessions": "log"},
+    "wget": {"--output-document": "file", "--output-file": "log", "--append-output": "log", "--directory-prefix": "dir",
+             "--spider": "none", "--save-cookies": "log", "--warc-file": "log", "--rejected-log": "log", "--hsts-file": "log",
+             "--execute": "unknown", "--config": "unknown"},    # wgetrc 명령은 출력 자리를 바꿀 수 있다 — 따라가지 않는다
+}
+_DOWNLOAD_SHORT = {
+    "curl": {"-o": "file", "-c": "log", "-D": "log", "-O": "remote", "-J": "remote"},
+    "wget": {"-O": "file", "-o": "log", "-a": "log", "-P": "dir", "-e": "unknown"},
+}
+# 12-03 GPT 마지막 확인 ②(G3-5): 값을 받는 긴 선택지 — 출력과 상관없는 것도 값을 먹는다(`--user-agent '--help'` 의 --help 는 값).
+# curl 은 이 PC 의 curl 8.15.0 `curl --help all` 에서 `<값>` 을 받는 것을 모두 옮겼다. wget 은 이 PC 에 없어 GNU Wget 설명서의
+# 흔한 것만 — 모르는 선택지는 값이 없는 것으로 본다(값을 삼키지 않아 출력 선택지를 놓치지 않는다).
+_CURL_LONG_VALUES = frozenset((
+    "--abstract-unix-socket --alt-svc --aws-sigv4 --cacert --capath --cert --cert-type --ciphers --config --connect-timeout "
+    "--connect-to --continue-at --cookie --cookie-jar --create-file-mode --crlfile --curves --data --data-ascii --data-binary "
+    "--data-raw --data-urlencode --delegation --dns-interface --dns-ipv4-addr --dns-ipv6-addr --dns-servers --doh-url --dump-header "
+    "--ech --egd-file --engine --etag-compare --etag-save --expect100-timeout --form --form-string --ftp-account "
+    "--ftp-alternative-to-user --ftp-method --ftp-port --ftp-ssl-ccc-mode --happy-eyeballs-timeout-ms --haproxy-clientip --header "
+    "--hostpubmd5 --hostpubsha256 --hsts --interface --ip-tos --ipfs-gateway --json --keepalive-cnt --keepalive-time --key "
+    "--key-type --krb --libcurl --limit-rate --local-port --login-options --mail-auth --mail-from --mail-rcpt --max-filesize "
+    "--max-redirs --max-time --netrc-file --noproxy --oauth2-bearer --output --output-dir --parallel-max --pass --pinnedpubkey "
+    "--preproxy --proto --proto-default --proto-redir --proxy --proxy-cacert --proxy-capath --proxy-cert --proxy-cert-type "
+    "--proxy-ciphers --proxy-crlfile --proxy-header --proxy-key --proxy-key-type --proxy-pass --proxy-pinnedpubkey "
+    "--proxy-service-name --proxy-tls13-ciphers --proxy-tlsauthtype --proxy-tlspassword --proxy-tlsuser --proxy-user --pubkey "
+    "--quote --random-file --range --rate --referer --request --request-target --resolve --retry --retry-delay --retry-max-time "
+    "--sasl-authzid --service-name --sigalgs --socks4 --socks4a --socks5 --socks5-gssapi-service --socks5-hostname --speed-limit "
+    "--speed-time --ssl-sessions --stderr --telnet-option --tftp-blksize --time-cond --tls-max --tls13-ciphers --tlsauthtype "
+    "--tlspassword --tlsuser --trace --trace-ascii --trace-config --unix-socket --upload-file --upload-flags --url --url-query "
+    "--user --user-agent --variable --vlan-priority --write-out").split())
+_WGET_LONG_VALUES = frozenset((
+    "--output-document --output-file --append-output --directory-prefix --save-cookies --warc-file --rejected-log --hsts-file "
+    "--execute --config --input-file --base --bind-address --tries --wait --waitretry --quota --limit-rate --dns-timeout "
+    "--connect-timeout --read-timeout --timeout --cut-dirs --user --password --header --max-redirect --proxy-user "
+    "--proxy-password --referer --load-cookies --post-data --post-file --method --body-data --body-file --user-agent "
+    "--default-page --level --accept --reject --domains --exclude-domains --include-directories --exclude-directories "
+    "--restrict-file-names --local-encoding --remote-encoding --certificate --certificate-type --private-key "
+    "--private-key-type --ca-certificate --ca-directory --crl-file --random-file --egd-file --secure-protocol --ciphers "
+    "--pinnedpubkey --warc-header --warc-max-size --warc-dedup --warc-tempdir --accept-regex --reject-regex --regex-type "
+    "--ftp-user --ftp-password --http-user --http-password --progress --report-speed --prefer-family --retry-on-http-error").split())
+_OUTFILE = re.compile(r"-outf(?:i(?:le?)?)?(?::(.*))?", re.IGNORECASE | re.DOTALL)
+_GIT_CLONE_VALUES = {"-b", "--branch", "-o", "--origin", "--depth", "--reference", "--reference-if-able", "--separate-git-dir",
+                     "-c", "--config", "-j", "--jobs", "-u", "--upload-pack", "--template", "--shallow-since",
+                     "--shallow-exclude", "--filter", "--server-option", "--bundle-uri", "--ref-format"}
+_GIT_INIT_VALUES = {"--template", "--separate-git-dir", "--object-format", "--ref-format", "-b", "--initial-branch"}
+
+
+def _download_targets(cmd, args, mode, alias=False):
+    """curl · wget 이 쓰는 곳 — 묶은 낱자(`-sSLo 파일`) · -O(받은 이름으로 지금 폴더나 --output-dir · -P 에) · 기록 파일 · `-` 는 표준 출력.
+    PowerShell 5.1 에서는 두 이름이 Invoke-WebRequest 다(-OutFile).
+    12-03 교차 검토 R3 · R4: curl 의 --output-dir 은 -o · -O 의 파일에만 붙는다(기록 파일은 적힌 대로) · 도움말 · 판 보기는 쓰지
+    않는다 · alias(PowerShell 5.1 의 맨 이름 `wget` — `.exe` 없이)는 받은 것을 돌려줄 뿐 지금 폴더에 쓰지 않는다.
+    12-03 두 번째 검토 R3: curl 은 `--next` · `-:` 마다 전송의 선택지를 새로 하고, 같은 선택지(--output-dir · wget 의 -P)는 마지막
+    것만 쓴다 · R4: alias 는 5.1 이라고 알 때만 온다."""
+    if alias:                                              # 5.1 의 Invoke-WebRequest — 그 매개변수로 읽는다(줄인 이름 포함)
+        return _write_arguments(args, "invoke-webrequest", "ps")[1].get("-outfile", [])
+    # 판을 모르는 PowerShell 에서 쓴 -OutFile 도 더 본다(12-03 GPT 확인 G4 한계 후보: bash 에서는 `-A -OutFile` 의 값일 뿐이다 —
+    # 그것만 보고 끝내지 않는다)
+    extra = [found.group(1) if found.group(1) is not None else (args[index + 1] if index + 1 < len(args) else "")
+             for index, found in ((index, _OUTFILE.fullmatch(word)) for index, word in enumerate(args)) if found] if mode == "ps" else []
+    # 12-03 GPT 마지막 확인 ②(G3-5): 도움말 · 판 보기는 첫 낱말일 때만 — 값 자리의 `--help` 는 도움말이 아니다
+    if args[:1] and args[0] in ("--help", "-h", "--version", "-V", "--manual", "-M"):
+        return []
+    values = {"-" + letter for letter in (_CURL_VALUES if cmd == "curl" else _WGET_VALUES)}
+    values |= _CURL_LONG_VALUES if cmd == "curl" else _WGET_LONG_VALUES
+    found, logs, spider, index = [], [], False, 0
+    transfer = {"files": [], "dir": None, "remote": False}
+
+    def close():
+        written = [path for path in transfer["files"] if path != "-"]
+        if cmd == "curl":
+            found.extend(_joined(transfer["dir"], path) if transfer["dir"] else path for path in written)
+            if transfer["remote"]:
+                found.append(transfer["dir"] or ".")
+        else:
+            found.extend(written)
+            if not transfer["files"] and not spider:
+                found.append(transfer["dir"] or ("" if alias else "."))
+
+    while index < len(args):
+        word = args[index]
+        if word == "--":
+            break
+        if cmd == "curl" and word in ("--next", "-:"):
+            index += 1
+            close()                                        # 다음 전송 — 선택지를 새로 한다
+            transfer = {"files": [], "dir": None, "remote": False}
+            continue
+        if not word.startswith("-") or word == "-":
+            index += 1
+            continue
+        pairs, index = _option_word(args, index, values)   # 12-03 GPT 마지막 확인 ②: 묶은 낱자 · 붙인 값 · `--이름=값`
+        for key, value in pairs:
+            kind = _DOWNLOAD_LONG[cmd].get(key) or _DOWNLOAD_SHORT[cmd].get(key)
+            if kind == "file":
+                transfer["files"].append(value or "")
+            elif kind == "log":
+                logs.append(value or "")
+            elif kind == "dir":
+                transfer["dir"] = value                    # 같은 선택지는 마지막 것
+            elif kind == "remote":
+                transfer["remote"] = True
+            elif kind == "none":
+                spider = True
+            elif kind == "unknown":
+                raise _Unmodeled
+            if key in ("-w", "--write-out") and value and "%output{" in value.translate(_UNMARK):
+                raise _Unmodeled                           # curl 8 의 `%output{파일}` — 쓰는 곳을 따라가지 않는다
+    close()
+    return [path for path in found if path] + [path for path in logs if path != "-"] + [path for path in extra if path]
+
+
+def _option_values(words, names):
+    """긴 선택지(`--이름 값` · `--이름=값`)의 값들 — `--` 뒤는 보지 않는다."""
+    found, index = [], 0
+    while index < len(words):
+        word = words[index]
+        index += 1
+        if word == "--":
+            break
+        key, mark, value = word.partition("=")
+        if key in names:
+            if not mark:
+                value, index = (words[index] if index < len(words) else ""), index + 1
+            found.append(value)
+    return found
+
+
+def _git_targets(args):
+    """git 이 명령 글에 적힌 폴더에 쓰는 하위 명령(clone · init · worktree add) — `-C <폴더>` 를 따른다.
+    12-03 교차 검토 G13: init · clone 의 --separate-git-dir(저장소를 거기에 둔다)와 전역 --git-dir · --work-tree(init 은 저장소를,
+    clone 은 받은 파일을 거기에 쓴다 — 상대 --git-dir 은 init 이 폴더 인자로 옮긴 뒤에 풀 수도 있어 두 곳을 다 본다),
+    archive 의 -o · --output, format-patch 의 -o · --output-directory(없으면 지금 폴더 · --stdout 은 표준 출력), bundle create 의
+    파일, diff 무리의 --output 도 본다."""
+    base, index, given = "", 0, []
+    while index < len(args) and args[index].startswith("-"):
+        word = args[index]
+        index += 1
+        key, mark, value = word.partition("=")
+        if word == "-C" and index < len(args):
+            base, index = _joined(base, args[index]), index + 1
+        elif key in ("--git-dir", "--work-tree"):
+            if not mark:
+                value, index = (args[index] if index < len(args) else ""), index + 1
+            given.append(value)
+        elif word in _GIT_VALUE_OPTIONS and index < len(args):
+            index += 1
+    if index >= len(args):
+        return []
+    sub, rest = args[index].lower(), args[index + 1:]
+    targets = _option_values(rest, {"--output"})
+    if sub == "worktree" and rest and rest[0].lower() == "add":
+        targets += _positional(rest[1:], {"-b", "-B", "--reason"})[:1]
+    elif sub in ("clone", "init"):
+        found = _positional(rest, _GIT_CLONE_VALUES if sub == "clone" else _GIT_INIT_VALUES)
+        if sub == "init":
+            folder = found[:1] or ["."]
+            targets += folder + [_joined(folder[0], value) for value in given]
+        elif len(found) > 1:
+            targets.append(found[1])
+        elif found:                                    # 폴더를 안 주면 저장소 이름으로 지금 폴더에 만든다
+            targets.append(re.split(r"[\\/:]", re.sub(r"(?:\.git)?[\\/]*$", "", found[0]))[-1])
+        targets += given + _option_values(rest, {"--separate-git-dir"})
+    elif sub == "archive":
+        targets += [word[2:] if len(word) > 2 else (rest[at + 1] if at + 1 < len(rest) else "")
+                    for at, word in enumerate(rest) if word.startswith("-o") and not word.startswith("--")]
+    elif sub == "format-patch":
+        folders = [word[2:] if len(word) > 2 else (rest[at + 1] if at + 1 < len(rest) else "")
+                   for at, word in enumerate(rest) if word.startswith("-o") and not word.startswith("--")]
+        folders += _option_values(rest, {"--output-directory"})
+        targets += folders or ([] if "--stdout" in rest or targets else ["."])
+    elif sub == "bundle" and rest and rest[0].lower() == "create":
+        targets += _positional(rest[1:], {"--version"})[:1]
+    return [_joined(base, target) for target in targets if target and target != "-"]
+
+
+def _positional(words, values):
+    found, index = [], 0
+    while index < len(words):
+        word = words[index]
+        index += 1
+        if word == "--":
+            return found + list(words[index:])
+        if word.startswith("-") and len(word) > 1:
+            if "=" not in word and word in values:
+                index += 1
+            continue
+        found.append(word)
+    return found
+
+
+def _tar_targets(args):
+    """tar 는 만들기(c · r · u · A)면 묶음 파일(-f)에, 풀기(x)면 -C 폴더(없으면 지금 폴더)에 쓴다(-O 는 표준 출력)."""
+    action, archives, folders, stdout, index = "", [], [], False, 0
+    while index < len(args):
+        word = args[index]
+        index += 1
+        if word == "--":
+            break
+        if word.startswith("--"):
+            key, mark, value = word.partition("=")
+            if key in ("--file", "--directory") and not mark:
+                value, index = (args[index] if index < len(args) else ""), index + 1
+            if key == "--file":
+                archives.append(value)
+            elif key == "--directory":
+                folders.append(value)
+            elif key in ("--extract", "--get"):
+                action = action or "x"
+            elif key in ("--create", "--append", "--update", "--catenate", "--concatenate", "--delete"):
+                action = action or "c"
+            stdout |= key == "--to-stdout"
+            continue
+        if not (word.startswith("-") and len(word) > 1 or index == 1 and re.fullmatch(r"[A-Za-z]+", word)):
+            continue                                   # 첫 낱말은 - 없이 묶은 글자일 수 있다(`tar xf a.tar`)
+        letters = word.lstrip("-")
+        for at, letter in enumerate(letters):
+            if letter == "x":
+                action = action or "x"
+            elif letter in "cruA":
+                action = action or "c"
+            elif letter == "O":
+                stdout = True
+            elif letter in "fCbKNTgXVLH":
+                value = letters[at + 1:]
+                if not value:
+                    value, index = (args[index] if index < len(args) else ""), index + 1
+                (archives if letter == "f" else folders if letter == "C" else []).append(value)
+                break
+    if action == "c":
+        return [path for path in archives if path != "-"]
+    return (folders or ["."]) if action == "x" and not stdout else []
+
+
+def _unzip_targets(args):
+    """unzip 은 -d 폴더(없으면 지금 폴더)에 푼다 — 보기(-l · -v · -t · -z · -Z · -p · -c)는 쓰지 않는다.
+    12-03 교차 검토 R4: 도움말(-h · -hh)과 묶음 파일 없는 `unzip`(쓰는 법을 보여 준다)도 쓰지 않는다."""
+    folders, archive, index = [], False, 0
+    while index < len(args):
+        word = args[index]
+        index += 1
+        if word == "-d":
+            folders.append(args[index] if index < len(args) else "")
+            index += 1
+        elif word.startswith("-d"):
+            folders.append(word[2:])
+        elif word.startswith("-") and len(word) > 1 and set(word[1:]) & set("lvtzZpch"):
+            return []
+        elif not word.startswith("-"):
+            archive = True
+    return (folders or ["."]) if archive else []
+
+
+def _archive_targets(args):
+    """7z 의 풀기(e · x)는 -o 폴더(없으면 지금 폴더)에, 만들기 · 고치기(a · u · d · rn)는 묶음 파일에 쓴다(-so 는 표준 출력)."""
+    words = [word for word in args if not word.startswith("-")]
+    switches = [word.lower() for word in args if word.startswith("-")]
+    if not words:
+        return []
+    action = words[0].lower()
+    if action in ("e", "x"):
+        if "-so" in switches:
+            return []
+        return [word[2:] for word in args if word.lower().startswith("-o") and len(word) > 2] or ["."]
+    return words[1:2] if action in ("a", "u", "d", "rn") else []
+
+
+# ---- 12-03 전수 조사 G2: 조각 머리의 문법 낱말 · 이름=값 · 감싸는 명령 · 셸에 넘기는 글
+_WRAPPERS = {
+    # 감싸는 명령 → 값을 받는 선택지(모르는 선택지는 값이 없는 것으로 본다)
+    "env": {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}, "command": set(), "builtin": set(),
+    "exec": {"-a"}, "nohup": set(), "nice": {"-n", "--adjustment"}, "time": {"-f", "--format", "-o", "--output"},
+    "timeout": {"-s", "--signal", "-k", "--kill-after"}, "stdbuf": {"-i", "-o", "-e", "--input", "--output", "--error"},
+    "sudo": {"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T", "--user", "--group", "--chdir", "--host",
+             "--prompt", "--role", "--type", "--other-user", "--command-timeout", "--close-from"},
+    "doas": {"-u", "-C"}, "winpty": set(), "chronic": set(), "unbuffer": set(),
+    # 12-03 두 번째 검토 덤: 그 전에는 몸을 보지 않았다(flock · taskset · chrt 는 앞에 자리 인자 하나 — 잠금 파일 · 마스크 · 우선순위)
+    "setsid": set(), "ionice": {"-c", "-n", "--class", "--classdata"}, "taskset": set(),
+    "chrt": {"-T", "-P", "-D", "--sched-runtime", "--sched-period", "--sched-deadline"},
+    "flock": {"-w", "--timeout", "-E", "--conflict-exit-code"}, "watch": {"-n", "--interval", "-q", "--equexit"},
+    "xargs": {"-I", "-L", "-n", "-P", "-s", "-d", "-E", "-a", "--arg-file", "--delimiter", "--max-args", "--max-lines",
+              "--max-procs", "--max-chars", "--process-slot-var"},       # --replace · --eof 는 `=` 로만 값을 받는다
+}
+_BASH_SYNTAX = frozenset({"!", "then", "do", "else", "elif", "if", "while", "until"})
+_BASH_ASSIGN = re.compile(r"[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=", re.DOTALL)
+_PS_ASSIGN_OPS = {"=", "+=", "-=", "*=", "/=", "%=", "??="}
+_PS_GLUED = re.compile(r"\$[\w:{}.\[\]]+?(?:[-+*/%]|\?\?)?=(?!=)(.*)", re.DOTALL)
+_PS_CAST = re.compile(r"\[[\w.\[\], `]+\]")
+_PS_SHELL_VALUES = ("-executionpolicy", "-windowstyle", "-workingdirectory", "-configurationname", "-outputformat",
+                    "-inputformat", "-psconsolefile", "-version", "-custompipename", "-settingsfile")
+
+
+def _decode_command(value: str) -> str:
+    """PowerShell 의 -EncodedCommand(UTF-16LE 를 base64 로) — 풀지 못하면 막는다."""
+    try:
+        return base64.b64decode(value + "=" * (-len(value) % 4), validate=True).decode("utf-16-le")
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise _Unparsed(SHELL_PARSE_REASON) from exc
+
+
+def _shell_text(name, args):
+    """셸에게 명령 글을 넘기는 꼴(`bash -c 글` · `pwsh -Command 글` · `-EncodedCommand` · `cmd /c 글`) → (글, 셸) · 아니면 None."""
+    mode = _SHELL_MODES[name]
+    if mode == "bash":
+        index, command = 0, False
+        while index < len(args):
+            word = args[index]
+            if word == "--":
+                index += 1
+                break
+            if word in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file"):
+                index += 2
+                continue
+            if word[:1] in "-+" and len(word) > 1:
+                command |= not word.startswith("--") and "c" in word[1:]
+                index += 1
+                continue
+            break
+        return (args[index], "bash") if command and index < len(args) else None
+    if mode == "ps":
+        index = 0
+        while index < len(args):
+            word = args[index]
+            key = word.split(":", 1)[0].lower()
+            if not key.startswith("-") or key == "-":
+                return " ".join(args[index:]), "ps"          # 선택지 뒤의 글은 명령이다(powershell.exe 의 기본)
+            if key in ("-c", "-command") or len(key) > 2 and "-command".startswith(key):
+                return " ".join(args[index + 1:]), "ps"
+            if key in ("-e", "-ec") or len(key) > 2 and "-encodedcommand".startswith(key):
+                return (_decode_command(args[index + 1]), "ps") if index + 1 < len(args) else None
+            if key in ("-f", "-file") or len(key) > 2 and "-file".startswith(key):
+                return None                                  # 스크립트 파일 — 그 속은 못 본다(한계)
+            takes = key in ("-o", "-w", "-v", "-ep", "-wd", "-of", "-if") or len(key) > 2 and any(
+                full.startswith(key) for full in _PS_SHELL_VALUES)
+            index += 2 if takes else 1
+        return None
+    for index, word in enumerate(args):                      # cmd
+        lowered = word.lower()
+        if lowered.startswith(("/c", "/k", "//c", "//k")):
+            head = word[3:] if lowered.startswith("//") else word[2:]
+            return " ".join(([head] if head.strip() else []) + list(args[index + 1:])), "cmd"
+    return None
+
+
+def _cd_prefix(folder: str, mode: str) -> str:
+    return {"bash": f'cd "{folder}" && ', "cmd": f'cd /d "{folder}" & '}.get(mode, f'Set-Location "{folder}"; ')
+
+
+_CMD_COMPARE = frozenset({"equ", "neq", "lss", "leq", "gtr", "geq"})
+
+
+def _cmd_if_rest(words):
+    """cmd 의 `if [/i] [not] 조건 명령` → 명령 낱말(괄호 블록이면 []) — 조건: `exist X` · `defined X` · `errorlevel N` ·
+    `cmdextversion N` · `A==B`(붙거나 떨어진) · `A 비교 B`(EQU · NEQ · LSS · LEQ · GTR · GEQ). 모르는 꼴은 막는다."""
+    at = 1
+    while at < len(words) and words[at].lower() in ("/i", "not"):
+        at += 1
+    if at >= len(words):
+        return []
+    word = words[at]
+    if word.lower() in ("exist", "defined", "errorlevel", "cmdextversion"):
+        return words[at + 2:]
+    if "==" in word:
+        return words[at + 2:] if word.endswith("==") else words[at + 1:]      # `A== B` · `A==B`
+    if at + 1 < len(words) and words[at + 1].startswith("=="):
+        return words[at + 3:] if words[at + 1] == "==" else words[at + 2:]  # `A == B` · `A ==B`
+    if at + 1 < len(words) and words[at + 1].lower() in _CMD_COMPARE:
+        return words[at + 3:]
+    raise _Unmodeled
+
+
+def _unwrap(words, mode):
+    """조각 머리의 문법 낱말(`then` · `do` · `!` …) · `이름=값` · 감싸는 명령(env · time · nohup · xargs · sudo · `gaf lock run … --` …)
+    을 벗긴다. 셸 · 식에 넘기는 글(bash -c · eval · iex · cmd /c · powershell -Command · 셸을 띄우는 Start-Process)은 다시 볼 글로
+    꺼낸다 → (남은 낱말, [(글, 셸, 이 셸에서 도는가 — eval · iex)], 옮겨 가는 폴더 | None, 더 볼 쓰기 대상(옮기기 전 폴더 기준))."""
+    rest, nested, chdir, targets = list(words), [], None, []
+    while rest:
+        word = rest[0]
+        name = _command_name(word)
+        if mode == "bash" and (word in _BASH_SYNTAX or _BASH_ASSIGN.match(word)):
+            rest.pop(0)
+            continue
+        if mode == "cmd" and name in ("if", "do", "else"):
+            # 12-03 GPT 마지막 확인 ④(G3-1): cmd 의 괄호 없는 IF · FOR(do 뒤) · else 는 안쪽 명령을 그대로 판정한다 — 그 안의 cd 는
+            # 조건 · 되풀이에 따라 도는지 몰라 막는다
+            inner = _cmd_if_rest(rest) if name == "if" else rest[1:]
+            if inner and _command_name(inner[0]) in _MOVES:
+                raise _Unmodeled
+            rest = inner
+            continue
+        if mode == "ps":
+            if name == "return" or _PS_CAST.fullmatch(word):
+                rest.pop(0)
+                continue
+            if word.startswith("$") and len(rest) > 1 and rest[1] in _PS_ASSIGN_OPS:
+                del rest[:2]                                     # `$r = Copy-Item …` — 오른쪽도 명령이다
+                continue
+            glued = _PS_GLUED.fullmatch(word)
+            if glued:
+                rest[:1] = [glued.group(1)] if glued.group(1) else []
+                continue
+        if name == "xargs" and mode != "ps":
+            # 12-03 GPT 마지막 확인 ③(G3-4): 안쪽 명령을 그 셸 규칙으로 다시 판정한다 — 표준 입력에서 오는 값(_STDIN_ARG)은 모르니
+            # 그 값이 쓰기 대상에 들면 막는다(`xargs rm` · `xargs -I{} mv {} …`). 읽는 명령(grep · wc …)은 그대로 지난다
+            opts, _, at = _options(rest[1:], _WRAPPERS["xargs"], stop=True)
+            replace = next((value or "{}" for key, value in opts if key in ("-I", "--replace", "-i")), None)
+            command = rest[1 + at:] or ["echo"]
+            argv = command + [_STDIN_ARG]
+            if replace:                                      # 따옴표 속(표시한) 꼴과 맨 꼴을 다 바꾼다
+                forms = {replace, replace.translate(_MARK), replace.translate(_UNMARK)}
+                argv = []
+                for word in command:
+                    for form in forms:
+                        word = word.replace(form, _STDIN_ARG)
+                    argv.append(word)
+            nested.append((("argv", argv, None, False), mode, False, None))
+            return [], nested, chdir, targets
+        if name == "find":
+            # 12-03 GPT 마지막 확인 ③(G3-4): -exec · -execdir · -ok 의 안쪽 명령을 그 셸 규칙으로 다시 판정한다(`{}` 는 시작 자리) —
+            # find 자신의 쓰기(-delete · -fprint)는 _write_targets 가 본다
+            starts, inners = _find_inner(rest[1:])
+            for command, execdir in inners:
+                nested.append((("argv", command, starts, execdir), mode, False, None))
+            break
+        if name in _WRAPPERS:
+            index = 1
+            while index < len(rest):
+                option = rest[index]
+                if option == "--":
+                    index += 1
+                    break
+                if name == "env" and _BASH_ASSIGN.match(option):
+                    index += 1
+                    continue
+                if not option.startswith("-") or option == "-":
+                    break
+                # 12-03 GPT 마지막 확인 ②(G3-6): 선택지는 _option_word 로 — 붙인 값(`env -Csrc` · `nice -n5` · `xargs -I{}`)도
+                found, index = _option_word(rest, index, _WRAPPERS[name])
+                for key, value in found:
+                    # 12-03 교차 검토 R2: 겹친 감싸기(`env -C a env -C b`)는 앞 폴더에서 푼다 · time -o 는 그때의 폴더에 쓴다
+                    if key in ("-C", "--chdir") and name in ("env", "doas") or key in ("-D", "--chdir") and name == "sudo":
+                        chdir = _joined(chdir, value)
+                    elif key in ("-S", "--split-string") and name == "env":
+                        nested.append((" ".join([value, *rest[index:]]).translate(_UNMARK), mode, False, None))
+                        return [], nested, chdir, targets
+                    elif key in ("-o", "--output") and name == "time":
+                        targets.append(_joined(chdir, value))
+                    elif key in ("-v", "-V") and name == "command":
+                        return [], nested, chdir, targets        # 이름을 찾기만 한다
+            if name == "flock" and index < len(rest):
+                targets.append(_joined(chdir, rest[index]))     # 12-03 검토의 한계 후보: 없는 잠금 파일은 만든다(쓰기)
+            if name in ("timeout", "taskset", "chrt", "flock") and index < len(rest):
+                index += 1                                       # 시간 · 마스크 · 우선순위 · 잠금 파일
+            if name == "flock" and index + 1 < len(rest) and rest[index] in ("-c", "--command"):
+                nested.append((rest[index + 1].translate(_UNMARK), "bash", False, None))    # `flock 잠금 -c '글'` — sh -c 로 돈다
+                return [], nested, chdir, targets
+            if name == "watch" and index < len(rest):
+                nested.append((" ".join(rest[index:]).translate(_UNMARK), "bash", False, None))   # watch 는 sh -c 로 돌린다
+                return [], nested, chdir, targets
+            rest = rest[index:]
+            continue
+        if name == "gaf" and len(rest) > 2 and rest[1].lower() == "lock" and rest[2].lower() == "run":
+            index = 3
+            while index < len(rest) and rest[index].startswith("-") and rest[index] != "--":
+                index += 1 if "=" in rest[index] else 2          # --wait-min N · --root 폴더
+            index += 1                                           # 자원 이름
+            if index < len(rest) and rest[index] == "--":
+                index += 1
+            rest = rest[index:]
+            continue
+        if name in _SHELL_MODES:
+            found = _shell_text(name, rest[1:])
+            if found:
+                # 12-03 두 번째 검토 R4: powershell(5.1)인지 pwsh(7)인지도 넘긴다 · N1: 넘긴 글의 중괄호는 그 셸이 다시 본다
+                nested.append((found[0].translate(_UNMARK), found[1], False, name == "powershell" if found[1] == "ps" else None))
+            return [], nested, chdir, targets
+        if name in ("iex", "invoke-expression"):
+            args, named = _write_arguments(rest[1:], "invoke-expression")
+            text = named.get("-command") or [value for group in args for value in group]
+            if text:
+                nested.append((" ".join(text).translate(_UNMARK), "ps", True, None))    # 12-03 교차 검토 G2: 이 실행 공간에서 돈다
+            return [], nested, chdir, targets
+        if name == "eval" and mode == "bash":
+            nested.append((" ".join(rest[1:]).translate(_UNMARK), "bash", True, None))    # 12-03 교차 검토 G2: 이 셸에서 돈다
+            return [], nested, chdir, targets
+        if name == "trap" and mode == "bash":
+            # 12-03 두 번째 검토 덤: `trap '글' EXIT` 의 글은 나중에(끝날 때 · 신호 때) 그때의 폴더에서 돈다 — 모르는 자리로 본다(same=None)
+            args = [word for word in rest[1:] if word != "--"]
+            if len(args) >= 2 and not args[0].startswith("-"):
+                nested.append((args[0].translate(_UNMARK), "bash", None, None))
+            return [], nested, chdir, targets
+        if name in ("start-process", "saps") or name == "start" and mode == "ps":
+            args, named = _write_arguments(rest[1:], "start-process")
+            for key in ("-redirectstandardoutput", "-redirectstandarderror", "-rso", "-rse"):
+                targets += named.get(key, [])
+            program = named.get("-filepath") or (args.pop(0) if args else [])
+            listed = named.get("-argumentlist") or named.get("-args") or (args[0] if args else [])
+            shell = _SHELL_MODES.get(_command_name(program[0])) if program else None
+            if shell:
+                where = named.get("-workingdirectory")
+                text = (_cd_prefix(where[0], shell) if where else "") + f'"{program[0]}" ' + " ".join(listed)
+                nested.append((text.translate(_UNMARK), shell, False,
+                               _command_name(program[0]) == "powershell" if shell == "ps" else None))
+            return [], nested, chdir, targets
+        break
+    return rest, nested, chdir, targets
+
+
+_MSYS_TMP = re.compile(r"/tmp(?=/|\Z)")
+
+
+def _msys_tmp(candidate: str) -> str:
+    """12-02: Git Bash 는 `/tmp` 를 PC 의 임시 폴더에 건다(`mount` 의 usertemp) — 문이 C:/tmp 로 읽어 총괄의 임시 출력을 막았다.
+    `/c/…` 도 Git Bash 에서는 C 드라이브 하나뿐이다 — 문이 글자 그대로의 C:/c/… 까지 읽어 제 폴더 쓰기를 막았다(21:51).
+    Bash 의 글일 때만 바꾼다(PowerShell 의 `/tmp` · `/c/…` 는 드라이브 뿌리 아래 폴더다)."""
+    match = _MSYS_TMP.match(candidate)
+    if match:
+        return tempfile.gettempdir().replace("\\", "/").rstrip("/") + candidate[match.end():]
+    drive = _MSYS_DRIVE.match(candidate)
+    if drive and candidate[:1] == "/":
+        return f"{drive.group(1).upper()}:/" + candidate[drive.end():].lstrip("\\/")
+    return candidate
+
+
+_DEVICES = re.compile(r"/dev/(?:null|zero|full|u?random|stdin|stdout|stderr|tty|fd/\d+)|/proc/self/fd/\d+")
+
+
+_BRACE_CHARS = 1 << 20                                           # 펼친 글자 수의 한도(만들기 전에 센다)
+_BRACE_SEQ = re.compile(r"([+-]?\d+)\.\.([+-]?\d+)(?:\.\.([+-]?\d+))?|([A-Za-z])\.\.([A-Za-z])(?:\.\.([+-]?\d+))?")
+
+
+def _brace_seq(text: str) -> list[str] | None:
+    """12-03 두 번째 검토 덤: bash 의 차례 펼침 `{1..3}` · `{01..10..2}` · `{a..e}` — 펼친 낱말들(차례가 아니면 None).
+    bash(braces.c 의 mkseq)처럼 걸음은 크기만 쓰고(0 은 1) 방향은 두 끝이 정하며, 0 으로 시작한 끝이 있으면 자릿수를 채운다.
+    글자 차례가 Z 와 a 사이(대괄호 · 역슬래시 · 백틱 …)를 지나면 그 글자가 다시 풀려 따라가지 않는다. 수는 만들기 전에 센다."""
+    found = _BRACE_SEQ.fullmatch(text)
+    if not found:
+        return None
+    step = abs(int(found.group(3) or found.group(6) or 1)) or 1
+    if found.group(1) is None:
+        first, last = ord(found.group(4)), ord(found.group(5))
+        if not all(chr(code).isalnum() for code in range(min(first, last), max(first, last) + 1)):
+            raise _Unmodeled
+        return [chr(code) for code in range(first, last + (1 if last >= first else -1), step if last >= first else -step)]
+    lhs, rhs = found.group(1), found.group(2)
+    if max(len(lhs), len(rhs)) > 20:
+        return None                                    # 12-03 GPT 마지막 확인(한계 후보): 64비트를 넘는 수 — bash 처럼 글자 그대로(int 로 바꾸기 전에)
+    first, last = int(lhs), int(rhs)
+    if max(abs(first), abs(last)) >= 1 << 63:
+        return None                                    # bash 가 수로 못 읽는 것 — 글자 그대로
+    if abs(last - first) // step + 1 > _WRITE_WORDS:
+        raise _ShellWriteLimit
+    width = max((len(side) for side in (lhs, rhs) if re.match(r"-?0\d", side)), default=0)
+    if width and max(abs(first), abs(last)) >= 1 << 31:
+        raise _Unmodeled                               # bash 가 int 로 잘라 찍는다 — 따라가지 않는다
+    if width:
+        width = max(width, len(lhs), len(rhs))
+    numbers = range(first, last + (1 if last >= first else -1), step if last >= first else -step)
+    return [f"{number:0{width}d}" if width else str(number) for number in numbers]
+
+
+def _brace_parse(word: str) -> list:
+    """bash 의 중괄호 펼침을 조각으로 — 글(str) 또는 갈래(조각 목록들의 목록). 짝이 맞고 맨 겹에 쉼표가 있는 `{…}` 와 차례
+    `{x..y}`(12-03 두 번째 검토 덤)만 갈래다(`${…}` 의 안 · 쉼표 없는 `{a}` · 짝 없는 것은 글자). 표시한(따옴표 속) 중괄호 · 쉼표는
+    글자다(_MARK). 짝은 한 번에 찾는다."""
+    match, commas, stack = {}, {}, []
+    for at, char in enumerate(word):
+        if char == "{":
+            stack.append(at)
+        elif char == "}" and stack:
+            match[stack.pop()] = at
+        elif char == "," and stack:
+            commas.setdefault(stack[-1], []).append(at)
+
+    def parse(start, end, depth):
+        if depth > _PARSE_DEPTH:
+            raise _ShellWriteLimit
+        parts, literal, i = [], [], start
+        while i < end:
+            close = match.get(i) if word[i] == "{" else None
+            if close is not None and i and word[i - 1] == "$":
+                literal.append(word[i:close + 1])      # `${…}` 의 안은 펼치지 않는다
+                i = close + 1
+                continue
+            sequence = _brace_seq(word[i + 1:close]) if close is not None and close < end and i not in commas else None
+            if sequence is not None:
+                if literal:
+                    parts.append("".join(literal))
+                    literal = []
+                parts.append([[item] for item in sequence])     # 차례 `{1..3}` — 갈래마다 글 하나
+                i = close + 1
+                continue
+            if close is None or close >= end or i not in commas:
+                literal.append(word[i])                # 갈래가 아니다 — `{` 는 글자, 안은 이어서 본다
+                i += 1
+                continue
+            if literal:
+                parts.append("".join(literal))
+                literal = []
+            edges = [i] + commas[i] + [close]
+            parts.append([parse(edges[k] + 1, edges[k + 1], depth + 1) for k in range(len(edges) - 1)])
+            i = close + 1
+        if literal:
+            parts.append("".join(literal))
+        return parts
+
+    return parse(0, len(word), 0)
+
+
+def _brace_size(parts, limit: int = _WRITE_TARGETS) -> tuple[int, int]:
+    """조각들이 만들 낱말 수와 모든 낱말의 글자 수 — 만들기 전에 센다(12-03 두 번째 검토 N2)."""
+    count, chars = 1, 0
+    for part in parts:
+        if isinstance(part, str):
+            chars += count * len(part)
+            continue
+        sizes = [_brace_size(choice, limit) for choice in part]
+        total, length = sum(size[0] for size in sizes), sum(size[1] for size in sizes)
+        count, chars = count * total, chars * total + count * length
+        if count > limit or chars > _BRACE_CHARS:
+            raise _ShellWriteLimit
+    return count, chars
+
+
+def _brace_words_of(parts) -> list[str]:
+    found = [""]
+    for part in parts:
+        if isinstance(part, str):
+            found = [item + part for item in found]
+        else:
+            found = [item + tail for item in found for choice in part for tail in _brace_words_of(choice)]
+    return found
+
+
+def _brace_all(word: str, limit: int = _WRITE_TARGETS) -> list[str]:
+    """12-03 교차 검토 G12: 중괄호 갈래를 끝까지 펼친다 — 자르지 않는다. 갈래가 limit 을 넘으면 _ShellWriteLimit(막는다).
+    12-03 두 번째 검토 N1 · N2: bash 처럼 바깥 갈래를 지켜 펼치고(`{a,{b,c}}` 는 a · b · c), 따옴표 속(표시한) 중괄호는 펼치지 않으며,
+    낱말 수 · 글자 수를 만들기 전에 센다."""
+    if "{" not in word:
+        return [word]
+    parts = _brace_parse(word)
+    count, chars = _brace_size(parts, limit)
+    if count > limit or chars > _BRACE_CHARS:
+        raise _ShellWriteLimit
+    return _brace_words_of(parts)
+
+
+def _brace_reads(word: str) -> list[str] | None:
+    """12-03 교차 검토 G12: 읽기 이름 검사의 중괄호 갈래 — 다 펼친다. 너무 많으면 None(부른 쪽이 낱말 통째로 이름을 본다)."""
+    try:
+        return _brace_all(word)
+    except _ShellWriteLimit:
+        return None
+
+
+def _literal_places(word, bases, bash=False, anchor=None):
     if word.casefold() in ("nul", "$null", "/dev/null"):
         return
-    for candidate in _expanded(word):
-        if not candidate or _VARIABLE.search(candidate) or "$(" in candidate or "`" in candidate:
-            continue
-        if candidate.casefold() in ("nul", "$null", "/dev/null"):
-            continue
-        for base in bases or [None]:
-            if base is None and not Path(candidate.replace("\\", "/")).is_absolute():
+    if _UNKNOWN_VALUE in word:
+        raise _Unmodeled                                   # 12-03 GPT 마지막 확인 ③: 모르는 값(xargs 의 표준 입력 · 못 바꾼 `{}`)의 쓰기
+    # 12-03 전수 조사 G12: bash 는 중괄호를 펼친다(`docs/{a,b}.md`) — 12-03 교차 검토 G12: 64 갈래에서 자르지 않는다
+    for branch in _brace_all(word) if bash else [word]:
+        branch = branch.translate(_UNMARK)                # 12-03 두 번째 검토 N1: 따옴표 속 중괄호는 글자 그대로
+        for candidate in _expanded(branch, ps=not bash):
+            if not candidate or _VARIABLE.search(candidate) or "$(" in candidate or "`" in candidate:
                 continue
-            yield from _readings(candidate, Path(base or "."))
+            if candidate.casefold() in ("nul", "$null", "/dev/null") or bash and _DEVICES.fullmatch(candidate):
+                continue                                       # 12-03 전수 조사 G12: bash 의 장치(/dev/stderr · /dev/fd/2 …)는 파일이 아니다
+            if bash and os.name == "nt":
+                candidate = _msys_tmp(candidate)
+            for base in bases or [None]:
+                lost = base == _LOST
+                if lost:
+                    base = None                                # 절대 경로는 그대로 본다
+                if base is None and not Path(candidate.replace("\\", "/")).is_absolute():
+                    # 12-03 전수 조사 G10: 시작 폴더를 몰라도 드라이브 없는 뿌리 경로(`/etc/x` · `\Windows\x`)는 뿌리의 드라이브에서 본다
+                    if not (anchor and re.match(r"[\\/](?![\\/])", candidate)):
+                        if lost:
+                            raise _Unmodeled                   # 12-03 두 번째 검토 덤: 모르는 자리(`cd -` · 빈 더미의 popd)의 상대 경로
+                        continue
+                    base = anchor
+                yield from _readings(candidate, Path(base or "."))
 
 
-def _shell_writes(command, root):
-    """12-02: 같은 명령 글의 폴더 이동을 따라 쓰기 자리(전체 경로)를 뽑는다."""
-    bases, seen, stack, resolved = [_root(root).as_posix()], set(), [], {}
-    target_count = 0
-    for count, segment in enumerate(_write_segments(command), 1):
-        # 12-02: 남은 조각 · 대상에 범위 밖 쓰기가 있을 수 있어 조용히 버리지 않는다.
-        if count > _WRITE_SEGMENTS:
+# ---- 12-03 교차 검토 G2: 셸의 짜임을 따라 지금 폴더(들)를 본다
+# 12-03 두 번째 검토 덤: 문이 모르는 자리 — 앞 폴더를 모르는 `cd -` · 빈 더미의 `popd` 가 옮긴 곳(세션의 셸이 안다). 그 자리에서 푸는
+# 상대 경로는 막는다(_Unmodeled). 변수로 옮긴 자리([] — 받아들인 한계)와 다르다.
+_LOST = "\x00모르는 자리"
+
+
+def _fresh(bases):
+    """새 셸의 상태 — 12-03 GPT 마지막 확인 ⑤(G3-2): 함수 표(funcs — 이름 → 그 길에서 있을 수 있는 몸들 · None 은 함수가 없는 길)도
+    상태에 든다. 갈래 · 사슬마다 따로 가고 합칠 때 몸을 모은다(안 도는 갈래의 정의가 덮지 않는다)."""
+    return {"bases": bases, "old": None, "stack": [], "failed": False, "funcs": {}}
+
+
+def _merged_funcs(states):
+    """상태들의 함수 표를 하나로 — 이름마다 있을 수 있는 몸을 모두(어느 길에 없으면 None 도)."""
+    tables = [state["funcs"] for state in states]
+    if all(table is tables[0] or table == tables[0] for table in tables[1:]):
+        return tables[0]
+    merged = {}
+    for key in dict.fromkeys(key for table in tables for key in table):
+        bodies = []
+        for table in tables:
+            for body in table.get(key, (None,)):
+                if all(body is not seen for seen in bodies):
+                    bodies.append(body)
+        merged[key] = tuple(bodies)
+    return merged
+
+
+def _union(states, failed=None):
+    """상태들을 하나로 — 셸은 그 가운데 한 곳에 있다(폴더 후보를 모두 본다 · 모르는 자리 [] 는 더하지 않는다). 없으면 None.
+    failed 를 주면 그 표로 두고, 안 주면 하나라도 cd 가 안 된 길이면 참이다."""
+    states = [state for state in states if state is not None]
+    if not states:
+        return None
+    if len(states) == 1 and failed in (None, states[0]["failed"]):
+        return states[0]
+    olds = [state["old"] for state in states if state["old"] is not None]
+    depth = max(len(state["stack"]) for state in states)
+    bases = list(dict.fromkeys(place for state in states for place in state["bases"]))
+    if len(bases) > _BASES_LIMIT:
+        raise _ShellWriteLimit                        # 12-03 두 번째 검토: 폴더 후보가 끝없이 늘면 막는다(겹친 되풀이 등)
+    return {"bases": bases,
+            "old": list(dict.fromkeys(place for old in olds for place in old)) if olds else None,
+            "stack": [list(dict.fromkeys(place for state in states if len(state["stack"]) >= at      # pushd 쌓임은 위부터 맞춘다
+                                         for place in state["stack"][-at])) for at in range(depth, 0, -1)],
+            "failed": any(state["failed"] for state in states) if failed is None else failed,
+            "funcs": _merged_funcs(states)}
+
+
+def _split(states):
+    """같은 표(cd 가 안 된 길인가)끼리 합친다 → 상태 0~2개."""
+    return [found for found in (_union([state for state in states if not state["failed"]]),
+                                _union([state for state in states if state["failed"]])) if found is not None]
+
+
+class _Flow:
+    """명령 하나를 지난 셸의 상태들 — 잘 됨(ok) · 안 됨(no) · exit 로 끝남(dead) · 함수의 return(ret) · 되풀이의 break(brk) ·
+    continue(cont)(12-03 두 번째 검토 G2-1). 상태는 {"bases": 지금 폴더 후보, "old": `cd -` 의 폴더, "stack": pushd 쌓임, "failed":
+    cd 가 안 돼 그 자리에 남은 길인가}다."""
+    __slots__ = ("ok", "no", "dead", "ret", "brk", "cont")
+
+    def __init__(self, ok=(), no=(), dead=(), ret=(), brk=(), cont=()):
+        self.ok, self.no, self.dead, self.ret = list(ok), list(no), list(dead), list(ret)
+        self.brk, self.cont = list(brk), list(cont)
+
+    def __iadd__(self, other):
+        self.ok += other.ok
+        self.no += other.no
+        self.dead += other.dead
+        self.ret += other.ret
+        self.brk += other.brk
+        self.cont += other.cont
+        return self
+
+    def tidy(self):
+        self.ok, self.no = _split(self.ok), _split(self.no)
+        return self
+
+
+def _key(state):
+    """되풀이가 더 늘지 않는지 견줄 꼴 — 지금 폴더 · `cd -` 의 폴더 · pushd 쌓임(12-03 두 번째 검토 G2-2)."""
+    return (frozenset(state["bases"]), None if state["old"] is None else frozenset(state["old"]),
+            tuple(frozenset(level) for level in state["stack"]),
+            frozenset((key, tuple(map(id, bodies))) for key, bodies in state["funcs"].items()))
+
+
+def _then(flow):
+    """다음 명령(`;` · 줄바꿈 · 블록 다음)이 받는 상태. 셸은 cd 가 된다고 본다(전과 같다) — cd 가 안 된 길은 그 길만 다루는
+    명령(`||` 뒤 · else · `!`)에서 보고, 그 길뿐일 때만 잇는다. 산 길이 없으면(exit · return) None."""
+    states = flow.ok + flow.no
+    return _union([state for state in states if not state["failed"]], False) or _union(states, False)
+
+
+class _Tree:
+    """12-03 교차 검토 G2: _ShellText 의 out(조각 · 표시)을 셸의 짜임으로 묶는다 — 목록 · and-or · 파이프 · 하위 셸 · 묶음 · 함수 ·
+    if · while · until · for · select · case(bash) · 블록(PowerShell · cmd). 짝이 안 맞는 꼴에서 멈추지 않는다 — 남은 것은 차례로
+    도는 명령으로 본다."""
+
+    def __init__(self, items, mode):
+        self.items, self.at, self.mode, self.nest = list(items), 0, mode, 0
+
+    def peek(self):
+        return self.items[self.at] if self.at < len(self.items) else None
+
+    def head(self):
+        item = self.peek()
+        return item[0] if self.mode == "bash" and isinstance(item, list) and item else None
+
+    def drop(self):
+        """지금 조각의 첫 낱말(열쇠말)을 뗀다."""
+        rest = self.items[self.at][1:]
+        if rest:
+            self.items[self.at] = rest
+        else:
+            self.at += 1
+
+    def keyword(self, name):
+        if self.head() == name:
+            self.drop()
+            return True
+        return False
+
+    def skip(self, mark):
+        while self.peek() == mark:
+            self.at += 1
+
+    def stopped(self, item, stops):
+        if isinstance(item, list):
+            return self.mode == "bash" and bool(item) and item[0] in stops
+        return item in stops
+
+    def all(self):
+        found = []
+        while True:
+            found += self.list(())
+            if self.peek() is None:
+                return found
+            self.at += 1                                   # 짝 없는 닫는 표시 — 넘기고 이어 읽는다
+
+    def inner(self, closer):
+        """closer 까지의 목록 — 그 사이의 짝 없는 다른 닫는 표시는 넘긴다."""
+        found = []
+        while True:
+            found += self.list((closer,))
+            item = self.peek()
+            if item is None:
+                return found
+            self.at += 1
+            if item == closer:
+                return found
+
+    def list(self, stops):
+        self.nest += 1                                     # 12-03 두 번째 검토 N3: 겹친 짜임은 파이썬의 재귀 한도 전에 막는다
+        if self.nest > _PARSE_DEPTH:
             raise _ShellWriteLimit
-        words, targets, index = [], [], 0
+        try:
+            return self.items_of(stops)
+        finally:
+            self.nest -= 1
+
+    def items_of(self, stops):
+        items = []
+        while True:
+            item = self.peek()
+            if item is None or self.stopped(item, stops) or item in (_POP, _GCLOSE, _BCLOSE, _CLAUSE):
+                return items
+            if item in (_SEQ, _BG, _AND, _OR, _PIPE, _DSEMI, _FALL):
+                self.at += 1                               # 빈 명령 · 머리에 온 연산자
+                continue
+            andor = self.andor(stops)
+            if andor is None:
+                return items
+            term = self.peek() if self.peek() in (_SEQ, _BG) else None
+            if term is not None:
+                self.at += 1
+            items.append((andor, term))
+
+    def andor(self, stops):
+        first = self.pipeline(stops)
+        if first is None:
+            return None
+        rest = []
+        while self.peek() in (_AND, _OR):
+            op = self.peek()
+            self.at += 1
+            self.skip(_SEQ)                                # `&&` · `||` 뒤의 줄바꿈
+            following = self.pipeline(stops)
+            if following is None:
+                break
+            rest.append((op, following))
+        return first, rest
+
+    def pipeline(self, stops):
+        negated, commands = False, []
+        while self.head() == "!":
+            negated = not negated
+            self.drop()
+        while True:
+            command = self.command(stops)
+            if command is None:
+                break
+            commands.append(command)
+            if self.peek() != _PIPE:
+                break
+            self.at += 1
+            self.skip(_SEQ)
+        return (negated, commands) if commands else None
+
+    def command(self, stops):
+        prefixes = []                                      # 명령 앞에 도는 것 — 하위 셸($( … ) · `( … )`) · 블록
+        while True:
+            item = self.peek()
+            if item == _PUSH:
+                self.at += 1
+                prefixes.append(("sub", self.inner(_POP)))
+            elif isinstance(item, tuple):
+                prefixes.append(self.block())
+            else:
+                break
+        item, node = self.peek(), None
+        if item == _GOPEN:
+            node = self.group()
+        elif isinstance(item, list) and not self.stopped(item, stops):
+            head = self.head()
+            if head in ("if", "while", "until", "for", "select", "case"):
+                node = self.compound(head)
+            else:
+                self.at += 1
+                node, name = ("simple", item), _function_name(item) if self.mode == "bash" else None
+                if name is not None:
+                    mark = self.at
+                    self.skip(_SEQ)                        # 몸의 `{` 는 다음 줄에 와도 된다
+                    if self.peek() == _GOPEN:
+                        node = ("func", name, self.group())
+                    else:
+                        self.at = mark
+        if node is None:
+            return ("chain", prefixes) if prefixes else None
+        return ("chain", prefixes + [node]) if prefixes else node
+
+    def group(self):
+        self.at += 1                                       # _GOPEN
+        body = self.inner(_GCLOSE)
+        return "group", body, self.redirects()
+
+    def redirects(self):
+        """닫는 표시 뒤에 붙은 리다이렉트(`{ …; } > 파일`) — 바깥 셸이 묶음 앞의 폴더에서 연다."""
+        item = self.peek()
+        if isinstance(item, list) and item and item[0].startswith(_OP) and item[0] != _COMMA:
+            self.at += 1
+            return item
+        return []
+
+    def end(self, name):
+        """닫는 낱말(fi · done · esac) — 그 뒤에 붙은 리다이렉트를 돌려준다."""
+        if self.head() != name:
+            return []
+        rest = self.items[self.at][1:]
+        self.at += 1
+        return rest
+
+    def compound(self, head):
+        if head == "if":
+            self.drop()
+            parts, other = [], None
+            while True:
+                cond = self.list(("then",))
+                if not self.keyword("then"):
+                    parts.append((cond, []))
+                    break
+                parts.append((cond, self.list(("elif", "else", "fi"))))
+                if self.keyword("elif"):
+                    continue
+                if self.keyword("else"):
+                    other = self.list(("fi",))
+                break
+            return "if", parts, other, self.end("fi")
+        if head in ("while", "until"):
+            self.drop()
+            cond = self.list(("do",))
+            self.keyword("do")
+            return "loop", head == "until", cond, self.list(("done",)), self.end("done")
+        words = self.items[self.at]
+        if head in ("for", "select"):
+            if "in" not in words and "do" in words:        # `for 이름 do …`
+                self.items[self.at] = words[words.index("do"):]
+            else:
+                self.at += 1                               # `for 이름 in 낱말…` 통째로(돌리지 않는다)
+            self.skip(_SEQ)
+            if self.peek() == _GOPEN:                      # `for … { …; }`
+                return "loop", False, None, self.group()[1], []
+            self.keyword("do")
+            return "loop", False, None, self.list(("done",)), self.end("done")
+        if "in" in words[2:]:                              # case 낱말 in 무늬…
+            rest = words[words.index("in", 2) + 1:]
+            if rest:
+                self.items[self.at] = rest
+            else:
+                self.at += 1
+        else:
+            self.at += 1
+            self.skip(_SEQ)
+            self.keyword("in")
+        clauses = []
+        while True:
+            self.skip(_SEQ)
+            if self.peek() is None or self.head() == "esac":
+                break
+            opened = False
+            while self.peek() is not None and self.peek() != _CLAUSE and self.head() != "esac":
+                item = self.peek()
+                if isinstance(item, list) and item[0][:1] == "(" and item[0][-1:] == ")":
+                    opened = True                          # `(무늬) 명령` — 괄호가 무늬를 닫았다. 남은 낱말이 몸이다
+                    self.drop()
+                    break
+                self.at += 1                               # 무늬(`a|b` 의 파이프도) — 돌리지 않는다
+            if not opened and self.peek() != _CLAUSE:
+                break
+            if not opened:
+                self.at += 1
+            body = self.list((_DSEMI, _FALL, "esac"))
+            fall = self.peek() == _FALL
+            if self.peek() in (_DSEMI, _FALL):
+                self.at += 1
+            clauses.append((body, fall))
+        return "case", clauses, self.end("esac")
+
+    def block(self):
+        """PowerShell `{ … }` · cmd `( … )` — if 의 블록들(elseif · else)은 한 문장의 갈래로 묶는다."""
+        _, how, token, name = self.items[self.at]
+        self.at += 1
+        body = self.inner(_BCLOSE)
+        if how == "fn":
+            return "func", name, ("group", body, [])
+        if how != "if":
+            return "block", "opt" if how in ("elif", "else") else how, body
+        parts = [([], body)]                               # 첫 조건 `( … )` 은 이미 앞에서 돌았다
+        while True:
+            mark, conds, newline = self.at, [], False
+            while isinstance(self.peek(), list) or self.peek() == _SEQ:
+                if self.peek() == _SEQ:
+                    newline = True                         # 12-03 GPT 마지막 확인 G3-8: 다음 줄의 elseif · else 도 같은 if 의 갈래다
+                else:
+                    conds.append((((False, [("simple", self.peek())]), []), None))   # elseif 의 조건
+                self.at += 1
+            item = self.peek()
+            if not (isinstance(item, tuple) and (item[2] is token or newline) and item[1] in ("elif", "else")):
+                self.at = mark
+                return "if", parts, None, []
+            self.at += 1
+            body = self.inner(_BCLOSE)
+            if item[1] == "else":
+                return "if", parts, body, []
+            parts.append((conds, body))
+
+
+class _Writes:
+    """12-03 전수 조사 G1 · G2 · G10: 셸 글의 조각을 차례로 보며 쓰기 자리를 뽑는다. 폴더 이동(cd · pushd · popd · `cd -` · 맨 cd)을
+    따르고 하위 셸이 끝나면 되돌린다. 셸 · 식에 넘긴 글은 다시 읽는다(그 안의 cd 는 밖으로 새지 않는다).
+    12-03 교차 검토 G2: 셸의 짜임(_Tree)을 따라 돈다 — `&&` · `||` · if · case 의 갈래와 되풀이는 지난 뒤의 폴더 후보를 모두 합치고,
+    파이프(bash · cmd) · 배경은 하위 셸로, eval · iex 는 이 셸로, 함수는 부른 자리에서 본다. look 을 주면 명령마다 부른다(R5).
+    12-03 두 번째 검토: bash 의 break · continue 를 따라가고(G2-1), 정확히 따라가지 못하는 꼴은 막는다(UNMODELED_REASON) —
+    PowerShell 의 break · continue · return 을 지난 뒤 같은 되풀이 · 함수 · 블록 안의 폴더 옮기기(framed), cmd 의 괄호 없는 if · for ·
+    goto · call 과 폴더 옮기기가 한 글에 든 것, 자리가 16번 안에 다 모이지 않는 되풀이(G2-2), 갈래 · 하위 셸 · 함수 몸 안에서 만든
+    함수(G2-3), 모르는 자리(_LOST)에서 푸는 상대 경로. ps5 는 PowerShell 이 5.1 인지 안다는 뜻이다(R4)."""
+
+    def __init__(self, base: Path, look=None, ps5=False):
+        self.base, self.anchor = base, (Path(base.anchor).as_posix() if base.anchor else None)
+        self.seen, self.resolved, self.counted, self.active = set(), {}, {}, set()
+        self.segments = self.targets = self.work = self.calls = self.loops = self.inside = self.nest = 0
+        self.look, self.ps5, self.jumped, self.frames = look, ps5, False, []
+
+    def framed(self, walk):
+        """되풀이 한 바퀴 · 함수 몸 · PowerShell 블록을 돈다 — 12-03 두 번째 검토 G2-1: 그 안에서 PowerShell 의 break · continue ·
+        return 을 지난 뒤에 폴더를 옮기면 막는다(건너뛴 자리를 따라가지 않는다). 맨 겹의 건너뛰기는 글을 끝내니 그대로 둔다."""
+        self.frames.append([False])
+        try:
+            return (yield from walk)
+        finally:
+            self.frames.pop()
+
+    def places(self, word, bases, mode):
+        key = word, tuple(bases), mode
+        if key not in self.resolved:
+            self.resolved[key] = list(dict.fromkeys(_literal_places(word, bases, mode == "bash", self.anchor)))
+        return self.resolved[key]
+
+    def moved_places(self, word, bases, mode):
+        """옮겨 간 자리(cd · env -C) — 12-03 두 번째 검토 덤: 모르는 자리에서 상대 경로로 옮기면 여전히 모르는 자리다(쓰기 · 읽기의
+        상대 경로를 풀 때 막는다)."""
+        known = [base for base in bases if base != _LOST]
+        found = self.places(word, known, mode) if known or not bases else []
+        if len(known) < len(bases):
+            try:
+                found = found + self.places(word, [_LOST], mode)       # 절대 경로면 그 자리다
+            except _Unmodeled:
+                found = found + [_LOST]
+        return found
+
+    def walk(self, command, mode, bases, depth=0):
+        yield from self.text(command, mode, _fresh(bases), depth)
+
+    def text(self, command, mode, state, depth, ps5=None):
+        """셸 글 하나를 읽어 돈다 → 그 끝의 _Flow. ps5 를 주면 그 글의 PowerShell 판(True 5.1 · False 7)이다."""
+        if depth > _PARSE_DEPTH:
+            raise _ShellWriteLimit
+        reader = _ShellText(mode)
+        reader.read(command.replace("\r\n", "\n"))
+        # 12-02: 남은 조각 · 대상에 범위 밖 쓰기가 있을 수 있어 조용히 버리지 않는다.
+        self.segments += sum(isinstance(item, list) for item in reader.out)
+        if self.segments > _WRITE_SEGMENTS:
+            raise _ShellWriteLimit
+        saved = self.ps5
+        if ps5 is not None:
+            self.ps5 = ps5
+        try:
+            return (yield from self.run(_Tree(reader.out, mode).all(), mode, state, depth))
+        finally:
+            self.ps5 = saved
+
+    def run(self, items, mode, state, depth):
+        """목록 — and-or 를 차례로 → 마지막 것의 _Flow. `&` 로 끝난 것은 하위 셸이다(cmd 의 `&` 는 차례)."""
+        self.nest += 1                                     # 12-03 두 번째 검토 N3: 겹친 짜임은 파이썬의 재귀 한도 전에 막는다
+        if self.nest > _PARSE_DEPTH:
+            raise _ShellWriteLimit
+        try:
+            flow, ret, brk, cont = _Flow([state], [state]), [], [], []
+            for andor, term in items:
+                background = term == _BG and mode != "cmd"
+                self.inside += background
+                try:
+                    flow = yield from self.andor(andor, mode, state, depth)
+                finally:
+                    self.inside -= background
+                if background:
+                    flow = _Flow([state], [state])
+                ret, brk, cont = ret + flow.ret, brk + flow.brk, cont + flow.cont
+                following = _then(flow)
+                if following is None:
+                    return _Flow(dead=flow.dead, ret=ret, brk=brk, cont=cont)
+                state = following
+            flow.ret, flow.brk, flow.cont = ret, brk, cont
+            return flow
+        finally:
+            self.nest -= 1
+
+    def andor(self, andor, mode, state, depth):
+        first, rest = andor
+        flow = yield from self.pipeline(first, mode, state, depth)
+        for op, pipeline in rest:
+            starts, kept = (flow.ok, flow.no) if op == _AND else (flow.no, flow.ok)
+            result = _Flow(dead=flow.dead, ret=flow.ret, brk=flow.brk, cont=flow.cont)
+            for start in _split(starts):                   # `&&` · `||` 의 오른쪽은 갈래다(함수 표도 그 길의 것 — G3-2)
+                result += (yield from self.pipeline(pipeline, mode, start, depth))
+            if op == _AND:
+                result.no += kept
+            else:
+                result.ok += kept
+            flow = result.tidy()
+        return flow
+
+    def pipeline(self, pipeline, mode, state, depth):
+        negated, commands = pipeline
+        if len(commands) == 1:
+            flow = yield from self.command(commands[0], mode, state, depth)
+        elif mode == "ps":                                 # PowerShell 의 파이프는 같은 실행 공간에서 돈다
+            for command in commands:
+                flow = yield from self.command(command, mode, state, depth)
+                state = _then(flow) or state
+        else:                                              # bash · cmd 의 파이프는 저마다 하위 셸이다
+            self.inside += 1
+            try:
+                for command in commands:
+                    yield from self.command(command, mode, state, depth)
+            finally:
+                self.inside -= 1
+            flow = _Flow([state], [state])
+        return _Flow(flow.no, flow.ok, flow.dead, flow.ret, flow.brk, flow.cont) if negated else flow
+
+    def branch(self, items, mode, state, depth):
+        """갈래 · 하위 셸 · 되풀이 · 함수 몸 안의 목록 — 그 안에서 만든 함수는 따라가지 않는다(G2-3)."""
+        self.inside += 1
+        try:
+            return (yield from self.run(items, mode, state, depth))
+        finally:
+            self.inside -= 1
+
+    def command(self, node, mode, state, depth):
+        kind = node[0]
+        if kind == "simple":
+            return (yield from self.simple(node[1], mode, state, depth))
+        if kind == "chain":                                # 앞에 도는 하위 셸 · 블록 다음의 명령
+            flow = _Flow([state], [state])
+            for part in node[1]:
+                flow = yield from self.command(part, mode, state, depth)
+                state = _then(flow)
+                if state is None:
+                    break
+            return flow
+        if kind == "sub":
+            yield from self.branch(node[1], mode, state, depth)
+            return _Flow([state], [state])
+        if kind == "func":                                 # 만든 자리에서도 본다(부르는 꼴을 다 알아보지는 못한다)
+            _, name, body = node
+            if mode != "bash" and self.inside:
+                raise _Unmodeled                           # PowerShell 블록 안의 함수 — 그 블록이 새 범위(`& { }`)인지 가르지 않는다
+            key = (mode, name if mode == "bash" else name.lower())
+            self.active.add(key)
+            self.inside += 1
+            try:
+                yield from self.framed(self.command(body, mode, state, depth))
+            finally:
+                self.active.discard(key)
+                self.inside -= 1
+            # 12-03 GPT 마지막 확인 ⑤(G3-2): 정의는 이 길의 상태에만 든다 — 갈래 · 사슬 · 하위 셸마다 따로, 합칠 때 몸을 모은다
+            return _Flow([{**state, "funcs": {**state["funcs"], key: (body,)}}])
+        if kind == "group":
+            yield from self.simple(node[2], mode, state, depth)
+            return (yield from self.run(node[1], mode, state, depth))
+        if kind == "if":
+            _, parts, other, redirects = node
+            yield from self.simple(redirects, mode, state, depth)
+            result, rest = _Flow(), [state]
+            for cond, body in parts:
+                failed = []
+                for start in _split(rest):
+                    flow = yield from self.branch(cond, mode, start, depth)
+                    result.dead += flow.dead
+                    result.ret += flow.ret
+                    result.brk += flow.brk
+                    result.cont += flow.cont
+                    for branch in _split(flow.ok):
+                        result += (yield from self.branch(body, mode, branch, depth))
+                    failed += flow.no
+                rest = failed
+            for start in _split(rest):
+                if other is None:
+                    result += _Flow([start], [start])      # 어느 갈래도 타지 않았다
+                else:
+                    result += (yield from self.branch(other, mode, start, depth))
+            return result.tidy()
+        if kind == "loop":
+            return (yield from self.loop(node, mode, state, depth))
+        if kind == "case":
+            _, clauses, redirects = node
+            yield from self.simple(redirects, mode, state, depth)
+            result, carried = _Flow([state], [state]), None    # 맞는 무늬가 없으면 그대로 지난다
+            for body, fall in clauses:
+                flow = yield from self.branch(body, mode, _union([state, carried], False) if carried else state, depth)
+                result += flow
+                carried = _then(flow) if fall else None
+            return result.tidy()
+        _, how, body = node                                # 블록(PowerShell · cmd)
+        if how == "data":
+            return _Flow([state], [state])                 # cmd FOR 의 `in ( … )` — 돌지 않는 자료
+        if how == "seq":
+            return (yield from self.framed(self.run(body, mode, state, depth)))
+        if how == "loop":
+            return (yield from self.loop(("loop", False, None, body, []), mode, state, depth))
+        if how == "job":                                   # 12-03 두 번째 검토 덤: Start-Job — 다른 프로세스가 모르는 자리에서 돈다
+            yield from self.framed(self.branch(body, mode, _fresh([_LOST]), depth))
+            return _Flow([state], [state])
+        flow = yield from self.framed(self.branch(body, mode, state, depth))   # 한 번 돌거나 안 돈다
+        merged = _union([state, _then(flow)])
+        return _Flow([merged], [merged], ret=flow.ret)
+
+    def loop(self, node, mode, state, depth):
+        """되풀이 — 몸을 0번 · 1번 · 여러 번 돈 자리를 다 본다(더 늘지 않을 때까지 · _LOOP_TURNS 번까지). break 는 나가는 자리,
+        continue 는 다음 돌기의 자리다. 12-03 두 번째 검토 G2-2: 한도까지 돌아도 자리가 더 늘면(`cd -` 의 폴더 · pushd 쌓임까지
+        견준다) 모르는 채 들이지 않고 막는다."""
+        _, until, cond, body, redirects = node
+        yield from self.simple(redirects, mode, state, depth)
+        exits, ret, seen, current = [], [], state, state
+        self.loops += 1
+        self.inside += 1
+        try:
+            for _ in range(_LOOP_TURNS):
+                if cond is None:
+                    exits.append(current)
+                    start = current
+                else:
+                    flow = yield from self.run(cond, mode, current, depth)
+                    ret += flow.ret
+                    exits += (flow.ok if until else flow.no) + flow.brk
+                    start = _union((flow.no if until else flow.ok) + flow.cont, False)
+                if start is None:
+                    break
+                flow = yield from self.framed(self.run(body, mode, start, depth))
+                ret += flow.ret
+                exits += flow.brk
+                current = _union([_then(flow)] + flow.cont, False)
+                if current is None:
+                    break
+                merged = _union([seen, current], False)
+                if _key(merged) == _key(seen):
+                    break
+                seen = merged
+            else:
+                raise _Unmodeled
+        finally:
+            self.loops -= 1
+            self.inside -= 1
+        merged = _union(exits, False)
+        return _Flow([merged], [merged], ret=ret) if merged is not None else _Flow(dead=[state], ret=ret)
+
+    def simple(self, segment, mode, state, depth):
+        """조각 하나(낱말 목록) — 리다이렉트 · 감싼 명령 · 넘긴 글 · 쓰기 대상 · 폴더 이동 · 함수 부르기 · exit."""
+        if not segment:
+            return _Flow([state], [state])
+        self.work += 1
+        if self.work > _WRITE_WORK:
+            raise _ShellWriteLimit
+        words, outer, reads, index = [], [], [], 0
         while index < len(segment):
             word = segment[index]
-            if _WRITE_REDIRECT.fullmatch(word) or word == "<":
-                if "&" not in word and index + 1 < len(segment):
-                    index += 1
-                    if word != "<":
-                        targets.append(_write_word(segment[index]))
-            else:
-                words.append(word)
             index += 1
-        action, arguments = _write_targets(words) if words else ("write", [])
-        if action == "write":
-            targets += arguments
-        target_count += len(targets) + (len(arguments) if action != "write" else 0)
-        if target_count > _WRITE_TARGETS:
-            raise _ShellWriteLimit
-        for target in targets:
-            key = target, tuple(bases)
-            if key not in resolved:
-                resolved[key] = list(_literal_places(target, bases))
-            for full in resolved[key]:
-                if full not in seen:
-                    seen.add(full)
+            if not word.startswith(_OP) or word == _COMMA:
+                words.append(word)
+                continue
+            operator = word[len(_OP):]
+            following = segment[index] if index < len(segment) and not segment[index].startswith(_OP) else None
+            if following is None or _FD_DUP.search(operator):
+                continue                                   # `2>&1` · `>&-` — 파일이 아니다
+            index += 1
+            if ">" in operator and not (operator.endswith("&") and re.fullmatch(r"\d+-?|-", following)):
+                outer.append(following)                    # `>` `>>` `>|` `&>` `>&파일` `<>`(12-03 전수 조사 G9)
+            elif "<<" not in operator:
+                reads.append(following)                    # `<` 로 읽는 파일(12-03 교차 검토 R5)
+        if mode == "bash" and len(words) == 1 and words[0][:1] == "(" and words[0][-1:] == ")":
+            words = []                                     # 하위 셸 `( … )` 의 자리 — 안은 앞에서 돌았다
+        if mode == "bash":
+            words = _bash_argv(words)                      # 12-03 두 번째 검토 덤: 모든 낱말을 펼친 뒤에 명령을 읽는다
+        if words:                                          # 12-03 두 번째 검토 G2-1 · GPT 마지막 확인 ①: 정확히 따라가지 않는 제어 넘김
+            head = words[0].lower()
+            if mode == "ps" and head in ("break", "continue", "return", "throw"):
+                for frame in self.frames:                  # 감싼 되풀이 · 함수 · 블록 모두(PowerShell 은 부른 쪽 되풀이까지 나간다)
+                    frame[0] = True
+            if mode == "cmd" and (head == "goto" or head == "call" and len(words) > 1 and words[1].startswith(":")):
+                self.jumped = True                         # cmd 의 라벨 건너뛰기 — 그 뒤의 폴더 변화는 모른다
+        words, nested, chdir, more = _unwrap(words, mode)
+        # 12-03 교차 검토 R2: 리다이렉트 · 감싼 명령의 파일은 바깥 셸이 옮기기 전 폴더에서 연다 — env -C 는 감싼 명령에만 닿는다
+        before = state["bases"]
+        inner = before if chdir is None else self.moved_places(chdir, before, mode)
+        outer += more
+        flow = None
+        for text, inner_mode, same, ps5 in nested:
+            if isinstance(text, tuple):                    # find -exec · xargs 의 안쪽 명령 — 낱말 그대로 그 셸 규칙으로(③)
+                yield from self.inner_argv(text, inner_mode, inner, depth)
+                continue
+            if same:                                       # eval · iex — 이 셸에서 돈다(그 cd 가 남는다)
+                flow = yield from self.text(text, inner_mode, state if chdir is None else {**state, "bases": inner}, depth + 1, ps5)
+                state = _then(flow) or state
+            else:
+                self.inside += 1
+                try:                                       # same=None(trap 의 글)은 나중에 모르는 자리에서 돈다
+                    yield from self.text(text, inner_mode, _fresh(inner if same is not None else [_LOST]), depth + 1, ps5)
+                finally:
+                    self.inside -= 1
+        action, arguments = _write_targets(words, mode, self.ps5) if words else ("write", [])
+        pairs = [(target, before) for target in outer] + [(target, inner) for target in (arguments if action == "write" else [])]
+        if mode == "bash":
+            pairs = [(branch, bases) for target, bases in pairs for branch in _brace_all(target)]    # 12-03 교차 검토 G12
+        if id(segment) not in self.counted:                # 되풀이 · 함수로 다시 볼 때는 세지 않는다
+            self.counted[id(segment)] = segment
+            self.targets += len(pairs) + (len(arguments) if action != "write" else 0)
+            if self.targets > _WRITE_TARGETS:
+                raise _ShellWriteLimit
+        for target, bases in pairs:
+            for full in self.places(target, bases, mode):
+                if full not in self.seen:
+                    self.seen.add(full)
                     yield full
+        moved = self.move(action, arguments, words, mode, state) if chdir is None else None
+        if moved is not None and (self.jumped or any(frame[0] for frame in self.frames)):
+            # 12-03 GPT 마지막 확인 ①: 제어 넘김(throw · return · break · continue · goto · call :라벨) 뒤의 폴더 변화는 모른다 —
+            # 어디서 멈췄는지 따라가지 않는다. 그 자리에서 푸는 상대 경로는 막는다(_LOST)
+            moved = {**moved, "bases": [_LOST]}
+        if self.look is not None:
+            self.look(self, mode, before, inner, words, reads, outer, moved)
+        if flow is not None:
+            return flow
+        if words:
+            key = (mode, words[0] if mode == "bash" else words[0].lower())
+            bodies = state["funcs"].get(key)
+            if bodies and key not in self.active:          # 만든 함수 — 부른 자리에서 그 길의 몸들을 돈다(스스로 부르는 것은 다시 안 든다)
+                if depth >= _PARSE_DEPTH:
+                    raise _ShellWriteLimit
+                result = _Flow()
+                for body in bodies:
+                    if body is None:
+                        result += _Flow([state], [state])  # 이 길에는 그 함수가 없다 — 그냥 명령
+                        continue
+                    self.calls += 1
+                    self.active.add(key)
+                    self.inside += 1
+                    try:
+                        flow = yield from self.framed(self.command(body, mode, state, depth + 1))
+                    finally:
+                        self.calls -= 1
+                        self.active.discard(key)
+                        self.inside -= 1
+                    result += _Flow(flow.ok + flow.ret, flow.no + flow.ret, flow.dead, brk=flow.brk, cont=flow.cont)
+                return result
+            name = _command_name(words[0])
+            if name == "exit" or mode == "bash" and name == "logout":
+                return _Flow(dead=[state])
+            if name == "return" and self.calls:
+                return _Flow(ret=[state])
+            if mode == "bash" and name in ("break", "continue") and self.loops:
+                if words[1:] not in ([], ["1"]):
+                    raise _Unmodeled                       # `break 2` · 변수 — 여러 겹 건너뛰기는 따라가지 않는다
+                return _Flow(brk=[state]) if name == "break" else _Flow(cont=[state])
+            if mode == "bash" and name in ("true", ":"):
+                return _Flow([state])                      # `while true` 는 break 로만 나간다(false 는 모르는 것으로 둔다 — 몸의 쓰기도 본다)
+        if moved is not None:                              # cd 가 되면 옮긴 자리, 안 되면 제자리(그 길은 `||` 뒤 · else 에서만 본다)
+            return _Flow([{**moved, "failed": False}], [{**state, "failed": True}])
+        return _Flow([state], [state])
+
+    def inner_argv(self, spec, mode, bases, depth):
+        """12-03 GPT 마지막 확인 ③(G3-4): 안쪽 명령(find -exec · -execdir · -ok · xargs)을 따로 돈 프로세스로 다시 판정한다 — 대상은
+        그 명령의 실제 인자다(검색 시작 자리가 아니다). find 의 `{}` 는 시작 자리(-execdir 는 그 전체 경로 — 다른 상대 경로는 파일마다의
+        폴더에서 풀려 모르는 자리), xargs 의 표준 입력 값은 _STDIN_ARG(쓰기 대상에 들면 막는다)."""
+        _, words, starts, execdir = spec
+        if starts is None:
+            variants = [list(words)]
+        else:
+            stand = [full for start in starts for full in self.places(start, bases, mode)] if execdir else starts
+            variants = [[word.replace(_FOUND, found) for word in words] for found in stand] or [list(words)]
+        self.inside += 1
+        try:
+            for argv in variants:
+                yield from self.simple(argv, mode, _fresh([_LOST] if execdir else bases), depth + 1)
+        finally:
+            self.inside -= 1
+
+    def move(self, action, arguments, words, mode, state):
+        """폴더 이동 → 옮긴 뒤의 새 상태(옮기는 명령이 아니면 None). 12-03 교차 검토 G2: 상태를 고치지 않는다(갈래마다 따로 본다)."""
+        current = state["bases"]
         if action in ("set-location", "push-location"):
             # 12-02: 변수로 옮긴 뒤의 상대 경로는 모른다. 절대 경로 쓰기는 계속 본다.
-            if action == "push-location":
-                stack.append(bases)
-            bases = list(dict.fromkeys(_literal_places(arguments[0], bases))) if arguments else []
-        elif words and _write_word(words[0]).lower() in ("popd", "pop-location"):
-            bases = stack.pop() if stack else []
+            stack = state["stack"] + ([current] if action == "push-location" else [])
+            if not arguments:
+                # 12-03 전수 조사 G10: 맨 cd — bash 는 집 폴더, PowerShell 은 판마다 달라(5.1 제자리 · 7 집 폴더) 둘 다 본다
+                if mode == "cmd" or mode == "ps" and action == "push-location":
+                    return {**state, "stack": stack}
+                homes = [_canon(home, self.base) for home in _homes()]
+                new = (homes if action == "set-location" else []) if mode == "bash" else current + homes
+            elif arguments[0] == "-":
+                new = state["old"] if state["old"] is not None else [_LOST]    # 앞 폴더 — 모르면 모르는 자리(12-03 두 번째 검토 덤)
+            else:
+                new = self.moved_places(arguments[0], current, mode)
+            return {**state, "bases": list(dict.fromkeys(new)), "old": current, "stack": stack}
+        if words and _command_name(words[0]) in ("popd", "pop-location"):
+            if _stack_words(words, mode):
+                raise _Unmodeled                       # 12-03 두 번째 검토 덤: `popd +1` · `-n` · 이름 붙인 더미는 따라가지 않는다
+            stack = list(state["stack"])
+            return {**state, "bases": stack.pop() if stack else [_LOST], "stack": stack}    # 빈 더미 — 세션의 더미(모르는 자리)
+        return None
 
 
-def _external_write(command, root):
+def _mode_of(bash) -> str:
+    """셸 글의 문법 — 참이면 bash · 거짓이면 ps · 글이면 그 셸(12-03 교차 검토 R1: 훅이 cmd 라고 적어 넘긴 글)."""
+    return bash if isinstance(bash, str) else "bash" if bash else "ps"
+
+
+def _shell_writes(command, root, bash=False, cwd=None, ps5=False):
+    """12-02: 같은 명령 글의 폴더 이동을 따라 쓰기 자리(전체 경로)를 뽑는다. bash 면 Git Bash 의 `/tmp` 를 PC 의 임시 폴더로 본다.
+    12-03 전수 조사 G1: 상대 경로는 셸이 시작하는 폴더(cwd — 엔진이 알려 준 세션의 지금 폴더 · 모르면 뿌리)에서 푼다. 범위의 기준은
+    늘 뿌리다."""
+    # 12-02: 쓰기 · 이동 표시가 없으면 긴 읽기 명령을 낱말로 풀 필요가 없다 — 12-03 두 번째 검토 덤: bash 의 중괄호는 펼친 뒤에야
+    # 이름이 보인다(`{t,}ouch` · `t{o..o}uch`)
+    if not _WRITE_HINT.search(command) and not (_mode_of(bash) == "bash" and _BRACE_HINT.search(command)):
+        return
+    if len(command) > _WRITE_CHARS:
+        raise _ShellWriteLimit
+    base = _root(root)
+    start = _canon(cwd, base) if cwd else base.as_posix()
+    yield from _Writes(base, ps5=ps5).walk(command, _mode_of(bash), [start])
+
+
+def _external_write(command, root, bash=False, cwd=None, ps5=False):
     """알아볼 수 있는 셸 쓰기만 막는다. 읽기와 셸 글 속의 모든 쓰기를 가리는 장치는 아니다."""
     base = _root(root)
     # 12-02: 공용 목록은 두 셸의 낱자 이스케이프를 풀어 보던 기존 보호도 유지한다.
     variants = [command, _BASH_ESCAPE.sub(lambda m: m.group(1) or "", command),
                 _PS_ESCAPE.sub(lambda m: m.group(1) or "", command)]
-    return any(_external_place(full, base) for text in dict.fromkeys(variants) for full in _shell_writes(text, root))
+    for number, text in enumerate(dict.fromkeys(variants)):
+        try:
+            if any(_external_place(full, base) for full in _shell_writes(text, root, bash, cwd, ps5)):
+                return True
+        except _ShellWriteLimit:
+            if number == 0:                            # 고쳐 본 꼴이 못 읽히는 것은 원문 검사가 맡는다
+                raise
+    return False
 
 
-def _shell_write_check(command, write, root):
+def _shorten(text: str, limit: int) -> str:
+    """12-03 전수 조사 G15: 긴 경로는 가운데를 줄인다 — 어느 파일인지(뒤)가 남게."""
+    if len(text) <= limit:
+        return text
+    tail = min(max(limit * 2 // 3, len(text.rsplit("/", 1)[-1]) + 1), limit - 1)
+    return text[:limit - 1 - tail] + "…" + text[-tail:]
+
+
+def _shell_reason(reason: str, shown: str) -> str:
+    # 12-02: 총괄 자신도 이 글을 받는다 — 「총괄에게 알린다」만으로는 총괄에게 틀린 말이었다.
+    # 12-03 전수 조사 G15: 늘 막는 곳은 범위를 넓혀도 못 쓴다 — can_write 의 까닭(Write 도구가 받는 글)을 그대로 쓴다.
+    head = "늘 막는 곳이다: "
+    if reason.startswith(head) and reason.endswith(shown):
+        return head + _shorten(shown, 150 - len(head))
+    if not reason.startswith("쓰기 범위 밖이다"):
+        return reason
+    prefix, suffix = "셸로 쓰기 범위 밖에 쓰려 한다: ", " — 범위 안에 쓰거나, 모자라면 범위를 넓혀 달라고 한다(역할은 총괄에게 · 총괄은 사람에게)"
+    return prefix + _shorten(shown, 150 - len(prefix) - len(suffix)) + suffix
+
+
+def _shell_write_check(command, write, root, bash=False, cwd=None, ps5=False):
     base = _root(root)
     temps = [_canon(path, base) for path in (os.environ.get("TEMP"), os.environ.get("TMP"), tempfile.gettempdir()) if path]
-    for full in _shell_writes(command, root):
+    for full in _shell_writes(command, root, bash, cwd, ps5):
         # 12-02: 와일드카드 앞의 폴더까지만 알 수 있다. 임시 프로젝트 자체의 범위는 그대로 지킨다.
         if any(char in full for char in "*?["):
             full = re.split(r"[*?\[]", full, maxsplit=1)[0].rsplit("/", 1)[0] or base.anchor
@@ -1112,11 +3665,9 @@ def _shell_write_check(command, write, root):
             allowed, _ = can_write(full, (full,), root)
             if allowed:
                 continue
-        if not can_write(full, write, root)[0]:
-            prefix, suffix = "셸로 쓰기 범위 밖에 쓰려 한다: ", " — 범위 안에 쓰거나, 모자라면 총괄에게 알린다"
-            limit = 150 - len(prefix) - len(suffix)
-            shown = shown if len(shown) <= limit else shown[:limit - 1] + "…"
-            return False, prefix + shown + suffix
+        allowed, reason = can_write(full, write, root)
+        if not allowed:
+            return False, _shell_reason(reason, shown)
     return True, ""
 
 
@@ -1137,13 +3688,15 @@ def _without_external_paths(command, root):
     return _PATH_WORD.sub(replace, command)
 
 
-def _names_custom(text: str, root) -> bool:
+def _names_custom(text: str, root, cwd=None) -> bool:
     """셸에 드러난 Custom 경로를 막는다. 변수 · 따옴표 · 절대 경로도 같은 곳으로 견준다.
 
     낱말은 한 번씩만 보고, 경로로 풀어 견주는 것은 _PATH_COUNT 개까지다 — 넘으면 이름(CUSTOM.md)으로만 본다
     (_names_run_folder 와 같은 꼴 · 1MB 짜리 같은 낱말 되풀이가 2초 안에 끝나게 — 11-17 시험).
+    상대 경로는 cwd(도는 폴더 · 모르면 뿌리)에서 풀고 뿌리 기준으로 견준다(12-03 전수 조사 G1).
     """
     base = _root(root)
+    start = Path(_canon(cwd, base)) if cwd else base
     user = _canon(user_dir() / "CUSTOM.md", base)
     seen, checked = set(), set()
     variants = [text, _BASH_ESCAPE.sub(lambda m: m.group(1) or "", text),
@@ -1155,7 +3708,12 @@ def _names_custom(text: str, root) -> bool:
             if word in seen:
                 continue
             seen.add(word)
-            for branch in _brace_words(word.split("=", 1)[-1]):
+            branches = _brace_reads(word.split("=", 1)[-1])
+            if branches is None:                   # 12-03 교차 검토 G12: 너무 많이 펼쳐지면 자르지 않고 이름으로 본다
+                if _CUSTOM_NAME.search(word):
+                    return True
+                continue
+            for branch in branches:
                 for candidate in _expanded(branch):
                     if candidate in checked:
                         continue
@@ -1164,7 +3722,7 @@ def _names_custom(text: str, root) -> bool:
                             return True
                         continue
                     checked.add(candidate)
-                    for full in _readings(candidate, base):
+                    for full in _readings(candidate, start):
                         _, relative = _under(full, base)
                         if (_same_place(full, user) or glob_match(relative, "team/CUSTOM.md")
                                 or glob_match(relative, "team/*/CUSTOM.md")):
@@ -1188,15 +3746,127 @@ def _state_glob(pattern: str, rea: str | None = None) -> bool:
     return False
 
 
-def reads_secret(tool_name, tool_input, root, rea: str | None = None) -> bool:
+class _ClosedPlace(Exception):
+    """12-03 교차 검토 R5: 셸이 닫힌 자리에서 돌거나, 옮긴 폴더에서 그 안을 가리킨다."""
+
+
+# 셸이 시작 폴더를 떠날 수 있거나(cd · 감싼 명령의 -C) 닫힌 자리의 이름이 든 글 — 시작 폴더가 닫힌 자리 가까이가 아니면 이것만 끝까지 따라간다
+_CLOSED_HINT = re.compile(r"\.gaf|gaf[\\/]+run|gaf-rea|(?<![\w.\-])(?:cd|chdir|pushd|popd|sl|set-location|push-location"
+                          r"|pop-location|env|sudo|doas|start-process|saps|start|eval|iex|invoke-expression)(?![\w\-])",
+                          re.IGNORECASE)
+
+
+class _Closed:
+    """12-03 교차 검토 R5: 셸이 읽지 않는 자리 — 지휘자 폴더(.gaf — bin · uploads · REA 를 쥔 역할의 제 폴더 밖) · 접근 값 폴더와 그
+    윗폴더(gaf) · REA 의 임시 자리(제 것 밖). 글자로 견주고, 있는 경로면 파일 번호로도 견준다(_reaches 와 같은 선)."""
+
+    def __init__(self, base: Path, rea=None):
+        self.state = _canon(".gaf", base)
+        self.opened = [_canon(f".gaf/{name}", base) for name in STATE_OPEN]
+        if rea:
+            self.opened.append(_canon(f".gaf/{REA_FOLDER}/{rea}", base))
+        run = _run_place()
+        parent = run.rpartition("/")[0]
+        self.runs = [run] + ([parent] if _case(parent.rpartition("/")[2]) == "gaf" else [])
+        temps = _rea_temp_place()
+        self.temps = [temps] if temps is not None else []
+        own = _rea_own_place(base, rea) if temps is not None else None
+        self.opened_temps = [own] if own else []
+        self.ids = {place: _own_id(place) for place in [self.state, *self.opened, *self.runs, *self.temps, *self.opened_temps]}
+        self.known, self.count, self.started = {}, 0, False
+
+    def inside(self, full, place, ups):
+        if (_case(full).rstrip("/") + "/").startswith(_case(place).rstrip("/") + "/"):
+            return True
+        wanted = self.ids.get(place)
+        return wanted is not None and wanted in ups
+
+    def closed(self, full, here):
+        """full 이 닫힌 자리인가 — here(셸이 거기서 도는가)면 지휘자 폴더 자체도 닫혀 있다(이름만 적은 `.gaf` 낱말은 지난다)."""
+        key = full, here
+        if full == _LOST:
+            return False                               # 모르는 자리 — 그 안의 상대 경로는 _literal_places 가 막는다
+        if key not in self.known:
+            ups = set(_ids_upward(full))
+            if self.inside(full, self.state, ups):
+                found = (here if _same_place(full, self.state)
+                         else not any(self.inside(full, place, ups) for place in self.opened))
+            else:
+                found = (any(self.inside(full, place, ups) for place in self.runs)
+                         or any(self.inside(full, place, ups) for place in self.temps)
+                         and not any(self.inside(full, place, ups) for place in self.opened_temps))
+            self.known[key] = found
+        return self.known[key]
+
+    def near(self, full):
+        """셸이 시작하는 곳이 지휘자 폴더 안(열린 곳 포함)이거나 닫힌 자리인가 — 그러면 명령을 끝까지 따라가 본다."""
+        return self.inside(full, self.state, set(_ids_upward(full))) or self.closed(full, True)
+
+    def look(self, walker, mode, before, inner, words, reads, outer, moved):
+        """_Writes 가 명령마다 부른다 — 닫힌 자리에서 돌리는 명령 · 닫힌 자리로 옮기는 cd · 그 안을 가리키는 낱말이면 _ClosedPlace.
+        닫힌 자리에서 밖으로 나가는 cd 만인 명령은 지난다. 감싼 명령(env -C)은 옮긴 곳에서 돈다(바깥은 리다이렉트만 연다)."""
+        if moved is None and words and any(self.closed(place, True) for place in inner + (before if reads or outer else [])):
+            raise _ClosedPlace
+        if moved is not None and any(self.closed(place, True) for place in moved["bases"]):
+            raise _ClosedPlace
+        checks = [(word, before) for word in reads + outer] + ([(word, inner) for word in words] if moved is None else [])
+        for word, bases in checks:
+            pieces = [word, word.partition("=")[2], word.partition(":")[2] if word[:1] == "-" else ""]   # `--path=…` · `-Path:…`
+            for piece in filter(None, pieces):
+                if _UNKNOWN_VALUE in piece:
+                    continue                           # 모르는 값(xargs 의 표준 입력)을 읽는 것 — 변수 꼴과 같은 한계
+                if not ("/" in piece or "\\" in piece or piece.startswith(("~", ".")) or re.match(r"[A-Za-z]:", piece)):
+                    continue                           # 이름만인 낱말은 그 폴더에 머문다(그 폴더가 닫혔으면 위에서 막았다)
+                self.count += 1
+                if self.count > _PATH_COUNT:           # 한도 — 닫힌 자리 가까이에서 시작했으면 막고, 아니면 이름 검사에 맡긴다
+                    if self.started:
+                        raise _ClosedPlace
+                    return
+                # `..` 로 닿은 지휘자 폴더 자체도 그 안을 보는 것이다(이름을 적은 `.gaf` 는 .gitignore 고치기 등 — 지난다)
+                here = ".gaf" not in piece.casefold()
+                if any(self.closed(full, here) for full in walker.places(piece, bases, mode)):
+                    raise _ClosedPlace
+
+
+def _runs_in_closed(command, root, rea=None, cwd=None, mode="bash", ps5=False) -> bool:
+    """12-03 교차 검토 R5: 셸이 닫힌 자리에서 명령을 돌리거나 그리로 옮기거나, 옮긴 폴더에서 상대 경로로 그 안을 가리키는가 — 시작
+    폴더(cwd)와 셸의 짜임(cd · pushd · 갈래 · eval …)을 따른다. 닫힌 자리에서 밖으로 나가는 cd 만인 명령은 들인다."""
+    base = _root(root)
+    start = _canon(cwd, base) if cwd else base.as_posix()
+    # 12-03 두 번째 검토 R5: 미리 거르기는 따옴표 · 이스케이프를 지운 글에도 한다(`c''d .g''af` 도 cd .gaf 다)
+    plain = _plain_text(command)
+    hinted = (plain is None or bool(_CLOSED_HINT.search(command) or _CLOSED_HINT.search(plain))
+              or mode == "bash" and bool(_BRACE_HINT.search(command)))      # 12-03 두 번째 검토 덤: `c{d..d} .g{a..a}f`
+    if not hinted and _case(start) == _case(base.as_posix()):
+        return False                                   # 뿌리에서 시작해 옮기지도 · 닫힌 자리를 적지도 않는다(흔한 꼴 — 자리를 재지 않는다)
+    closed = _Closed(base, rea)
+    closed.started = closed.near(start)
+    if not closed.started and not hinted:
+        return False
+    try:
+        if len(command) > _WRITE_CHARS:
+            raise _ShellWriteLimit
+        for _ in _Writes(base, closed.look, ps5).walk(command, mode, [start]):
+            pass
+    except _ClosedPlace:
+        return True
+    except _Unmodeled:
+        raise                                          # 12-03 두 번째 검토: 문이 따라가지 못하는 꼴 — 부른 쪽이 그 까닭으로 막는다
+    except _ShellWriteLimit:
+        return closed.started                          # 다 읽지 못한 글 — 지휘자 폴더 안(열린 곳 포함)에서 시작했으면 막는다
+    return False
+
+
+def reads_secret(tool_name, tool_input, root, rea: str | None = None, cwd=None) -> bool:
     """읽기 도구 · 셸 명령이 접근 값 파일 · 지휘자 폴더를 가리키는가(알아볼 수 있는 모양만 본다). rea 는 이 세션의 역할이 REA 를
-    쥐었을 때의 그 역할 이름 — 그 역할은 제 REA 작업 폴더(`.gaf/rea/<역할>/`)를 읽는다. 다른 세션에게 그 폴더들은 닫혀 있다."""
+    쥐었을 때의 그 역할 이름 — 그 역할은 제 REA 작업 폴더(`.gaf/rea/<역할>/`)를 읽는다. 다른 세션에게 그 폴더들은 닫혀 있다.
+    cwd 는 그 도구가 도는 폴더 — 상대 경로를 거기서 푼다(12-03 전수 조사 G1 · 모르면 뿌리)."""
     if tool_name in ("Read", "Grep", "Glob"):
         search = tool_name != "Read"
-        values = [value for value in (tool_input.get(key) for key in ("file_path", "path"))
+        values = [_from(value, cwd) for value in (tool_input.get(key) for key in ("file_path", "path"))
                   if isinstance(value, (str, Path)) and str(value)]
         if search and not values:
-            values = ["."]                       # 뒤지는 도구는 경로를 안 주면 작업 폴더(뿌리)를 뒤진다 — 뿌리가 접근 값 폴더를 품었으면 막는다
+            values = [cwd or "."]                # 뒤지는 도구는 경로를 안 주면 작업 폴더(뿌리)를 뒤진다 — 뿌리가 접근 값 폴더를 품었으면 막는다
         base = _root(root)
         run, state, secret = _run_place(), _canon(".gaf", base), _canon(SECRET_FILE, base)
         works = _canon(f".gaf/{REA_FOLDER}", base)
@@ -1218,7 +3888,7 @@ def reads_secret(tool_name, tool_input, root, rea: str | None = None) -> bool:
                     return True
         glob = tool_input.get("glob") if tool_name == "Grep" else tool_input.get("pattern") if tool_name == "Glob" else None
         return isinstance(glob, str) and bool(_SECRET_IN_COMMAND.search(glob) or _state_glob(glob, rea)
-                                              or _names_run_folder(glob, root)
+                                              or _names_run_folder(glob, root, values[0] if search and values else cwd)
                                               or (temps is not None
                                                   and _names_rea_temp(glob, own_temp.rpartition("/")[2] if own_temp else None)))
     if tool_name in ("Bash", "PowerShell"):
@@ -1228,14 +3898,41 @@ def reads_secret(tool_name, tool_input, root, rea: str | None = None) -> bool:
         # REA 의 임시 자리를 이름으로 가리킨 명령(1.17.1 — 이름만 본다): REA 를 쥔 역할이 `gaf-rea/<제 지문>` 으로 적은 것만 지난다 — 윗자리 ·
         # 남의 지문 · 지문 없이 가리킨 것은 닫힌다(읽기 도구 · 글롭과 같은 선).
         mine = _rea_own_place(_root(root), rea) if rea and _rea_temp_place() is not None else None
-        return bool(_gaf_in_command(rea or None).search(_without_external_paths(command, root)) or _names_run_folder(command, root)
+        return bool(_gaf_in_command(rea or None).search(_without_external_paths(command, root)) or _names_run_folder(command, root, cwd)
                     or (_SECRET_IN_COMMAND.search(command) and ".gaf" in command.casefold())
                     or (_rea_temp_place() is not None
-                        and _names_rea_temp(command, mine.rpartition("/")[2] if mine else None)))
+                        and _names_rea_temp(command, mine.rpartition("/")[2] if mine else None))
+                    or _runs_in_closed(command, root, rea, cwd, _tool_mode(tool_name, tool_input),   # 12-03 교차 검토 R5
+                                       _tool_ps5(tool_name, tool_input)))
     return False
 
 
-_PATCH_FILE = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$", re.MULTILINE)
+def _tool_mode(tool_name, tool_input) -> str:
+    """12-03 교차 검토 R1: 셸 글을 읽을 문법 — Bash 는 bash, 그 밖은 PowerShell(훅이 cmd 라고 적어 넘긴 글만 cmd)."""
+    if tool_name == "Bash":
+        return "bash"
+    return "cmd" if isinstance(tool_input, dict) and tool_input.get("shell") == "cmd" else "ps"
+
+
+def _tool_ps5(tool_name, tool_input) -> bool:
+    """12-03 두 번째 검토 R4: 이 PowerShell 이 5.1 이라고 아는가 — 훅이 powershell 이라고 적어 넘긴 글만(모르면 아니다)."""
+    return tool_name == "PowerShell" and isinstance(tool_input, dict) and tool_input.get("shell") == "powershell"
+
+
+_JOIN_LINE = re.compile(r"(?:\\|`|\^)\r?\n")
+_QUOTE_MARKS = re.compile(r"[\"'`\\^]")
+
+
+def _plain_text(command: str) -> str | None:
+    """12-03 두 번째 검토 R5 · C1: 미리 거르기용 — 줄 이음과 따옴표 · 이스케이프 글자를 지운 글. `$'…'`(글자 코드로 쓴 글)가
+    있으면 None — 그 글은 거르지 않고 끝까지 읽는다."""
+    if "$'" in command:
+        return None
+    return _QUOTE_MARKS.sub("", _JOIN_LINE.sub("", command))
+
+
+# 12-03 전수 조사 G5: Codex 는 머리 줄 앞뒤의 빈칸 · 탭(유니코드 빈칸도)을 떼고 읽는다(0.172.0 실측 — 들여 쓴 `*** Add File:` 도 만든다)
+_PATCH_FILE = re.compile(r"^[^\S\n]*\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$", re.MULTILINE)
 _SHELL_TEXT_KEYS = ("command", "cmd", "chars", "input", "script")
 
 
@@ -1288,17 +3985,64 @@ def hook_checks(tool_name, tool_input, cwd) -> list[tuple[str, dict]]:
         return checks + [("Edit", {"file_path": path}) for path in paths if _TILDE.match(path)]
     if name in ("Bash", "PowerShell", "shell", "local_shell", "exec_command"):
         command = data.get("command")
+        # 12-03 교차 검토 R1: 적힌 셸(`shell` — Git Bash · pwsh · cmd 의 이름이나 경로)이 OS 보다 앞선다
+        program = _command_name(data["shell"].strip().strip("\"'")) if isinstance(data.get("shell"), str) else ""
+        mode = _SHELL_MODES.get(program)
         if isinstance(command, list):
-            command = " ".join(str(part) for part in command)
-        return [(shell, {"command": str(command or "")})]
+            argv = [str(part) for part in command]
+            found = None
+            if argv and _command_name(argv[0]) in _SHELL_MODES:
+                try:                                       # 셸을 띄우는 argv(`bash -lc 글` · `powershell -Command 글`)는 그 셸의 글로 본다
+                    found = _shell_text(_command_name(argv[0]), argv[1:])
+                except _ShellWriteLimit:
+                    found = None
+            if found:
+                program = _command_name(argv[0])
+            command, mode = found if found else (" ".join(argv), mode)
+        if not isinstance(command, str) or not command.strip():
+            command = "\n".join(_shell_texts(data))       # 12-03 전수 조사 G1: exec_command 는 글을 cmd 에 싣는다
+        if mode == "cmd":
+            return [("PowerShell", {"command": str(command or ""), "shell": "cmd"})]
+        if mode == "ps":                                   # 12-03 두 번째 검토 R4: 5.1(powershell)인지 7(pwsh)인지도 넘긴다
+            return [("PowerShell", {"command": str(command or ""), "shell": program})]
+        return [({"bash": "Bash"}.get(mode, shell), {"command": str(command or "")})]
     if name in ("Write", "Edit", "MultiEdit", "NotebookEdit", "Read", "Grep", "Glob"):
         return [(name, data)]
     texts = _shell_texts(data)
     return [(shell, {"command": "\n".join(texts)})] if texts else []
 
 
-def check_tool(tool_name, tool_input, *, write, root, bash_deny, rea: str | None = None) -> tuple[bool, str]:
-    """세션의 도구 하나를 들일지 본다. rea 는 이 세션의 역할이 REA 를 쥐었을 때의 그 역할 이름(지휘자가 넘긴다 — 제 REA 작업 폴더를 읽게)."""
+def _from(path, cwd):
+    """12-03 전수 조사 G1: 도구가 받은 상대 경로는 세션의 지금 폴더(cwd)에서 푼다 — 모르면 그대로 둔다(뿌리에서 푼다)."""
+    text = str(path)
+    if not cwd or not text or _rooted(text) or re.match(r"[A-Za-z]:", text):
+        return path
+    return str(Path(str(cwd).replace("\\", "/")) / text)
+
+
+def start_dir(tool_input, cwd):
+    """12-03 전수 조사 G1: 셸이 시작하는 폴더 — 도구 입력에 따로 준 시작 폴더(Codex 의 workdir)가 있으면 그것(상대면 cwd 에 붙인다),
+    없으면 엔진이 알려 준 cwd(모르면 None — 뿌리에서 푼다)."""
+    data = tool_input if isinstance(tool_input, dict) else {}
+    for key in ("workdir", "working_directory"):
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            return _from(value, cwd)
+    return cwd
+
+
+def check_tool(tool_name, tool_input, *, write, root, bash_deny, rea: str | None = None, cwd=None) -> tuple[bool, str]:
+    """세션의 도구 하나를 들일지 본다. rea 는 이 세션의 역할이 REA 를 쥐었을 때의 그 역할 이름(지휘자가 넘긴다 — 제 REA 작업 폴더를 읽게).
+    cwd 는 그 도구가 도는 폴더(엔진이 알려 준 세션의 지금 폴더 · 셸의 시작 폴더) — 상대 경로를 거기서 푼다(12-03 전수 조사 G1 · 모르면
+    뿌리). 쓰기 범위의 기준은 늘 뿌리다.
+    12-03 두 번째 검토 E1: 운영체제가 풀지 못한 경로(파일 이름이 될 수 없는 낱말 말고)는 까닭과 함께 막는다(PATH_REASON)."""
+    try:
+        return _check_tool(tool_name, tool_input, write=write, root=root, bash_deny=bash_deny, rea=rea, cwd=cwd)
+    except OSError:
+        return False, PATH_REASON
+
+
+def _check_tool(tool_name, tool_input, *, write, root, bash_deny, rea, cwd) -> tuple[bool, str]:
     if tool_denied(tool_name):
         return False, TOOLS_REASON
     if _background(tool_input):
@@ -1307,7 +4051,7 @@ def check_tool(tool_name, tool_input, *, write, root, bash_deny, rea: str | None
         path = tool_input.get("file_path") or tool_input.get("notebook_path")
         if not isinstance(path, (str, Path)) or not str(path):
             return False, "쓸 파일 경로가 없다"
-        return can_write(path, write, root)
+        return can_write(_from(path, cwd), write, root)
     if tool_name not in ("Bash", "PowerShell", "Read", "Grep", "Glob"):
         # 이름을 모르는 도구 — 셸에 들어갈 글이 있으면 셸 명령으로 살핀다. Claude Code 의 Monitor 는 command 를 Bash 와 같은 셸에서
         # 돌린다(11-12: SDK 세션의 도구 목록에 있다) — 이 줄 전에는 `Monitor` 로 친 `git push` 가 문을 지났다.
@@ -1318,17 +4062,24 @@ def check_tool(tool_name, tool_input, *, write, root, bash_deny, rea: str | None
     if tool_name in ("Bash", "PowerShell"):
         command = str(tool_input.get("command") or "")
         try:
-            if not text_only(command, tool_name) and _external_write(command_part(command) if tool_name == "Bash" else command, root):
+            if not text_only(command, tool_name) and _external_write(command_part(command) if tool_name == "Bash" else command,
+                                                                     root, _tool_mode(tool_name, tool_input), cwd,
+                                                                     _tool_ps5(tool_name, tool_input)):
                 return False, EXTERNAL_REASON
-        except _ShellWriteLimit:
-            return False, SHELL_WRITE_LIMIT_REASON
-    if reads_secret(tool_name, tool_input, root, rea):
-        return False, SECRET_REASON
+        except _Unparsed:
+            pass                                    # 다 읽지 못한 글은 아래 쓰기 검사가 막는다 — 더 구체적인 까닭(접근 값 · 커밋)이 먼저다
+        except _ShellWriteLimit as exc:
+            return False, exc.reason
+    try:
+        if reads_secret(tool_name, tool_input, root, rea, cwd):
+            return False, SECRET_REASON
+    except _Unmodeled as exc:
+        return False, exc.reason
     if tool_name in ("Bash", "PowerShell"):
         command = str(tool_input.get("command") or "")
         if text_only(command, tool_name):
             return True, ""                         # 지휘자에 넘기는 글뿐이다 — 글 안의 낱말로 막지 않는다
-        if _names_custom(command, root):
+        if _names_custom(command, root, cwd):
             return False, "Custom 은 세션이 고치지 않는다 — 총괄의 custom 청을 사람이 승인하거나 화면에서 고친다"
         if _SESSION_TOKEN.search(command):
             return False, SESSION_REASON
@@ -1340,6 +4091,8 @@ def check_tool(tool_name, tool_input, *, write, root, bash_deny, rea: str | None
             return False, LIMITS_REASON
         if _TAILNET_COMMAND.search(command):
             return False, TAILNET_REASON
+        if _changes_git_config(command, _tool_mode(tool_name, tool_input)):
+            return False, GIT_CONFIG_REASON
         pattern = bash_denied(command, bash_deny)
         if pattern:
             hint = ""
@@ -1351,7 +4104,8 @@ def check_tool(tool_name, tool_input, *, write, root, bash_deny, rea: str | None
             return False, ("이 명령은 역할이 하지 않는다(커밋 · 푸시는 총괄을 거친다 · 고친 것을 버리거나 가지를 바꾸는 것은 "
                            f"사람이 한다): {pattern} — 총괄은 도구 `commit` · `push`(없으면 셸 명령 `gaf commit` · `gaf push`)로 사람의 승인을 청한다{hint}")
         try:
-            return _shell_write_check(command_part(command) if tool_name == "Bash" else command, write, root)
-        except _ShellWriteLimit:
-            return False, SHELL_WRITE_LIMIT_REASON
+            return _shell_write_check(command_part(command) if tool_name == "Bash" else command, write, root,
+                                      bash=_tool_mode(tool_name, tool_input), cwd=cwd, ps5=_tool_ps5(tool_name, tool_input))
+        except _ShellWriteLimit as exc:
+            return False, exc.reason
     return True, ""
