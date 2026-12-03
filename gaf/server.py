@@ -200,6 +200,7 @@ class Server:
         self._routes: dict[str, tuple[int, object, float]] = {}  # 표 → (뒷문 포트, 그때의 문 파일 모습, 본 시각)
         self._keeper = None
         self._route_watcher = None                   # 공개 길 기록과 진짜 Tailscale 설정을 견주는 일(watch_public_route · 1.28.2)
+        self._route_state = None                     # 마지막으로 견준 결과(ok · missing · changed · none) — PC 화면의 「공개 길 다시 걸기」(1.28.3)
         self._door_told = False                      # 화면에 마지막으로 알린 「듣는 중인가」
         self._door_lock = asyncio.Lock()             # 문을 여닫는 일은 한 번에 하나(문지기 · 켜기 · 손으로 열기가 겹치지 않게)
         self._public_clients: set[asyncio.Task] = set()
@@ -508,9 +509,15 @@ class Server:
 
     def _route_notice(self, state, https=0, target=0) -> None:
         c = self.app.conductor
+        if state != "unknown":
+            self._route_state = "ok" if state == "reapplied" else state
         if state == "missing":
+            # 1.28.3: 알림이 가리키는 길이 실제로 있어야 한다 — 켜져 있으면 화면에 켜기 단추가 없고, `--public` 없는 remote on 은 사설망
+            # 길이라 공개 줄이 있으면 거절된다(1.28.2 의 글이 그 둘을 가리켰다). 화면의 단추는 넘김이 비었을 때만 보인다(_remote_view)
+            port = f" --funnel-port {https}" if https != tailnet.FUNNEL_PORTS[0] else ""
             c._notice(ROUTE_NOTICE, "warn", f"공개 길이 켜진 것으로 적혀 있는데 Tailscale 에 그 넘김({https} → 127.0.0.1:{target})이 없다 — "
-                      "폰 · 다른 PC 에서 열리지 않는다. 다시 걸려면 PC 화면의 원격 켜기나 `python -m gaf remote on`")
+                      "폰 · 다른 PC 에서 열리지 않는다. 다시 걸려면 PC 화면 설정 「원격」의 「공개 길 다시 걸기」, 또는 "
+                      f"`python -m gaf remote on --public --root \"{self.app.paths.root}\"{port}`")
         elif state == "changed":
             c._notice(ROUTE_NOTICE, "warn", f"공개 길이 켜진 것으로 적혀 있는데 Tailscale 의 {https} 설정이 gaf 가 건 넘김(→ 127.0.0.1:"
                       f"{target})과 다르다 — 건드리지 않았다(확인: tailscale funnel status · 다시 걸려면 원격 끄기 뒤 켜기)")
@@ -1220,12 +1227,13 @@ class Server:
         rows = projects.read_entries() if stamps != self._remote_stamp else []
         if rows is None and self._remote_cached:
             # 12-03 확인 S7: 목록을 못 읽었다(모름) — 앞에 본 것을 보인다(「꺼졌다」 · 「사설망」으로 바꾸지 않는다) · 다음에 다시 읽는다
-            return {**self._remote_cached, "listening": bool(self._fronts or self._front_other)}
+            return {**self._remote_cached, "listening": bool(self._fronts or self._front_other), "route_missing": self._route_state == "missing"}
         if rows is None:
             # 12-03 확인 S8-3: 앞에 본 것도 없다 — 공개 여부를 「아님」으로 만들지 않고 모름으로 보인다(화면은 「모름 — 끄기는 할 수
             # 있다」로 끄기 단추를 보인다) · 이 모습은 쥐지 않는다(다음에 다시 읽는다)
             return {"enabled": bool(read_settings()["hosts"]), "via": "local", "devices": len(self.remote.devices()), "public": None,
-                    "unknown": True, "address": "", "listening": bool(self._fronts or self._front_other)}
+                    "unknown": True, "address": "", "listening": bool(self._fronts or self._front_other),
+                    "route_missing": self._route_state == "missing"}
         if stamps != self._remote_stamp:
             settings = read_settings()
             here = os.path.normcase(str(self.app.paths.root.resolve()))
@@ -1240,7 +1248,8 @@ class Server:
                                    "public": public, "address": address}
             self._remote_stamp = stamps
         # 듣는 중: 이 지휘자가 앞문을 쥐었거나, 다른 지휘자가 쥐고 이 프로젝트로 넘겨 준다(문지기가 본 것 — 여기서 파일을 읽지 않는다)
-        return {**self._remote_cached, "listening": bool(self._fronts or self._front_other)}
+        # route_missing(1.28.3): 공개 줄은 있는데 Tailscale 넘김이 비었다(마지막 견주기) — PC 화면이 「공개 길 다시 걸기」를 보인다
+        return {**self._remote_cached, "listening": bool(self._fronts or self._front_other), "route_missing": self._route_state == "missing"}
 
     def _voice_ready(self, *, refresh=False):
         now = monotonic()

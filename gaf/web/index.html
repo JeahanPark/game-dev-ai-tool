@@ -1055,17 +1055,20 @@ function updateClock() {
   }, 1000);
 }
 function updateLimits() {
+  // 1.28.3: 남은 양만(설정 「사용량」과 같게)
+  const leftText = w => w.pct == null ? '?% 남음' : Math.max(0, Math.round(100 - w.pct)) + '% 남음', limitMarks = w => w.status === 'hold' ? ' · 보류 중' : w.status === 'stop' ? ' · 멈춤' : '';
   const windows = {seven_day:'주간',five_hour:'5시간'}, parts = [], titles = [], fulls = []; let tight = false;
   // 12-03 전수 조사 S25: 엔진은 설정 · 로그인과 같은 이름으로 · 원격 기기에서는 끄는 곳이 PC 화면이다
   const names = {claude:'Claude', codex:'GPT'}, off = state.remote?.via === 'remote' ? '끄기: PC 화면의 설정 「사용량」' : '끄기: 설정 「사용량」';
   for (const [engine, limit] of Object.entries(state.limits || {})) {
     const name = names[engine] || engine, all = limit.windows_detail || [], main = all.find(w => w.window === 'seven_day') || limit;
-    const text = w => (w.label || windows[w.window] || w.window) + ' ' + (w.pct == null ? '?' : Math.round(w.pct)) + '%';
+    // 기본 주간이 아닌 창이면 그 이름을 붙인다
+    const label = w => w.label || windows[w.window] || w.window, text = w => label(w) + ' ' + leftText(w);
     titles.push(...(all.length ? all : limit.pct == null ? [] : [limit]).map(w => (all.length && w.who ? '' : name + ' ') + text(w)));
     const full = limit.mode === 'full';
     if (full) { fulls.push(name); titles.push(name + ' 끝까지 쓰기 켜짐 — 한도가 찰 때까지 계속한다(계정에 사용 크레딧이 켜져 있으면 100% 뒤 돈이 들 수 있다) · ' + off); }
-    if (main.pct == null) { if (full) parts.push(name + ' 끝까지'); continue; }
-    parts.push(name + ' ' + text(main) + (full ? ' · 끝까지' : ''));
+    if (main.pct == null) { if (full) parts.push(name + ' 끝까지 쓰기'); continue; }
+    parts.push(name + ' ' + (main.window === 'seven_day' ? '' : label(main) + ' ') + leftText(main) + limitMarks(main) + (full ? ' · 끝까지 쓰기' : ''));
     if (['hold','stop'].includes(main.status)) tight = true;
   }
   // 12-03 전수 조사 S13: 사용량 줄은 목록을 접거나 폰 대화 화면 · 좁은 폭에서 안 보인다 — 끝까지 쓰기는 입력칸 줄에도 둔다(돈이 들 수 있는 모드)
@@ -1464,19 +1467,18 @@ function updateSettings() {
   $('settings-outside-section').hidden = !here && !folders.length && !granted.length && !labels.length;      // PC 화면에는 늘 보인다(첫 이름을 더할 곳)
   updateTools();
   $('settings-limits').replaceChildren();
-  const words = {ok:'여유 있음',hold:'새 일 보류',stop:'멈춤',unknown:'모름'}, windows = {seven_day:'주간',five_hour:'5시간'};
+  const windows = {seven_day:'주간',five_hour:'5시간'};
+  const leftText = w => Math.max(0, Math.round(100 - w.pct)) + '% 남음', limitMarks = w => w.status === 'hold' ? ' · 보류 중' : w.status === 'stop' ? ' · 멈춤' : '';
   for (const [engine, limit] of Object.entries(state.limits || {})) {
-    const account = state.accounts?.[engine], plan = account?.kind === 'api' ? 'API 키' : account?.kind === 'subscription' && account.plan ? '구독 ' + account.plan : '';
     // 모델마다의 창(Fable · Opus · Sonnet 주간)은 그 모델을 쓰는 역할만 막는다 — 기본 주간 줄을 먼저, 다른 창은 그 아래 줄로(1.25.8)
+    // 1.28.3(12-03 사용자 「…그냥 얼마남았는지만」): 「N% 남음」만 · 보류 · 멈춤 · 끝까지 쓰기(첫 줄)일 때만 붙인다
     const full = limit.mode === 'full', all = limit.windows_detail || [], first = all.find(w => w.window === 'seven_day') || limit;
     for (const w of [first, ...all.filter(w => w.window !== first.window)]) {
-      const over = full && w.status === 'ok' && w.pct >= limit.hold_pct;
-      const detail = engine === 'codex' && w.pct == null ? '아직 못 읽음 — GPT 역할이 일하거나 지휘자를 켤 때 읽는다' : (w.pct ?? '?') + '% · ' + (over ? '끝까지 쓰는 중' : words[w.status] || w.status)
-        + (w.who && ['hold','stop'].includes(w.status) ? ' · ' + w.who + '만' : '');
-      const row = settingsRow((names[engine] || engine) + ' · ' + (w.label || windows[w.window] || w.window), detail + (w === first && plan ? ' · ' + plan : ''));
+      const detail = (w.pct == null ? (engine === 'codex' ? '아직 못 읽음 — GPT 역할이 일하거나 지휘자를 켤 때 읽는다' : '아직 못 읽음') : leftText(w))
+        + limitMarks(w) + (w === first && full ? ' · 끝까지 쓰기' : '');
+      const row = settingsRow((names[engine] || engine) + ' · ' + (w.label || windows[w.window] || w.window), detail);
       // 한도 모드(1.18.0 · 엔진마다 · 이 PC 의 모든 프로젝트): 끝까지 쓰기는 돈이 들 수 있어 바꾸기는 PC 화면에서만 — 엔진의 첫 줄에 한 번
       if (w === first && limit.mode) {
-        row.children[0].append(node('p', (full ? '한도가 찰 때까지 계속한다 — 계정에 사용 크레딧이 켜져 있으면 100% 뒤에 돈이 들 수 있다' : limit.hold_pct + '% 에서 새 일을 보류하고 풀리면 이어 간다') + (here ? '' : ' · 바꾸기는 PC 화면에서'), 'muted'));
         const toggle = here && button(full ? '끝까지 쓰기 끄기' : '끝까지 쓰기 켜기', async () => { toggle.disabled = true; await act('/api/limits', {engine, mode:full ? 'save' : 'full'}, 'settings-error'); toggle.disabled = false; });
         if (toggle) row.append(toggle);
       }
@@ -1573,6 +1575,8 @@ async function showRemote() {
         catch (error) { code.textContent = error.message; }
       }), code);
       // 12-03 확인 S8-3: 공개인지 모르면 숨기지 않고 알린다
+      // 1.28.3: 공개 줄은 켜짐인데 Tailscale 넘김이 비었다 — 사람의 켜기와 같은 길(public_on)로 다시 건다
+      if (remote.public && remote.route_missing) { rows.unshift(node('p', '공개 길 기록은 켜져 있는데 Tailscale 에 넘김이 없다 — 폰 · 다른 PC 에서 열리지 않는다', 'message')); rows.push(publicSwitch('again')); }
       if (remote.public || remote.unknown) rows.push(publicSwitch('off'));
       if (remote.unknown) rows.unshift(node('p', '공개 길인지 모른다 — 이 PC 의 프로젝트 목록을 읽지 못했다(끄기는 할 수 있다)', 'message'));
       if (remote.public && !remote.listening) rows.unshift(node('p', '공개 문이 닫혀 있다 — 이 PC의 포트를 열지 못했다', 'message'));
@@ -1602,16 +1606,17 @@ async function showRemote() {
   }
 }
 function publicSwitch(action) {
-  if (publicSwitch.action === action && publicSwitch.box) { publicSwitch.box.refresh(); return publicSwitch.box; }
+  const boxes = publicSwitch.boxes || (publicSwitch.boxes = {});
+  if (boxes[action]) { boxes[action].refresh(); return boxes[action]; }
   const box = node('div'), messages = node('div'); messages.setAttribute('role', 'status'); messages.style.userSelect = 'text';
   messages.append(...remoteResultNodes());
   let armed = false, busy = false;
-  const label = action === 'on' ? '폰 · 웹에서 쓰기 켜기' : '끄기';
+  const label = {on:'폰 · 웹에서 쓰기 켜기', off:'끄기', again:'공개 길 다시 걸기'}[action];
   const toggle = button(label, async () => {
     if (busy) return;
     if (!armed) {
       showRemote.result = null; messages.replaceChildren();
-      armed = true; toggle.textContent = action === 'on' ? '한 번 더 누르면 켠다' : '한 번 더 누르면 꺼진다';
+      armed = true; toggle.textContent = {on:'한 번 더 누르면 켠다', off:'한 번 더 누르면 꺼진다', again:'한 번 더 누르면 같은 주소로 다시 건다'}[action];
       if (action === 'on') messages.replaceChildren(...[
         '① 그 주소는 인터넷 어디서나 열린다 — 들어오는 것은 등록한 기기뿐이고, 등록한 기기는 이 PC 에 켜져 있는 프로젝트를 모두 연다',
         '② 이 PC 의 Tailscale 기기 이름이 공개 기록에 남고 지울 수 없다',
@@ -1622,7 +1627,7 @@ function publicSwitch(action) {
     busy = true; toggle.disabled = true;
     const closed = showRemote.closed;
     try {
-      const result = await api('/api/remote', {action});
+      const result = await api('/api/remote', {action:action === 'off' ? 'off' : 'on'});
       if (!result.ok) { const error = new Error('요청을 마치지 못했다'); error.lines = result.lines; throw error; }
       if (closed === showRemote.closed) showRemote.result = result;
     } catch (error) {
@@ -1632,7 +1637,7 @@ function publicSwitch(action) {
     try { await receiveState(); await showRemote(); } catch (_) {}
   });
   box.refresh = () => { if (!armed && !busy) messages.replaceChildren(...remoteResultNodes()); };
-  box.append(messages, toggle); publicSwitch.action = action; publicSwitch.box = box; return box;
+  box.append(messages, toggle); boxes[action] = box; return box;
 }
 function remoteResultNodes() {
   const result = showRemote.result || {}, warn = result.warn || '';
@@ -1810,7 +1815,7 @@ $('program-cancel').addEventListener('click', () => setHold({release:true}));
 $('app-install').addEventListener('click', installApp);
 // 열 때와 닫을 때 원격 칸 · 「프로그램 끄기」의 상태를 비운다. close 이벤트는 늦게 올 수 있다(Chrome 은 다음 그리기 때 보낸다 — 앞으로 막 온 탭에서
 // 닫고 바로 다시 열면 다시 연 뒤에 온다) — 그때 비우면 다시 연 창이 막 그리던 원격 칸을 버린다(11-17 화면 탐침 「닫힌 공개 문」 칸).
-function resetSettings() { showRemote.result = null; publicSwitch.box = null; showRemote.closed = (showRemote.closed || 0) + 1; remoteVersion++; if (!programStopped) { programArmed = false; $('program-shutdown').textContent = '프로그램 끄기'; } }
+function resetSettings() { showRemote.result = null; publicSwitch.boxes = {}; showRemote.closed = (showRemote.closed || 0) + 1; remoteVersion++; if (!programStopped) { programArmed = false; $('program-shutdown').textContent = '프로그램 끄기'; } }
 $('settings').addEventListener('close', () => { if (!$('settings').open) resetSettings(); });
 // ── 새 역할 ──────────────────────────────────────────────────────────────────
 let roleTemplates = [], roleTemplateVersion = 0;
