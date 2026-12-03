@@ -48,7 +48,7 @@ from .config import (Config, ConfigError, JOB_COMMAND_MAX, VersionError, load_co
 from .engines import base as engine_base
 from .engines.base import EFFORTS, Engine, EngineEvent, EngineSession, NotRunning, SessionSpec, ToolDef
 from .envclean import SESSION_ENV
-from .paths import Paths, run_dir, user_dir, file_lock, _read_json, _atomic_json, _atomic_text
+from .paths import Paths, run_dir, user_dir, file_lock, _read_json, _atomic_json, _atomic_text, _unlink
 from .jobs import JobError, JobRunner, shell_argv, tail_text
 from .post import Letter, PostError, PostOffice, TooManyHops
 from . import research
@@ -109,6 +109,10 @@ CODEX_ACCOUNT_BLOCKED_INTERVAL = 5 * 60  # 보류 · 멈춤이면 초기화권 �
 MODELS_REFRESH_SECONDS = 15 * 60        # 모델이 빈 Claude 역할이 계정 기본 모델의 창에 막혔을 때 모델 목록을 다시 읽는 간격(12-03 전수 조사 N5)
 MODELS_MAX_AGE = 60 * 60                # 모델이 빈 Claude 역할의 새 세션을 열 때 목록이 이보다 낡았으면 먼저 다시 읽는다(12-03 전수 조사 N8)
 LIMITS_SEEN_FILE = "limits-seen.json"   # 같은 사람 폴더의 프로젝트끼리 나누는 엔진 → 창 → 관찰
+# 1.28.1(12-03 호환 검사): 공유 파일의 줄이 본 때가 지금보다 이만큼 넘게 앞서면(앞날) 쓸 때 막지 못하고 새 관찰이 덮는다(읽을 때는 앞서기만
+# 해도 없는 것으로 친다 · 전처럼). 이 PC 의 사람 폴더에 시험의 시계(2027-01-15)가 적은 Claude 줄이 그날까지 진짜 관찰의 쓰기를 막았다.
+# 이만큼은 시계가 잠깐 뒤로 간 PC 에서 다른 프로젝트가 방금 본 줄로 쳐 둔다(그 시각이 지나면 새 관찰이 덮는다).
+LIMITS_SEEN_SKEW = 300.0
 ENGINE_NAMES = {"claude": "Claude", "codex": "GPT"}
 DEFAULT_USAGE_CACHE = "~/.claude/context-guard/state/_oauth_usage.json"
 COMMON_FILE = "공통.md"                 # team/공통.md — 모든 역할의 지시문에 싣는 프로젝트 규칙(엔진 전용 CLAUDE.md · AGENTS.md 대신)
@@ -3841,6 +3845,9 @@ class Conductor(rea_host.ReaHost):
             await self._close_session(w, "rename")
             if runner is not None:
                 await asyncio.gather(runner, return_exceptions=True)
+            # 1.28.1(12-03 호환 검사): 옛 이름의 지시문 파일을 지운다(남아 있었다) — 새 이름의 것은 새 이름으로 열 때 적는다. 못 지워도 바꾸기는 잇는다
+            with contextlib.suppress(OSError):
+                _unlink(self._instructions_file(old))
             left = self._rea_rename(old, new)
             if left:                                  # 12-03 GPT 확인 R6-c(R3): 다 옮기지 못했다 — 「끝」으로 적지 않고 켤 때 다시 한다
                 row["rea"] = True
@@ -9238,6 +9245,10 @@ class Conductor(rea_host.ReaHost):
         """세션에 싣는 지시문(길면 줄인 글)."""
         return self._instruction_texts(role, sandbox)[0]
 
+    def _instructions_file(self, name: str) -> Path:
+        """Claude 역할의 지시문 파일 자리(.gaf/지시문/<역할>.md) — _spec 이 세션을 열 때 적고, 이름을 바꾸면 옛 것을 지운다(1.28.1)."""
+        return self.paths.state_dir / "지시문" / f"{name}.md"
+
     def _instruction_texts(self, role: Role, sandbox: list[str] | None = None, *, fingerprints=None,
                            wiki_on: bool | None = None) -> tuple[str, str]:
         """지시문: 머리말 + 공통 + 역할 + 위키 + Custom + 도구 안내 → (싣는 글, 줄이기 전의 전체 글).
@@ -9451,7 +9462,7 @@ class Conductor(rea_host.ReaHost):
         if role.engine == "claude":
             # 명령줄 한도(약 32KB) 없이 넘기려고 파일로 준다. 못 쓰면 지금까지의 명령줄 길(12,000자 막음)로 연다.
             try:
-                instructions_file = self.paths.state_dir / "지시문" / f"{role.name}.md"
+                instructions_file = self._instructions_file(role.name)
                 _atomic_text(instructions_file, instructions)
             except OSError:
                 instructions_file = None
@@ -12196,14 +12207,16 @@ class Conductor(rea_host.ReaHost):
                 if not isinstance(windows, dict):
                     windows = saved[limit.engine] = {}
                 old = windows.get(limit.window)
-                kept = self._saved_limit(limit.engine, limit.window, old, self.clock())
+                now = self.clock()
+                kept = self._saved_limit(limit.engine, limit.window, old, now)
                 if kept is not None:
                     if not self._supersedes(limit, kept, tie=False):
                         return                            # 파일 쪽이 더 새것이거나 근거가 있다(숫자 없는 관찰로 멈춤을 덮지 않는다 · F2)
                 else:
+                    # 못 쓰는 줄(리셋 지남 · 깨짐)이라도 더 늦게 본 것이면 두지만, 앞날 줄(LIMITS_SEEN_SKEW 넘게 앞섬)은 막지 못한다(1.28.1)
                     observed_at = old.get("observed_at") if isinstance(old, dict) else None
                     if (type(observed_at) in (int, float) and math.isfinite(observed_at)
-                            and observed_at >= limit.observed_at):
+                            and limit.observed_at <= observed_at <= now + LIMITS_SEEN_SKEW):
                         return
                 windows[limit.window] = asdict(limit)
                 _atomic_json(target, saved, patient=False)
