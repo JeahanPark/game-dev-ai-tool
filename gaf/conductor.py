@@ -1022,6 +1022,11 @@ def _outside_changes(root: Path, before, after, write, others, made) -> tuple[li
     return outside, created
 
 
+def _member_stem(name: str) -> str:
+    """팀원 이름의 갈래(12-05) — 첫 「-」 앞에서 끝 숫자를 뗀다(「아트-3D방」 → 「아트」 · 「QA2」 → 「QA」). 비면 이름 그대로."""
+    return re.sub(r"\d+$", "", name.split("-", 1)[0]) or name
+
+
 @dataclass
 class _Outcome:
     """턴 하나(또는 이어 붙인 몇 턴)의 끝."""
@@ -3972,6 +3977,50 @@ class Conductor(rea_host.ReaHost):
                     result.append(dict(item) if isinstance(item, dict) else item)
         return result
 
+    def _member_exemplar(self, given: str, under, like) -> str:
+        """팀원 이름의 본보기(12-05): like 의 역할 → under 팀에서 주어진 이름과 갈래가 같은 팀원 → under 팀의 첫 팀원 → 주어진 이름.
+        총괄 · 위키관리자는 본보기가 아니다. 갈래가 같은 팀원을 먼저 보는 것은 섞인 팀(개발1 · 기획)에서 「기획2」를 이름 차례로
+        먼저인 팀원의 갈래(개발)로 바꾸지 않으려는 것이다."""
+        skip = {WIKI_ROLE, self.lead_name}
+        if isinstance(like, list):
+            for item in like:
+                if isinstance(item, str) and item and item not in skip:
+                    return item
+        members = [m for m in self.team_members(under) if m not in skip] if isinstance(under, str) and under else []
+        stem = _member_stem(given)
+        return next((m for m in members if _member_stem(m) == stem), members[0] if members else given)
+
+    def _member_name(self, exemplar: str, given: str = "") -> str:
+        """팀원 이름 「갈래 + 번호」(12-05 사용자 「네가 다 해.」). 갈래는 본보기의 첫 「-」 앞에서 끝 숫자를 뗀 것 · 「갈래」인 역할이
+        있으면 2부터, 없으면 1부터 빈 번호 가운데 가장 작은 것. 주어진 이름이 이미 그 꼴이고 비어 있으면 그대로 쓴다. 나누라는
+        알림(_split_step)도 이것으로 고른다 — 알린 이름과 만드는 이름이 같게.
+
+        12-03 전수 조사 L7: 역할 이름 규칙(30자 · Windows 예약 이름) 안에서 고른다 — 번호 자리만큼 갈래 앞을 줄이고, 대소문자만 다른
+        이름(Windows 에서 같은 폴더) · 역할로 못 읽는 폴더도 피한다. 만들 때 new_role 이 거절하지 않게."""
+        stem = _member_stem(exemplar)
+        names = {other.casefold() for other in self.roles}
+        taken = names | {WIKI_ROLE.casefold(), str(self.config.lead_role).casefold()}
+
+        def free(candidate: str) -> bool:
+            try:
+                roles_mod._check_name(candidate)
+            except RoleError:
+                return False
+            return candidate.casefold() not in taken and not self.paths.role_dir(candidate).exists()
+
+        for cut in range(1, len(given)):
+            digits = given[cut:]
+            if re.fullmatch(r"[1-9][0-9]*", digits) and given[:cut] == stem[:30 - len(digits)]:
+                if free(given):
+                    return given
+                break
+        candidate = given or stem
+        for number in range(2 if stem.casefold() in names else 1, 10000):
+            candidate = stem[:30 - len(str(number))] + str(number)
+            if free(candidate):
+                break
+        return candidate
+
     async def rename_role(self, old, new, *, why, by: str | None = None) -> dict:
         """쉬는 역할의 이름을 바꾼다. 지난 일 · 사건과 프로젝트 밖 폴더 승인은 그대로 둔다."""
         denied = self.command_error("rename_role", by)
@@ -4255,6 +4304,23 @@ class Conductor(rea_host.ReaHost):
             # 12-03 전수 조사 W11: 이 길로 만들면 쓰기 범위(wiki/pages/**)가 빠진 담당이 생기고 고쳐지지 않았다
             return {"ok": False, "error": "위키관리자는 new_role 로 만들지 않는다 — 위키 일을 assign · tell · send 로 맡기면 지휘자가 만든다"
                                           "(사람은 `gaf wiki init`)"}
+        # 12-05: 팀원(under · like)으로 만드는 역할은 지휘자가 「갈래 + 번호」로 이름을 짓는다 — 팀장 · 팀이 없는 역할 · 총괄은 그대로다.
+        # 이미 있는 역할의 이름은 바꾸지 않는다(그것은 각 프로젝트 총괄이 rename_role 로). 주어진 이름이 이미 있는 역할(대소문자 무시)이거나
+        # 앞서 번호로 바꿔 만든 역할의 처음 이름이면 전처럼 거절한다 — 총괄이 압축 뒤 · 끊긴 도구 결과 뒤에 같은 new_role 을 다시 부르면
+        # 새 번호의 겹친 팀원이 생겼다(12-05 총괄 검토)
+        given = name
+        key = name.casefold()
+        owner = next((other for other, role in self.roles.items()
+                      if isinstance(role.meta.get("asked_name"), str) and role.meta["asked_name"].casefold() == key), None)
+        if name and owner is not None:
+            return {"ok": False, "error": f"「{name}」 역할은 이미 「{owner}」 이름으로 있다 — 그 역할에 맡긴다"}
+        try:
+            exists = any(other.casefold() == key for other in self.roles) or bool(name) and self.paths.role_dir(name).exists()
+        except (OSError, ValueError):            # 역할 이름으로 못 쓰는 글(널 글자 등) — 이름은 아래 create_role 이 거절한다
+            exists = True
+        if name and not exists and name not in (self.lead_name, self.config.lead_role) and (
+                (isinstance(under, str) and under) or like is not _UNSET):
+            name = self._member_name(self._member_exemplar(name, under, like), given=name)
         if like is not _UNSET:
             if write is not None:
                 return {"ok": False, "error": "write 와 like 는 둘 중 하나만 준다"}
@@ -4305,14 +4371,17 @@ class Conductor(rea_host.ReaHost):
             return {"ok": False, "error": "총괄 역할은 `python -m gaf init` 으로 만든다"}
         try:
             roles_mod.create_role(self.paths, self.config, name, duty=duty, engine=engine, model=model,
-                                  effort=effort, write=write, template=template, under=under)
+                                  effort=effort, write=write, template=template, under=under,
+                                  asked_name=given if name != given else None)
         except (RoleError, OSError) as exc:
             return {"ok": False, "error": str(exc)}
         self._reload_roles()
         self._check_engines()
         self._touch()
         warning = self._team_overlap(name, shared=like is not _UNSET)
-        return {"ok": True, "role": name, **({"note": note} if note else {}), **({"warning": warning} if warning else {})}
+        renamed = f"「{given}」 대신 「{name}」 이름으로 만들었다 — 팀원 이름은 갈래 + 번호" if name != given else ""
+        return {"ok": True, "role": name, **({"renamed": renamed} if renamed else {}), **({"note": note} if note else {}),
+                **({"warning": warning} if warning else {})}
 
     def library_take(self, items, *, to=None, sender=None) -> dict:
         """총괄 범위 안에 꺼낸다. 지휘자의 서랍 복사만 원본 보호의 예외다."""
@@ -8560,20 +8629,8 @@ class Conductor(rea_host.ReaHost):
         """알림을 보내는 시점의 살아 있는 팀 관계에 맞는 차례 하나."""
         under = self.team_under(name)
         members = [m for m in self.team_members(under or name) if m != WIKI_ROLE]   # 12-03 전수 조사 W2: 위키관리자는 본보기가 아니다
-        source = members[0] if not under and members else name
-        stem = re.sub(r"\d+$", "", source) or source
-        # 12-03 전수 조사 L7: 새 이름도 역할 이름 규칙(30자 · Windows 예약 이름) 안에서 고른다 — 번호 자리만큼 앞을 줄이고,
-        # 대소문자만 다른 이름(Windows 에서 같은 폴더) · 역할로 못 읽는 폴더도 피한다. 만들 때 new_role 이 거절하지 않게.
-        taken = {other.casefold() for other in self.roles}
-        candidate = f"{stem}2"
-        for number in range(2, 10000):
-            candidate = stem[:30 - len(str(number))] + str(number)
-            try:
-                roles_mod._check_name(candidate)
-            except RoleError:
-                continue
-            if candidate.casefold() not in taken and not self.paths.role_dir(candidate).exists():
-                break
+        # 12-05: 만들 때(new_role)와 같은 이름 짓기 — 팀원이면 그 역할, 팀장이면 첫 팀원, 팀이 없으면 제 이름이 본보기다
+        candidate = self._member_name(members[0] if not under and members else name)
         added = f"「{candidate}」를 같은 틀·엔진·모델·세기·쓰기 범위로 더한다"
         if under:
             return f"「{under}」 밑에 {added}"

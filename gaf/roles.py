@@ -449,7 +449,7 @@ LEAD_WRITE = ["team/**", "wiki/raw/서랍/**", "docs/**"]    # 새 총괄의 쓰
 
 
 def create_role(paths: Paths, config: Config, name: str, *, duty="", engine=None, model=None,
-                effort=None, write=None, lead=False, template=None, fallback=None, under=None) -> Role:
+                effort=None, write=None, lead=False, template=None, fallback=None, under=None, asked_name=None) -> Role:
     _check_name(name)
     directory = paths.role_dir(name)
     # 12-02: 위키 담당 폴더만 먼저 생긴 경우도 기존 인계를 보존하며 완성한다.
@@ -505,6 +505,15 @@ def create_role(paths: Paths, config: Config, name: str, *, duty="", engine=None
         end = _header_end(text.splitlines(keepends=True))
         lines = text.splitlines(keepends=True)
         lines.insert(end, "under: " + json.dumps(under, ensure_ascii=False) + "\n")
+        text = "".join(lines)
+    if asked_name is not None:
+        # 12-05: 지휘자가 팀원 이름을 갈래 + 번호로 지었을 때 총괄이 준 처음 이름 — 같은 new_role 을 다시 부르면 거절하고(겹친 팀원이
+        # 생기지 않게) 역할 목록에 「아트3(아트-3D방)」로 보인다. 역할 글에 있어 다시 켜도 · 이름을 바꿔도 따라간다
+        if not isinstance(asked_name, str) or not asked_name:
+            raise RoleError("asked_name: 처음 이름을 글로 적는다")
+        end = _header_end(text.splitlines(keepends=True))
+        lines = text.splitlines(keepends=True)
+        lines.insert(end, "asked_name: " + json.dumps(asked_name, ensure_ascii=False) + "\n")
         text = "".join(lines)
     # 잘못된 목록 등은 폴더를 만들기 전에 확인한다.
     meta, _ = parse_role_text(text)

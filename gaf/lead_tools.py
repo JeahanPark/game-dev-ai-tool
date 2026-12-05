@@ -593,7 +593,7 @@ def peer_team_text(conductor, sender: str) -> str:
         if view.get("under") == sender:
             lines.append(_team_line(conductor, view))
             continue
-        parts = [f"- {view['name']}{'(총괄)' if view.get('lead') else ''}: {PEER_WORDS.get(view['status'], view['status'])}"]
+        parts = [f"- {role_label(conductor, view['name'])}{'(총괄)' if view.get('lead') else ''}: {PEER_WORDS.get(view['status'], view['status'])}"]
         task = view.get("task")
         if task:
             parts.append(f"· 일 {task['id']} 「{task.get('title') or ''}」")
@@ -629,10 +629,18 @@ def models_text(conductor) -> list[str]:
     return ["고를 수 있는 엔진 · 모델(바꾸기: set_role — 「」 안은 엔진이 붙인 이름표로, 그 이름표로 적어도 된다 · 괄호 안은 그 모델이 받는 세기):", *rows] if rows else []
 
 
+def role_label(conductor, name: str) -> str:
+    """역할 목록에 보이는 이름 — 지휘자가 팀원 이름을 갈래 + 번호로 지었으면 총괄이 준 처음 이름을 붙인다(「아트3(아트-3D방)」 · 12-05).
+    번호가 무슨 일을 맡았는지 총괄이 안다."""
+    role = conductor.roles.get(name)
+    asked = role.meta.get("asked_name") if role is not None and isinstance(getattr(role, "meta", None), dict) else None
+    return f"{name}({asked})" if isinstance(asked, str) and asked and asked != name else name
+
+
 def _team_line(conductor, view) -> str:
-    relation = (f"(팀장 · 팀원: {', '.join(view['members'])})" if view.get("members") else
+    relation = (f"(팀장 · 팀원: {', '.join(role_label(conductor, member) for member in view['members'])})" if view.get("members") else
                 f"(팀장: {view['under']})" if view.get("under") else "")
-    parts = [f"- {view['name']}{relation}: {STATUS_WORDS.get(view['status'], view['status'])}"]
+    parts = [f"- {role_label(conductor, view['name'])}{relation}: {STATUS_WORDS.get(view['status'], view['status'])}"]
     if view.get("reason"):
         parts.append(f"({view['reason']})")
     if view.get("slots"):
@@ -949,6 +957,7 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
             conductor.split_handled(sender, under=args["under"])
         return ((f"역할 「{outcome['role']}」을 만들었다 — 이제 `assign` 도구로 맡길 수 있다"
                  + (f"({outcome['note']})" if outcome.get("note") else "")
+                 + ("\n" + outcome["renamed"] if outcome.get("renamed") else "")      # 12-05: 팀원 이름을 갈래 + 번호로 지었다
                  + ("\n" + outcome["warning"] if outcome.get("warning") else "")) if outcome.get("ok") else _fail(outcome))
 
     async def library_list(args: dict[str, Any]) -> str:
