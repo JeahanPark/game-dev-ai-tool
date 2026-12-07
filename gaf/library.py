@@ -354,5 +354,6 @@ def show_text(item) -> str:
     meta, body = load(*split_item(item))
     if len(body) > 40000:
         body = body[:40000] + "\n(잘림 — 프로젝트에 꺼내서 나눠 읽는다)"
-    head = [f"{key}: {meta[key]}" for key in ("title", "group", "summary", "scope", "game_engine", "source", "keywords") if meta.get(key)]
+    head = [f"{key}: {meta[key]}" for key in ("title", "group", "summary", "scope", "game_engine", "engine", "fallback", "source", "keywords")
+            if meta.get(key)]                     # engine · fallback(1.30.0): 그 역할 글로 만든 역할이 쓸 AI 를 권한다
     return "\n".join(head) + "\n\n" + body

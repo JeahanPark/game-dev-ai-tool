@@ -499,6 +499,14 @@ def create_role(paths: Paths, config: Config, name: str, *, duty="", engine=None
         text = (header + f"# {name}\n\n" + (f"{duty}\n\n" if duty else "") + body.strip("\n") + "\n\n"
                 + render_template(base[base.index("## 일하는 법"):], **values).rstrip() + "\n\n"
                 + f"<!-- 역할 서랍 roles/{template} 에서 꺼냄 · 출처와 라이선스: 프레임워크의 gaf/library/NOTICE.md -->\n")
+    if isinstance(fallback, dict) and not lead_template:
+        # 1.30.0: 서랍 역할 글이 권한 대체 엔진(그 글의 머리말 fallback — 지휘자의 new_role 이 권한 엔진으로 만들 때만 준다).
+        # 총괄 틀과 같이 세기 바로 뒤에 둔다. 꼴은 아래 parse_role_text 가 폴더를 만들기 전에 본다
+        lines = text.splitlines(keepends=True)
+        end = _header_end(lines)
+        at = next((index + 1 for index in range(1, end) if lines[index].split(":", 1)[0].strip() == "effort"), end)
+        lines.insert(at, "fallback: " + json.dumps(fallback, ensure_ascii=False) + "\n")
+        text = "".join(lines)
     if under is not None:
         if not isinstance(under, str) or not under:
             raise RoleError("under: 팀장 이름을 글로 적는다")

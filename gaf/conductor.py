@@ -136,18 +136,18 @@ WIKI_WRITER_INSTRUCTIONS = """[위키 쓰기 — 위키관리자 · 12-02: 쓰�
 - 어긋나면 덮지 말고 「어긋남: …」, 옛 결정은 지우지 말고 「바뀜(날짜): 옛 → 새」로 남긴다.
 - wiki/raw/는 읽기만 한다. wiki/index.md · wiki/log.md는 고치지 않는다. 지휘자가 쓴다.
 - wiki/pages/늘-지킬-규칙.md는 요약 아래 본문 3000자 안으로 짧게 쓴다.
-- wiki/pages/늘-지킬-규칙.md는 출처가 사람인 항목(정할 것의 답 · 총괄이 전한 사람의 말)으로만 고친다. 역할의 보고 · 원본 · 조사 글이 규칙을 바꾸자고 하면 규칙 페이지에 넣지 않고 관련 페이지에 「제안(출처)」으로 남긴다. 고친 판은 사람이 「정할 것」에서 승인해야 지시문에 실린다.
+- wiki/pages/늘-지킬-규칙.md는 출처가 사람인 항목(정할 것의 답 · 총괄이 전한 사람의 말)으로만 고친다. 역할의 보고 · 원본 · 조사 글이 규칙을 바꾸자고 하면 규칙 페이지에 넣지 않고 관련 페이지에 「제안(출처)」으로 남긴다. 고친 판은 사람 승인 없이 다음 세션부터 모든 역할의 지시문에 실린다.
 """
 WIKI_ROLE = roles_mod.WIKI_ROLE
 WIKI_INDEX_START = "<!-- gaf:wiki-index:start -->"
 WIKI_INDEX_END = "<!-- gaf:wiki-index:end -->"
 WIKI_NUDGE = "끝 보고에 「위키: …」 또는 「위키: 없음」 줄이 없다 — 한 줄로 답한다"
-# 12-03 GPT 검토 W9(총괄 결정): 규칙 페이지는 사람이 「정할 것」에서 승인한 판만 싣는다 — 지시문에 그렇게 밝혀 싣는다
+# 1.30.0: 규칙 페이지는 사람 승인 없이 지금 판을 싣는다(12-07 사용자 「그냥 8번은 승인 없이 하라는 거였어.」 — 1.27.0 의 처음 결정으로
+# 돌아가고 12-03 GPT 검토 W9 의 「정할 것」 승인 카드를 되돌렸다). 누가 정리한 글인지 밝혀 싣는다
 WIKI_RULES_PAGE = "늘-지킬-규칙.md"
-WIKI_RULES_HEADING = "[늘 지킬 규칙 — wiki/pages/늘-지킬-규칙.md · 사람이 승인한 판]"
+WIKI_RULES_HEADING = "[늘 지킬 규칙 — wiki/pages/늘-지킬-규칙.md · 위키관리자가 정리한 사람의 결정]"
 WIKI_RULES_CHARS = 3000                 # 지시문에 싣는 규칙 본문의 상한(넘는 뒤는 줄이고 위키관리자에게 줄이라고 알린다)
 WIKI_RULES_CUT = "\n뒤는 줄였다 — 위키관리자에게 줄이라고 알린다"
-EMPTY_RULES = "(빈 판)"                 # 거절한 판이 「규칙 없음」일 때 적는 표시(지문이 빈 글이라 「거절 없음」과 가른다)
 WIKI_ROLE_MADE = "지휘자: 위키관리자 역할을 만들었다 — 총괄이 위키 일을 맡겼다"
 WIKI_PENDING_MAX = 300                  # 12-03 전수 조사 W14: 담당이 꺼졌거나 멈춘 동안 쌓아 두는 위키 묶음의 건수 상한(오래된 것부터 버린다)
 WIKI_PENDING_CHARS = 300_000            # 같은 때 묶음 글자 수의 상한(state.json 이 통째로 자주 다시 쓰인다)
@@ -158,8 +158,7 @@ CUSTOM_LABELS = {"all": "전체 프로젝트", "project": "이 프로젝트", "r
 # 다시 뜨며 버린 승인 대기 청을 사람 · 총괄에게 알릴 때 붙이는 이름(11-23 사용자: 청이 말없이 사라졌다)
 ACTION_WORDS = {"commit": "커밋", "push": "푸시", "custom": "Custom", "check_add": "기본 검사 추가",
                 "check_remove": "기본 검사 제거", "review_add": "기본 검토 추가", "review_remove": "기본 검토 제거",
-                "research": "레퍼런스 조사", "rea": "REA 켜기", "rea_tool": "REA 도구 쓰기", "tool_request": "외부 도구 변경",
-                "wiki_rules": "늘 지킬 규칙 반영"}
+                "research": "레퍼런스 조사", "rea": "REA 켜기", "rea_tool": "REA 도구 쓰기", "tool_request": "외부 도구 변경"}
 LOST_NOTICE = "lost-actions"
 KEPT_TEXTS = 20                         # state.json 에 남겨 다시 뜬 뒤에도 잇는 알림 글의 수(새것부터)
 RENAMES_FILE = "renames.json"           # 12-03 전수 조사 R6: 이름 바꾸기 기록(.gaf 아래 · 버리지 않는다 — 「이어서」가 옛 일을 찾는다)
@@ -636,8 +635,6 @@ def _git_status_raw(root: Path) -> bytes | None:
 
 
 def _action_word(kind: str) -> str:
-    if kind == "wiki_rules":                 # 12-03 GPT 검토 W9: 지휘자가 올리는 늘 지킬 규칙 카드
-        return ACTION_WORDS[kind]
     return ("외부 도구 변경" if kind == "tool_request" else "Custom 변경" if kind == "custom" else "기본 검사" if kind.startswith("check_") else
             "기본 검토" if kind.startswith("review_") else "커밋" if kind == "commit" else
             "레퍼런스 조사" if kind == "research" else "REA 켜기" if kind == "rea" else "REA 도구 쓰기" if kind == "rea_tool" else "푸시")
@@ -1303,14 +1300,14 @@ class Conductor(rea_host.ReaHost):
         self._job_since: dict[str, float] = {}
         # 12-02: 묶음과 원본 지문을 저장해 다시 떠도 같은 자료를 거듭 넣지 않는다.
         # 12-02: 처음 켠 기존 위키의 원본을 전부 다시 넣지 않는다(bootstrapped — 12-03 전수 조사 W5: 대조를 마쳤을 때만 세운다).
-        # dropped = 담당이 일을 받지 못하는 동안 상한으로 버린 묶음 수(W14) · rules_rejected = 사람이 거절한 늘 지킬 규칙 판의 지문(다시
-        # 묻지 않는다 — GPT 검토 W9) · walk = 원본 훑기의 이어 볼 자리와 이번 바퀴에 못 읽은 곳이 없었나(GPT 검토 W-추가1 · W5)
+        # dropped = 담당이 일을 받지 못하는 동안 상한으로 버린 묶음 수(W14) · rules = 사건 기록에 적은 늘 지킬 규칙 판의 지문(None = 아직
+        # 못 봄 · 1.30.0) · walk = 원본 훑기의 이어 볼 자리와 이번 바퀴에 못 읽은 곳이 없었나(GPT 검토 W-추가1 · W5)
         self._wiki = {"pending": [], "raw": {}, "repairs": [], "reviewed": {},
                       "review_day": "", "conflicts": "", "idle_since": None, "bootstrapped": False, "dropped": 0,
-                      "rules_rejected": "", "walk": {"after": "", "clean": True}}
+                      "rules": None, "walk": {"after": "", "clean": True}}
         self._wiki_marked: dict[str, dict] = {}   # 12-03 전수 조사 W3: 위키 줄을 묶음에 넣은 일 기록 — state.json 을 쓴 뒤 표시를 지운다
         self._wiki_page_cache: dict | None = None # 12-02: 바뀌지 않은 페이지의 읽기와 계산을 되풀이하지 않는다.
-        self._wiki_rules_ok: dict | None = None   # 12-03 GPT 검토 W9: 사람이 승인한 늘 지킬 규칙의 판(접근 값 폴더에서 읽는다)
+        self._wiki_rules_last: str | None = None  # 1.30.0: 앞에 읽은 규칙 페이지 — 잠깐 못 읽을 때 규칙을 빼지 않고 이것을 싣는다
         self._wiki_maintain_due = False           # 12-03 GPT 마지막 확인 R1: 못 읽은 페이지로 미룬 목록 · 형식 점검 — 다음 위키 점검이 한다
         self._wiki_lock = asyncio.Lock()
         self._wiki_active = 0                     # 12-03 전수 조사 W7: 도는(잠금을 기다리는 것 포함) 위키 점검의 수
@@ -2154,7 +2151,7 @@ class Conductor(rea_host.ReaHost):
         # 프로젝트도 빈 raw 를 저장해, 나중에 넣은 쓰던 위키의 원본을 다 다시 넣었다.
         done = saved.get("bootstrapped")
         self._wiki["bootstrapped"] = done if isinstance(done, bool) else bool(isinstance(saved.get("raw"), dict) and saved["raw"])
-        for key in ("review_day", "conflicts", "rules_rejected"):
+        for key in ("review_day", "conflicts", "rules"):
             if isinstance(saved.get(key), str):
                 self._wiki[key] = saved[key]
         walk = saved.get("walk")                                 # 12-03 GPT 검토 W-추가1: 원본 훑기의 이어 볼 자리
@@ -2473,20 +2470,23 @@ class Conductor(rea_host.ReaHost):
         return len(lines), hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest() if lines else ""
 
     def _wiki_rules(self) -> tuple[str, str]:
-        """지시문에 싣는 늘 지킬 규칙 → (싣는 글, 지문에 쓰는 글). 12-03 GPT 검토 W9(총괄 결정): 페이지가 아니라 사람이 「정할 것」에서
-        승인한 판이다 — 페이지가 바뀌어도 승인 전에는 앞에 승인한 판 그대로 · 처음엔 없음(_wiki_rules_seen 이 새 판을 묻는다)."""
+        """지시문에 싣는 늘 지킬 규칙 → (싣는 글, 지문에 쓰는 글 — 둘 다 상한까지 자른 본문이라 상한 뒤만 바뀌면 새 대화를 열지 않는다).
+
+        1.30.0(12-07 사용자 「그냥 8번은 승인 없이 하라는 거였어.」): 지금 규칙 페이지를 사람 승인 없이 그대로 싣는다 — 고치면 다음
+        세션부터 실린다(지문이 바뀌어 새 대화). 12-03 GPT 검토 W9 의 승인한 판(접근 값 폴더의 wiki-rules.json)은 더 읽지 않는다.
+        잠깐 못 읽거나 연결(링크 · junction)이면 앞에 읽은 판을 싣는다 — 읽기 실패로 규칙을 빼지 않는다(12-03 GPT 마지막 확인 R1)."""
         if not self._wiki_enabled():
             return "", ""
-        text = self._rules_approved()["text"]
+        try:
+            raw = self._wiki_rules_page()
+        except OSError:
+            raw = None
+        if raw is None:
+            raw = self._wiki_rules_last or ""
+        else:
+            self._wiki_rules_last = raw
+        text = self._wiki_rules_text(raw) if raw else ""
         return text, text
-
-    def _rules_approved(self, *, fresh: bool = False) -> dict:
-        """사람이 승인한 판 {"sha256", "text"}(접근 값 폴더의 wiki-rules.json — 세션은 못 쓴다). fresh 면 파일을 다시 읽는다."""
-        if self._wiki_rules_ok is None or fresh:
-            from .wiki_setup import approved_rules
-
-            self._wiki_rules_ok = approved_rules(self.paths.root)
-        return self._wiki_rules_ok
 
     @staticmethod
     def _wiki_rules_body(raw: str) -> str:
@@ -2497,7 +2497,7 @@ class Conductor(rea_host.ReaHost):
 
     @classmethod
     def _wiki_rules_text(cls, raw: str) -> str:
-        """규칙 페이지가 지시문에 실릴 꼴 — 본문 앞 3000자(넘으면 줄였다는 줄을 붙인다). 사람에게 승인을 묻는 판이 이 글이다."""
+        """규칙 페이지가 지시문에 실릴 꼴 — 본문 앞 3000자(넘으면 줄였다는 줄을 붙인다)."""
         body = cls._wiki_rules_body(raw)
         return body[:WIKI_RULES_CHARS] + (WIKI_RULES_CUT if len(body) > WIKI_RULES_CHARS else "")
 
@@ -2787,57 +2787,22 @@ class Conductor(rea_host.ReaHost):
             self._clear_notice("wiki-raw")
 
     def _wiki_rules_seen(self, raw: str | None) -> None:
-        """12-03 GPT 검토 W9(총괄 결정): 늘 지킬 규칙 페이지가 사람이 승인한 판과 다르면 사람에게 「정할 것」으로 새 판을 보여 묻는다 —
-        승인한 판만 모든 역할(총괄 포함)의 지시문에 싣는다(_wiki_rules). 같은 판은 다시 묻지 않고(카드가 있거나 거절했다), 승인한 판으로
-        돌아오면 카드를 거둔다. W-추가2: 위키관리자가 없거나 꺼졌거나 멈춰도 돈다 — 카드는 사람에게 간다. raw = 규칙 페이지 글(None =
-        연결이라 보지 않는다)."""
+        """늘 지킬 규칙 페이지가 바뀐 것을 사건 기록에 한 줄 남긴다(wiki.rules_changed). 1.30.0(12-07 사용자 「그냥 8번은 승인 없이 하라는
+        거였어.」): 사람에게 묻거나 알리지 않는다 — 지시문은 _wiki_rules 가 지금 페이지를 싣는다. 처음 본 판은 적어만 두고, 지휘자가
+        꺼진 사이에 바뀐 것은 켤 때 적는다. 위키관리자가 없거나 꺼졌거나 멈춰도 돈다(12-03 GPT 검토 W-추가2). raw = 규칙 페이지 글
+        (None = 못 읽었거나 연결이다 — 빈 판으로 보지 않고 다음에 다시 본다 · 12-03 GPT 마지막 확인 R1)."""
         if raw is None:
             return
-        approved = self._rules_approved(fresh=True)
+        self._wiki_rules_last = raw
         text = self._wiki_rules_text(raw) if raw else ""
-        mark = self._rules_digest(text)
-        card = next((item for item in self._decisions.values()
-                     if item.get("action", {}).get("kind") == "wiki_rules"), None)
-        if mark == approved["sha256"]:
-            if card is not None:                 # 승인한 판으로 돌아왔다 — 물을 것이 없다
-                self._decisions.pop(card["id"], None)
-                self.store.emit("decision.answered", role=card["from"], id=card["id"], question="(규칙이 승인한 판으로 돌아와 거둠) 늘 지킬 규칙")
-                self._touch()
-                self._flush_now()
-            if self._wiki.get("rules_rejected"):
-                self._wiki["rules_rejected"] = ""
-                self._touch()
+        mark = hashlib.sha256(text.encode("utf-8")).hexdigest() if text else ""
+        before = self._wiki.get("rules")
+        if before == mark:
             return
-        if (card is not None and card["action"]["sha256"] == mark) or self._wiki.get("rules_rejected") == (mark or EMPTY_RULES):
-            return
-        old, new = approved["text"].splitlines(), text.splitlines()
-        old_set, new_set = set(old), set(new)
-        gone = [f"- {line}" for line in old if line not in new_set]
-        added = [f"+ {line}" for line in new if line not in old_set]
-        diff = (gone + added)[:60]
-        # 화면은 이 줄들을 그대로 보인다(action.title · action.lines — REA 카드와 같은 꼴) · 승인은 이 카드의 판(sha256 · text)이다
-        lines = ["바뀐 줄(앞에 승인한 판과 견줌 · - 뺌 · + 더함):", *diff,
-                 *([f"… 바뀐 줄 {len(gone) + len(added) - len(diff)}개 더" ] if len(gone) + len(added) > len(diff) else []),
-                 "", "새 판 전체:" if text else "새 판: (규칙 없음)", *new]
-        if text:
-            question = ("늘 지킬 규칙(wiki/pages/늘-지킬-규칙.md)이 바뀌었다 — 이 판을 모든 역할(총괄 포함)의 지시문에 실을까요? "
-                        "승인하기 전에는 앞에 승인한 판을 그대로 싣는다" + ("" if approved["text"] else "(아직 승인한 판이 없다 — 규칙 없음)") + ".")
-        else:
-            question = ("늘 지킬 규칙(wiki/pages/늘-지킬-규칙.md)이 비었다 — 지시문에서 규칙을 모두 뺄까요? "
-                        "승인하기 전에는 앞에 승인한 판을 그대로 싣는다.")
-        action = {"kind": "wiki_rules", "title": "늘 지킬 규칙 새 판", "lines": lines, "sha256": mark, "text": text,
-                  "count": len(new)}
-        result = self._request_action(self.lead_name, question, action)
-        if not result.get("ok"):                 # 기다리는 카드가 많다 — 다음 점검에서 다시 묻는다
-            self._notice("wiki-rules", "warn", "늘 지킬 규칙의 새 판을 사람에게 묻지 못했다(" + str(result.get("error")) + ") — 다음 점검에서 다시 묻는다")
-        else:
-            self._clear_notice("wiki-rules")
-
-    @staticmethod
-    def _rules_digest(text: str) -> str:
-        from .wiki_setup import rules_digest
-
-        return rules_digest(text)
+        self._wiki["rules"] = mark
+        self._touch()
+        if before is not None:
+            self.store.emit("wiki.rules_changed", data={"removed": not mark})
 
     async def _wiki_check(self, *, inline: bool = False) -> None:
         """12-02: 새 원본은 자주 모으고 판단 점검은 바뀐 위키에만 맡긴다.
@@ -2863,7 +2828,7 @@ class Conductor(rea_host.ReaHost):
         # 쌓였다) — 알림은 한 줄 · 묶음은 상한까지 · 원본 넣기도 담당이 돌아올 때 그때의 새것 · 바뀐 것으로 한다.
         waiting = self._wiki_wait(self._workers.get(WIKI_ROLE))
         if waiting:
-            # 12-03 GPT 검토 W-추가2: 담당이 쉬어도 규칙 페이지는 본다 — 바뀐 판은 사람에게 묻는다(담당을 기다리는 것은 넣기 · 맡기기뿐)
+            # 12-03 GPT 검토 W-추가2: 담당이 쉬어도 규칙 페이지는 본다 — 바뀐 판을 사건 기록에 적는다(담당을 기다리는 것은 넣기 · 맡기기뿐)
             try:
                 page = self._wiki_rules_page() if inline else await asyncio.to_thread(self._wiki_rules_page)
             except OSError:
@@ -4332,14 +4297,18 @@ class Conductor(rea_host.ReaHost):
             why = self._attach_error(name, under) or ("under: 팀장 이름을 적는다" if under == "" else "")
             if why:
                 return {"ok": False, "error": why}
+        engine_note, fallback, from_template = "", None, False
         if template is not None:
             from . import library
 
             template = library.role_id(template)
             try:
-                library.load("roles", template)
+                template_meta, _ = library.load("roles", template)
             except library.LibraryError as exc:
                 return {"ok": False, "error": f"{exc} · python -m gaf library list --kind roles 로 찾는다"}
+            if engine is None:                    # 1.30.0: 준 엔진이 앞선다 — 안 줬으면 서랍 글이 권한 엔진
+                engine, fallback, engine_note = self._template_engine(template_meta)
+                from_template = engine is not None
         if not duty and template is None:
             return {"ok": False, "error": "하는 일(duty)을 한 줄 이상 적는다"}
         if engine is not None and not engine_base.selectable(self.engines.get(engine)):     # 시험 전용 엔진은 고르지 못한다(검수 M2)
@@ -4351,6 +4320,8 @@ class Conductor(rea_host.ReaHost):
         if model is not None and model != "":
             model, error, note = self._resolve_model(engine or self.config.defaults["engine"], str(model))
             if error:
+                if from_template:
+                    error += f" — 서랍 글이 {ENGINE_NAMES[engine]}({engine}) 를 권한다. 다른 엔진의 모델이면 engine 을 같이 준다"
                 return {"ok": False, "error": error}
         for key, value in (("model", model), ("effort", effort)):   # 역할 글에 따옴표 없이 적힌다 — 글로 다시 읽히지 않을 값은 폴더를 만들기 전에(검수 M1)
             why = roles_mod.header_value_error(key, value) if value is not None else ""
@@ -4372,7 +4343,7 @@ class Conductor(rea_host.ReaHost):
         try:
             roles_mod.create_role(self.paths, self.config, name, duty=duty, engine=engine, model=model,
                                   effort=effort, write=write, template=template, under=under,
-                                  asked_name=given if name != given else None)
+                                  asked_name=given if name != given else None, fallback=fallback)
         except (RoleError, OSError) as exc:
             return {"ok": False, "error": str(exc)}
         self._reload_roles()
@@ -4381,7 +4352,38 @@ class Conductor(rea_host.ReaHost):
         warning = self._team_overlap(name, shared=like is not _UNSET)
         renamed = f"「{given}」 대신 「{name}」 이름으로 만들었다 — 팀원 이름은 갈래 + 번호" if name != given else ""
         return {"ok": True, "role": name, **({"renamed": renamed} if renamed else {}), **({"note": note} if note else {}),
-                **({"warning": warning} if warning else {})}
+                **({"engine_note": engine_note} if engine_note else {}), **({"warning": warning} if warning else {})}
+
+    def _template_engine(self, meta: dict) -> tuple[str | None, dict | None, str]:
+        """서랍 역할 글이 권하는 엔진(머리말의 선택 칸 engine · fallback) → (만들 엔진 · 옮길 fallback · 결과 줄). 1.30.0 — 12-07 사용자
+        「아니 그러면 GPT 모델로 하면 되지. 역할 하나 만들어 가지고 하면 될 것 같고」: 글 다듬기(roles/humanizer)는 GPT 로 돈다.
+
+        엔진을 따로 주지 않았을 때만 부른다. 그 엔진을 이 PC 에서 고르지 않았으면(설치에서 안 고른 AI · 붙지 않은 엔진) 프로젝트 기본으로
+        두고(None) 결과 줄에 그렇게 적는다. fallback 은 권한 엔진으로 만들 때만, 대체 엔진도 이 PC 에서 고른 것일 때만 옮긴다.
+        설치에서 고른 기록이 없는 PC(옛 설치)는 둘 다 고른 것으로 본다 — roles.create_role 의 총괄 fallback 과 같다."""
+        from . import preferences
+
+        wanted = meta.get("engine")
+        if wanted not in ENGINE_NAMES:
+            return None, None, ""
+        selected = preferences.engines()
+
+        def chosen(name: str) -> bool:
+            return engine_base.selectable(self.engines.get(name)) and (not selected or name in selected)
+
+        label = f"{ENGINE_NAMES[wanted]}({wanted})"
+        if not chosen(wanted):
+            default = self.config.defaults["engine"]
+            return None, None, (f"서랍 글이 권한 엔진 {label}는 이 PC 에서 고르지 않은 AI 라 프로젝트 기본 "
+                                f"{ENGINE_NAMES.get(default, default)}({default})로 만들었다")
+        try:
+            fallback = json.loads(meta.get("fallback") or "null")
+        except ValueError:
+            fallback = None
+        other = fallback.get("engine") if isinstance(fallback, dict) else None
+        if other not in ENGINE_NAMES or other == wanted or not chosen(other):
+            return wanted, None, f"서랍 글이 권한 엔진 {label}로 만들었다"
+        return wanted, fallback, f"서랍 글이 권한 엔진 {label}로 만들었다 — 막히면 {ENGINE_NAMES[other]}({other})로 넘어간다"
 
     def library_take(self, items, *, to=None, sender=None) -> dict:
         """총괄 범위 안에 꺼낸다. 지휘자의 서랍 복사만 원본 보호의 예외다."""
@@ -6913,9 +6915,6 @@ class Conductor(rea_host.ReaHost):
             waiting = self._research_answers.get(decision["id"])
             if waiting is not None:              # 역할의 일이 이 답을 기다린다 — 그 일이 조사 없이 이어 간다
                 waiting.update(done=True, approved=False, answer=answer)
-            if kind == "wiki_rules":             # 12-03 GPT 검토 W9: 거절한 판은 다시 묻지 않는다(앞에 승인한 판을 그대로 싣는다)
-                self._wiki["rules_rejected"] = decision["action"]["sha256"] or EMPTY_RULES
-                self._touch()
             await self._action_say(head + ("거절됐다" if kind == "custom" else "거절") + (f": {answer}" if answer != "거절" else ""))
             return {"ok": True, "id": decision["id"], "approved": False}
         self._notice(f"action:{decision['id']}", "info", f"{word}하는 중 — 끝나면 대화에 적힌다")
@@ -6930,17 +6929,7 @@ class Conductor(rea_host.ReaHost):
         kind = action["kind"]
         word = _action_word(kind)
         try:
-            if kind == "wiki_rules":
-                # 12-03 GPT 검토 W9: 사람이 본 그 판(카드의 글 · 지문)을 접근 값 폴더에 적는다 — 그 뒤 모든 역할의 지시문이 이 판을 싣는다
-                from .wiki_setup import approve_rules
-
-                self._wiki_rules_ok = await asyncio.to_thread(approve_rules, self.paths.root, action["text"])
-                self._wiki["rules_rejected"] = ""
-                self._touch()
-                text = ("늘 지킬 규칙의 새 판을 승인했다 — 다음 일부터 모든 역할(총괄 포함)의 지시문이 이 판을 따른다."
-                        if action["text"] else "늘 지킬 규칙을 지시문에서 모두 뺐다(사람이 승인).")
-                result = {"sha256": action["sha256"], "lines": action["count"]}
-            elif kind == "custom":
+            if kind == "custom":
                 result = self.save_custom(action["scope"], action["role"], action["text"])
                 text = result.get("text") or result["error"]
             elif kind == "tool_request":
@@ -7087,7 +7076,7 @@ class Conductor(rea_host.ReaHost):
                 if found is not None:
                     self._decision_n = max(self._decision_n, int(found.group(1)))
                     kind = item["action"].get("kind") if isinstance(item["action"], dict) else None
-                    if kind == "wiki_rules":     # 12-03 GPT 검토 W9: 지휘자가 다음 점검에서 같은 판을 다시 묻는다 — 사라졌다고 알리지 않는다
+                    if kind == "wiki_rules":     # 1.29.0 까지의 늘 지킬 규칙 카드 — 1.30.0 은 묻지 않으므로 거둔다(사라졌다고 알리지 않는다)
                         continue
                     discarded.append(f"{found.group()} {ACTION_WORDS.get(kind, '청') if isinstance(kind, str) else '청'}")
                 continue
@@ -7124,8 +7113,6 @@ class Conductor(rea_host.ReaHost):
 
     @staticmethod
     def _action_view(action):
-        if action["kind"] == "wiki_rules":       # 12-03 GPT 검토 W9: 화면은 제목 · 줄을 그대로 보인다(REA 카드와 같은 꼴)
-            return {"kind": "wiki_rules", "title": action["title"], "lines": list(action["lines"])}
         if action["kind"] == "tool_request":
             return {"kind": "tool_request", "action": action["action"], "tool": dict(action["tool"]), "why": action["why"]}
         if action["kind"] == "custom":
@@ -9636,7 +9623,7 @@ class Conductor(rea_host.ReaHost):
         parts = [intro]
         if common:
             parts.append(f"[프로젝트 공통 규칙 — team/{COMMON_FILE}]\n{common}")
-        rules = [WIKI_RULES_HEADING + "\n" + wiki_rules] if wiki_rules else []     # 12-03 GPT 검토 W9: 사람이 승인한 판임을 밝힌다
+        rules = [WIKI_RULES_HEADING + "\n" + wiki_rules] if wiki_rules else []     # 12-03 전수 조사 W9: 누가 정리한 글인지 밝힌다
         parts += rules
         parts.append(f"[역할 글 — team/{role.name}/역할.md]\n{role.body.strip()}")
         wiki = [(WIKI_WRITER_INSTRUCTIONS if role.name == WIKI_ROLE else WIKI_INSTRUCTIONS).strip()] if enabled else []
@@ -9647,7 +9634,7 @@ class Conductor(rea_host.ReaHost):
             if wiki_rules_raw:
                 fingerprints["늘 지킬 규칙"] = hashlib.sha256(wiki_rules_raw.encode("utf-8")).hexdigest()
         text = "\n\n".join(parts + wiki + custom + tail)
-        # 12-03 GPT 검토 W9: 규칙의 지문은 사람이 승인한 판의 것이다 — 페이지가 바뀌어도 승인 전에는 지문(이어 갈 대화)이 그대로다
+        # 규칙의 지문은 싣는 글(상한까지)의 것이다 — 고치면 다음 세션은 새 대화다(1.30.0 · 승인을 기다리지 않는다)
         digest_text = text + ("\n[늘 지킬 규칙 지문] " + hashlib.sha256(wiki_rules_raw.encode("utf-8")).hexdigest() if wiki_rules_raw else "")
         if len(text) <= INSTRUCTIONS_MAX:
             return text, digest_text
