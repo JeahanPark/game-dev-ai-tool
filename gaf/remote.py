@@ -215,12 +215,12 @@ class Remote:
 
         파일을 잠그고 한 번에 한다(코드 보기 · 횟수 깎기 · 기기 적기) — 지휘자 여럿이 같이 받아도 횟수를 넘겨 찍어 보지 못한다."""
         if not self.enabled:
-            return None, "원격 접속이 꺼져 있다"
+            return None, "원격 접속이 꺼져 있어요"
         if not self._load().get("pairing"):
             # 낸 코드가 없다 — 파일을 잠그지도 쓰지도 않는다. 이 길은 등록하지 않은 기기(인터넷의 누구나)가 부른다: 요청마다
             # 파일을 쓰면 쏟아붓는 것만으로 지휘자가 느려진다(11-24 검수). 쓰는 것은 코드가 살아 있는 동안의 틀린 시도(다섯 번까지) ·
             # 맞은 시도 · 시간이 지난 코드를 버릴 때 한 번뿐이다.
-            return None, "PC에서 먼저 기기 등록을 시작한다"
+            return None, "PC에서 먼저 기기 등록을 시작해 주세요"
         # 전각 숫자(１２３…)도 같은 숫자로 본다 — 폰의 글자판에 따라 그렇게 들어올 수 있다.
         given = re.sub(r"[\s-]", "", unicodedata.normalize("NFKC", code)) if isinstance(code, str) else ""
         now = self.clock()
@@ -230,21 +230,21 @@ class Remote:
         def attempt(data):
             pairing = data.get("pairing")
             if not pairing:
-                return None, "PC에서 먼저 기기 등록을 시작한다"
+                return None, "PC에서 먼저 기기 등록을 시작해 주세요"
             if now > pairing["until"]:
                 del data["pairing"]
-                return None, "코드의 시간이 지났다 — PC에서 기기 등록을 다시 시작한다"
+                return None, "코드 시간이 지났어요. PC에서 기기 등록을 다시 시작해 주세요"
             if not hmac.compare_digest(_digest(pairing["salt"] + given).encode("ascii"), pairing["hash"].encode("utf-8")):
                 tries = pairing["tries"] - 1
                 if tries <= 0:
                     del data["pairing"]
-                    return None, "코드를 여러 번 틀려서 버렸다 — PC에서 기기 등록을 다시 시작한다"
+                    return None, "코드를 여러 번 틀려서 버렸어요. PC에서 기기 등록을 다시 시작해 주세요"
                 pairing["tries"] = tries
-                return None, f"코드가 맞지 않는다 — {tries}번 더 해 볼 수 있다"
+                return None, f"코드가 맞지 않아요. {tries}번 더 해 볼 수 있어요"
             del data["pairing"]                   # 한 번만 쓴다
             data["devices"] = [d for d in data["devices"] if now - d["created"] <= DEVICE_SECONDS]
             if len(data["devices"]) >= DEVICE_LIMIT:
-                return None, f"기기는 {DEVICE_LIMIT}대까지 등록한다 — 안 쓰는 기기를 끊고 다시 한다"
+                return None, f"기기는 {DEVICE_LIMIT}대까지 등록할 수 있어요. 안 쓰는 기기를 끊고 다시 해 주세요"
             taken = {d["id"] for d in data["devices"]}
             device_id = next(i for i in iter(lambda: "d-" + secrets.token_hex(4), None) if i not in taken)
             data["devices"].append({"id": device_id, "hash": _digest(secret), "name": label,

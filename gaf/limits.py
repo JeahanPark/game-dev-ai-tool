@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import datetime
-import json
 import math
 import os
 import sys
@@ -46,28 +45,6 @@ def from_event(data: dict, now: float, engine: str = "claude") -> Limit:
     resets_at = int(resets_at) if _number(resets_at) is not None else None
     status = "stop" if raw_status == "rejected" else "ok" if pct is not None else "unknown"
     return Limit(engine, window, pct, status, resets_at, now, "rate_event", raw_status)
-
-
-def read_oauth_cache(path: Path | None = None, now: float | None = None) -> Limit | None:
-    path = Path(path) if path is not None else Path.home() / ".claude/context-guard/state/_oauth_usage.json"
-    try:
-        with path.open("r", encoding="utf-8") as stream:
-            observed_at = os.fstat(stream.fileno()).st_mtime
-            raw = json.load(stream)
-        rate = raw["rate"]["seven_day"]
-        if not isinstance(rate, dict):
-            return None
-        # 12-03 전수 조사 L4: 본 때는 캐시의 fetched_at(사용률을 실제로 읽은 때)이다 — 그 캐시를 쓰는 훅은 조회에 실패해도 지난
-        # 사용률을 둔 채 파일을 다시 쓴다. 파일 시각으로 보면 묵은 값이 「더 늦게 본 것」으로 새 관찰을 이겼다. 없거나 틀리면 파일 시각.
-        fetched = raw.get("fetched_at")
-        if type(fetched) in (int, float) and math.isfinite(fetched) and fetched > 0:
-            fetched = fetched / 1000.0 if fetched > 1e11 else float(fetched)
-            observed_at = min(observed_at, fetched)      # 파일을 쓰기 전에 읽었다 — 더 늦은 값은 믿지 않는다
-        data = {**rate, "window": "seven_day"}
-        limit = from_event(data, observed_at)
-        return replace(limit, source="oauth_cache")
-    except (OSError, ValueError, TypeError, KeyError):
-        return None
 
 
 def pick(a: Limit | None, b: Limit | None, now: float, stale: float = 900) -> Limit:
@@ -195,9 +172,9 @@ def set_mode(engine: str, value: str) -> dict[str, str]:
     if os.environ.get("GAF_SESSION"):
         raise PermissionError("한도 모드를 바꾸는 것은 사람이 한다(PC 화면의 설정 · 사람의 터미널) — 세션이 띄운 프로세스에서는 하지 않는다")
     if not isinstance(engine, str) or engine not in MODE_ENGINES:
-        raise ValueError(f"모르는 엔진이다: {engine!r}(쓸 수 있는 것: {' · '.join(MODE_ENGINES)})")
+        raise ValueError(f"모르는 엔진이에요: {engine!r}(쓸 수 있는 것: {' · '.join(MODE_ENGINES)})")
     if not isinstance(value, str) or value not in MODES:
-        raise ValueError(f"모르는 모드다: {value!r}(쓸 수 있는 것: save(아껴 쓰기) · full(끝까지 쓰기))")
+        raise ValueError(f"모르는 모드예요: {value!r}(쓸 수 있는 것: save(아껴 쓰기) · full(끝까지 쓰기))")
     global _mode_seen
     target = run_dir() / MODE_FILE
     with file_lock(target):

@@ -67,9 +67,9 @@ ABSOLUTE_ONLY = ("GHIDRA_INSTALL_DIR", "JAVA_HOME")        # 온전한 경로가
 
 # REA 를 처음 켤 때 사람에게 보이는 법의 선(근거: docs/조사/REA/계획-v1-2026-11-27.md 3절 — 받아 쓰는 사람에게는 그 글이 없으니
 # 같이 실리는 README 의 절을 가리킨다)
-NOTICE = ("돌려 보며 관찰하고 아이디어 · 원리를 참고하는 것은 한국 · EU · 영국의 법이 허락한다.",
-          "남의 게임의 코드를 디컴파일하는 것은 세 곳 모두 호환 목적에만 허락한다 — 그 밖의 쓰임은 쓰는 사람의 책임이다(스토어 약관도 금지한다).",
-          "보호 장치(암호화 · DRM)를 푸는 것과 뽑은 코드 · 에셋을 내 게임에 넣는 것은 하지 않는다. 조문과 근거는 README 의 「게임 뜯어보기」 절에 있다.")
+NOTICE = ("돌려 보며 관찰하고 아이디어 · 원리를 참고하는 것은 한국 · EU · 영국의 법이 허락해요.",
+          "남의 게임의 코드를 디컴파일하는 것은 세 곳 모두 호환 목적일 때만 허락해요. 그 밖의 쓰임은 쓰는 사람의 책임이에요(스토어 약관도 금지해요).",
+          "보호 장치(암호화 · DRM)를 푸는 것과 뽑은 코드 · 에셋을 내 게임에 넣는 것은 하지 않아요. 조문과 근거는 README 의 「게임 뜯어보기」 절에 있어요.")
 
 _VERSION = re.compile(r"v?([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})")
 _RANGE_PART = re.compile(r"(\^|>=)\s*([0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9})")
@@ -294,14 +294,14 @@ def _unzip(data: bytes, dest: Path, top: str) -> str:
         members = archive.infolist()
         bad = next((info.filename for info in members if not _member_ok(info.filename, top)), None)
         if bad is not None:
-            return f"묶음에 제 폴더 밖을 가리키는 이름이 있다({bad[:80]}) — 풀지 않았다"
+            return f"묶음에 제 폴더 밖을 가리키는 이름이 있어서({bad[:80]}) 풀지 않았어요"
         if sum(info.file_size for info in members) > UNPACKED_MAX_BYTES:
-            return "묶음을 풀면 상한보다 크다 — 풀지 않았다"
+            return "묶음을 풀면 상한보다 커서 풀지 않았어요"
         base = dest.resolve()
         for info in members:
             target = (dest / info.filename).resolve()
             if base not in target.parents:
-                return f"묶음에 제 폴더 밖을 가리키는 이름이 있다({info.filename[:80]}) — 풀다 멈췄다"
+                return f"묶음에 제 폴더 밖을 가리키는 이름이 있어서({info.filename[:80]}) 풀다 멈췄어요"
             if info.is_dir():
                 target.mkdir(parents=True, exist_ok=True)
                 continue
@@ -320,19 +320,19 @@ def _untar(data: bytes, dest: Path, top: str, mode: str) -> str:
         total = 0
         for member in members:
             if not _member_ok(member.name, top):
-                return f"묶음에 제 폴더 밖을 가리키는 이름이 있다({member.name[:80]}) — 풀지 않았다"
+                return f"묶음에 제 폴더 밖을 가리키는 이름이 있어서({member.name[:80]}) 풀지 않았어요"
             if member.issym():
                 joined = posixpath.normpath(posixpath.join(posixpath.dirname(member.name), member.linkname))
                 if member.linkname.startswith(("/", "\\")) or not _member_ok(joined, top):
-                    return f"묶음에 제 폴더 밖을 가리키는 연결이 있다({member.name[:80]}) — 풀지 않았다"
+                    return f"묶음에 제 폴더 밖을 가리키는 연결이 있어서({member.name[:80]}) 풀지 않았어요"
             elif member.islnk():
                 if not _member_ok(member.linkname, top):
-                    return f"묶음에 제 폴더 밖을 가리키는 연결이 있다({member.name[:80]}) — 풀지 않았다"
+                    return f"묶음에 제 폴더 밖을 가리키는 연결이 있어서({member.name[:80]}) 풀지 않았어요"
             elif not (member.isfile() or member.isdir()):
-                return f"묶음에 파일 · 폴더가 아닌 것이 있다({member.name[:80]}) — 풀지 않았다"
+                return f"묶음에 파일 · 폴더가 아닌 것이 있어서({member.name[:80]}) 풀지 않았어요"
             total += max(0, member.size)
         if total > UNPACKED_MAX_BYTES:
-            return "묶음을 풀면 상한보다 크다 — 풀지 않았다"
+            return "묶음을 풀면 상한보다 커서 풀지 않았어요"
         archive.extractall(dest, members=members, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
     return ""
 
@@ -345,8 +345,8 @@ def install_node(fetch=None) -> dict:
     """
     name = _archive_name()
     if name is None:
-        return {"ok": False, "path": "", "error": f"이 PC(OS · 칩)에 맞는 Node 묶음을 이 프로그램이 받지 못한다 — 맞는 판({NODE_RANGE} · "
-                                                  f"예: {NODE_VERSION})의 Node 를 nodejs.org 에서 직접 깔고 다시 친다"}
+        return {"ok": False, "path": "", "error": f"이 PC(OS · 칩)에 맞는 Node 묶음을 이 프로그램이 받지 못해요. 맞는 판({NODE_RANGE} · "
+                                                  f"예: {NODE_VERSION})의 Node 를 nodejs.org 에서 직접 깐 뒤 다시 실행해 주세요"}
     stem = name.split(".", 1)[0]
     windows = stem.startswith("win-")
     top = f"node-v{NODE_VERSION}-{stem}"
@@ -359,12 +359,12 @@ def install_node(fetch=None) -> dict:
     try:
         data = (fetch or _fetch)(url)
     except (OSError, ValueError, http.client.HTTPException) as exc:
-        return {"ok": False, "path": "", "error": f"Node 를 받지 못했다({type(exc).__name__}) — 인터넷을 확인하고 다시 친다"}
+        return {"ok": False, "path": "", "error": f"Node 를 받지 못했어요({type(exc).__name__}). 인터넷을 확인하고 다시 실행해 주세요"}
     if not isinstance(data, (bytes, bytearray)) or len(data) > NODE_MAX_BYTES:
-        return {"ok": False, "path": "", "error": "받은 Node 묶음이 상한보다 크거나 꼴이 아니다 — 풀지 않았다"}
+        return {"ok": False, "path": "", "error": "받은 Node 묶음이 상한보다 크거나 꼴이 맞지 않아서 풀지 않았어요"}
     digest = hashlib.sha256(data).hexdigest()
     if not hmac.compare_digest(digest, NODE_SHA256[name]):
-        return {"ok": False, "path": "", "error": f"받은 Node 묶음의 SHA-256 이 nodejs.org 에 적힌 값과 다르다({digest[:12]}…) — 풀지 않고 버렸다"}
+        return {"ok": False, "path": "", "error": f"받은 Node 묶음의 SHA-256 이 nodejs.org 에 적힌 값과 달라서({digest[:12]}…) 풀지 않고 버렸어요"}
     work = None
     try:
         home.mkdir(parents=True, exist_ok=True)
@@ -374,12 +374,12 @@ def install_node(fetch=None) -> dict:
         if problem:
             return {"ok": False, "path": "", "error": problem}
         if not _layout(work / top, windows)[0].is_file():
-            return {"ok": False, "path": "", "error": "받은 묶음에 node 실행 파일이 없다 — 풀어 둔 것을 버렸다"}
+            return {"ok": False, "path": "", "error": "받은 묶음에 node 실행 파일이 없어서 풀어 둔 것을 버렸어요"}
         if final.exists():                      # 실행 파일이 없는 반쪽 — 갈아 놓는다
             shutil.rmtree(final)
         _replace(work / top, final)
     except (OSError, zipfile.BadZipFile, tarfile.TarError, EOFError, ValueError) as exc:
-        return {"ok": False, "path": "", "error": f"Node 를 풀어 놓지 못했다({type(exc).__name__}) — 같은 명령을 다시 친다"}
+        return {"ok": False, "path": "", "error": f"Node 를 풀어 놓지 못했어요({type(exc).__name__}). 같은 명령을 다시 실행해 주세요"}
     finally:
         if work is not None:
             shutil.rmtree(work, ignore_errors=True)
@@ -472,7 +472,7 @@ def install_rea(run=subprocess.run) -> dict:
     """
     found = node()
     if found is None:
-        return {"ok": False, "error": f"맞는 Node 가 없다(REA 가 바라는 판: {NODE_RANGE}) — Node 부터 받는다"}
+        return {"ok": False, "error": f"맞는 Node 가 없어요(REA 가 바라는 판: {NODE_RANGE}). Node 부터 받아야 해요"}
     try:
         return _npm_install(found, run)
     finally:
@@ -487,14 +487,14 @@ def _npm_install(found: dict, run) -> dict:
         done = run(argv, cwd=str(prefix), env=_npm_env(found), stdin=subprocess.DEVNULL, capture_output=True, text=True,
                    encoding="utf-8", errors="replace", timeout=INSTALL_SECONDS, creationflags=_NO_WINDOW)
     except subprocess.TimeoutExpired:
-        return {"ok": False, "error": f"npm 이 {INSTALL_SECONDS // 60}분 안에 끝나지 않았다 — 인터넷을 확인하고 다시 친다"}
+        return {"ok": False, "error": f"npm 이 {INSTALL_SECONDS // 60}분 안에 끝나지 않았어요. 인터넷을 확인하고 다시 실행해 주세요"}
     except OSError as exc:
-        return {"ok": False, "error": f"npm 을 돌리지 못했다({type(exc).__name__})"}
+        return {"ok": False, "error": f"npm 을 실행하지 못했어요({type(exc).__name__})"}
     code = getattr(done, "returncode", 1)
     if code == 0 and rea_entry() is not None:
         return {"ok": True, "error": ""}
     said = "\n".join(part.strip() for part in (getattr(done, "stdout", "") or "", getattr(done, "stderr", "") or "") if part.strip())
-    head = f"npm 이 실패했다(종료 코드 {code})" if code else f"npm 은 끝났으나 {PACKAGE} {VERSION} 의 띄울 스크립트를 찾지 못했다"
+    head = f"npm 이 실패했어요(종료 코드 {code})" if code else f"npm 은 끝났지만 {PACKAGE} {VERSION} 의 띄울 스크립트를 찾지 못했어요"
     return {"ok": False, "error": head + (f" — npm 의 말: {said[-TAIL_CHARS:]}" if said else "")}
 
 
@@ -507,14 +507,14 @@ def _install(say) -> dict:
             return {"ok": False, "node": None, "entry": "", "error": got["error"]}
         found = node()
         if found is None:
-            return {"ok": False, "node": None, "entry": "", "error": "받아 푼 Node 를 찾지 못했다 — 같은 명령을 다시 친다"}
+            return {"ok": False, "node": None, "entry": "", "error": "받아 푼 Node 를 찾지 못했어요. 같은 명령을 다시 실행해 주세요"}
     entry = rea_entry()
     if entry is None:
         say(f"{PACKAGE} {VERSION} — npm 으로 깐다(1분 남짓 걸린다)")
         done = install_rea()
         entry = rea_entry() if done["ok"] else None
         if entry is None:
-            return {"ok": False, "node": found, "entry": "", "error": done["error"] or "깐 REA 를 찾지 못했다"}
+            return {"ok": False, "node": found, "entry": "", "error": done["error"] or "깐 REA 를 찾지 못했어요"}
     return {"ok": True, "node": found, "entry": str(entry), "error": ""}
 
 
@@ -533,9 +533,9 @@ def install(progress=None) -> dict:
         with file_lock(tools_dir() / "rea-install", wait=INSTALL_WAIT):
             return _install(say)
     except TimeoutError:
-        return {"ok": False, "node": None, "entry": "", "error": "다른 곳(지휘자 · 다른 터미널)에서 REA 를 깔고 있다 — 끝난 뒤 다시 친다"}
+        return {"ok": False, "node": None, "entry": "", "error": "다른 곳(지휘자 · 다른 터미널)에서 REA 를 깔고 있어요. 끝난 뒤 다시 실행해 주세요"}
     except OSError as exc:
-        return {"ok": False, "node": None, "entry": "", "error": f"깔 자리를 쓰지 못했다({type(exc).__name__}): {tools_dir()}"}
+        return {"ok": False, "node": None, "entry": "", "error": f"깔 자리를 쓰지 못했어요({type(exc).__name__}): {tools_dir()}"}
 
 
 def install_plan(data: dict | None = None) -> list[str]:
@@ -548,11 +548,11 @@ def install_plan(data: dict | None = None) -> list[str]:
     installed = (data.get("rea") or {}).get("installed") if isinstance(data, dict) else rea_entry() is not None
     need = []
     if found is None:
-        need.append(f"Node {NODE_VERSION} — nodejs.org 에서 받는다(약 36MB · 이 프로그램의 자리에만 푼다 · PC 의 Node 는 그대로)"
-                    if _archive_name() else f"Node — 이 PC(OS · 칩)에 맞는 묶음이 없어 받지 못한다 · {NODE_RANGE} 에 드는 판을 직접 깐다")
+        need.append(f"Node {NODE_VERSION} — nodejs.org 에서 받아요(약 36MB · 이 프로그램의 자리에만 풀고 PC 의 Node 는 그대로 둬요)"
+                    if _archive_name() else f"Node — 이 PC(OS · 칩)에 맞는 묶음이 없어서 받지 못해요. {NODE_RANGE} 에 드는 판을 직접 깔아 주세요")
     if not installed:
-        need.append(f"{PACKAGE} {VERSION} — npm 저장소(registry.npmjs.org)에서 받아 깐다(MIT · 깐 뒤 약 328MB · 1분 남짓)")
-        need.append("그 가운데 Frida(REA 의 선택 부품 · LGPL-2.0 과 wxWindows 예외 · 약 140MB) — 깔 때 GitHub 에서 미리 지은 파일(약 50MB)을 받는다")
+        need.append(f"{PACKAGE} {VERSION} — npm 저장소(registry.npmjs.org)에서 받아 깔아요(MIT · 깐 뒤 약 328MB · 1분 남짓)")
+        need.append("그 가운데 Frida(REA 의 선택 부품 · LGPL-2.0 과 wxWindows 예외 · 약 140MB) — 깔 때 GitHub 에서 미리 지은 파일(약 50MB)을 받아요")
     return need
 
 

@@ -36,12 +36,12 @@ PUBLIC_OPEN_SECONDS = 5
 DOOR_SECONDS = 2.0                                      # 문지기가 도는 간격(초) — 빈 앞문을 잡고, 공개 길이 꺼지면 문을 닫는다
 ROUTE_SECONDS = 2.0                                     # 넘길 뒷문의 포트를 쥐고 있는 시간(초) — 요청마다 문 파일을 읽지 않는다
 FORWARD_IDLE = 300                                      # 넘긴 요청의 답이 이만큼 조용하면 끊는다(이벤트 흐름은 25초마다 한 줄이 온다)
-GONE = "꺼져 있거나 목록에 없는 프로젝트다 — 프로젝트 목록에서 다시 고른다"
-UNANSWERED = "그 프로젝트가 답하지 못했다 — 잠시 뒤 다시 한다"
-DOOR_BUSY = "공개 문 포트를 열지 못했다 — 다른 프로그램이 쓰는지 확인한다"
+GONE = "꺼져 있거나 목록에 없는 프로젝트예요. 프로젝트 목록에서 다시 골라 주세요"
+UNANSWERED = "그 프로젝트가 답하지 못했어요. 잠시 뒤 다시 해 주세요"
+DOOR_BUSY = "공개 문 포트를 열지 못했어요. 다른 프로그램이 쓰고 있는지 확인해 주세요"
 # 12-03 전수 조사 S4(GPT 검토 뒤): 앞문을 쥔 다른 프로그램 쪽으로 남은 공개 넘김을 못 껐을 때
-UNDO_FAILED = "공개 길을 되돌리지 못했다 — 공개 주소가 그 포트를 쥔 다른 프로그램에 닿을 수 있다(1분마다 다시 끈다)"
-UNDO_UNSURE = ("공개 길 기록(public-route.json)을 지금 읽지 못한다 — 마지막으로 본 것만 보인다(못 지운 공개 넘김이 더 있을 수 있다 · "
+UNDO_FAILED = "공개 길을 되돌리지 못했어요. 공개 주소가 그 포트를 쥔 프로그램에 닿을 수 있어요(1분마다 다시 꺼요)"
+UNDO_UNSURE = ("공개 길 기록(public-route.json)을 지금 읽지 못해요. 마지막으로 본 것만 보여요(못 지운 공개 넘김이 더 있을 수 있어요 · "
                "확인: tailscale funnel status)")
 UNDO_NOTICE = "remote:public-undo"                      # PC 화면에만(원격 기기는 끌 수 없다) · 다시 지우는 때는 remote_ops.UNDO_RETRY
 # 1.28.2(12-03 사고): 공개 길 기록은 켜짐인데 진짜 Tailscale 에 그 넘김이 없거나 다르다 — 지휘자는 알리기만 한다(스스로 다시 걸지 않는다:
@@ -133,14 +133,14 @@ def _json(data) -> bytes:
 
 def _number(value: str, name: str) -> int:
     if not re.fullmatch(r"[0-9]{1,18}", value):
-        raise RequestError(400, f"{name}는 0 이상의 정수여야 한다")
+        raise RequestError(400, f"{name}는 0 이상의 정수여야 해요")
     return int(value)
 
 
 def _text(data: dict, name: str, default="") -> str:
     value = data.get(name, default)
     if not isinstance(value, str):
-        raise RequestError(400, f"{name}는 글이어야 한다")
+        raise RequestError(400, f"{name}는 글이어야 해요")
     return value
 
 
@@ -262,7 +262,7 @@ class Server:
             if old and old != port and old not in self._homes:
                 await self._close_front(old)
             if not port:
-                return {"ok": False, "error": "공개 문 포트가 없다"}
+                return {"ok": False, "error": "공개 문 포트가 없어요"}
             if port in self._fronts or await self._open_front(port):
                 return {"ok": True}
             if doors.front_held(port):
@@ -473,14 +473,14 @@ class Server:
             left = [item for item in self._undo_seen
                     if not (item.get("on") and any(row["serve"] == item["https"] and row["public_port"] == item["target"] for row in rows))]
             ways = [f"{item['https']} → 127.0.0.1:{item['target']}"
-                    + (f"({remote_ops.STOPPED} — 확인: tailscale funnel status · 기록 거두기: 원격 끄기)" if item.get("stopped")
+                    + (f"({remote_ops.STOPPED}. 확인: tailscale funnel status · 기록 거두기: 원격 끄기)" if item.get("stopped")
                        else f"({remote_ops.by_hand(item['https'])})") for item in left]
             # 12-03 마지막 확인 S4-7: 되돌리기로 하고 아직 못 끝낸 것(잠금 · 목록 · 기록을 못 쥐었다)은 이 지휘자의 메모리에 쥐고 있다 —
             # 끝났는지 모르면 남긴다(적어 둔 것과 같은 넘김이면 한 번만 보인다)
             for expect in self._undo_wanted.values():
                 if not any(item["https"] == expect.get("https") and item["target"] == expect.get("target") for item in left):
-                    ways.append(f"아직 못 지운 공개 넘김 {expect.get('https')} → 127.0.0.1:{expect.get('target')} — 사람이 "
-                                f"`tailscale funnel --https={expect.get('https')} off`(문지기가 다시 한다)")
+                    ways.append(f"아직 못 지운 공개 넘김 {expect.get('https')} → 127.0.0.1:{expect.get('target')}. "
+                                f"`tailscale funnel --https={expect.get('https')} off` 로 꺼요(문지기도 다시 해요)")
             parts = [UNDO_FAILED + " · " + " · ".join(ways)] if ways else []
             if seen is None:
                 parts.append(UNDO_UNSURE)
@@ -515,12 +515,12 @@ class Server:
             # 1.28.3: 알림이 가리키는 길이 실제로 있어야 한다 — 켜져 있으면 화면에 켜기 단추가 없고, `--public` 없는 remote on 은 사설망
             # 길이라 공개 줄이 있으면 거절된다(1.28.2 의 글이 그 둘을 가리켰다). 화면의 단추는 넘김이 비었을 때만 보인다(_remote_view)
             port = f" --funnel-port {https}" if https != tailnet.FUNNEL_PORTS[0] else ""
-            c._notice(ROUTE_NOTICE, "warn", f"공개 길이 켜진 것으로 적혀 있는데 Tailscale 에 그 넘김({https} → 127.0.0.1:{target})이 없다 — "
-                      "폰 · 다른 PC 에서 열리지 않는다. 다시 걸려면 PC 화면 설정 「원격」의 「공개 길 다시 걸기」, 또는 "
+            c._notice(ROUTE_NOTICE, "warn", f"공개 길이 켜진 것으로 적혀 있는데 Tailscale 에 그 넘김({https} → 127.0.0.1:{target})이 없어요. "
+                      "폰 · 다른 PC 에서 안 열려요. 설정 「원격」의 「공개 길 다시 걸기」를 누르거나 이 명령을 쓰세요: "
                       f"`python -m gaf remote on --public --root \"{self.app.paths.root}\"{port}`")
         elif state == "changed":
             c._notice(ROUTE_NOTICE, "warn", f"공개 길이 켜진 것으로 적혀 있는데 Tailscale 의 {https} 설정이 gaf 가 건 넘김(→ 127.0.0.1:"
-                      f"{target})과 다르다 — 건드리지 않았다(확인: tailscale funnel status · 다시 걸려면 원격 끄기 뒤 켜기)")
+                      f"{target})과 달라서 건드리지 않았어요(확인: tailscale funnel status · 다시 걸려면 원격을 껐다 켜세요)")
         elif state in ("ok", "none", "reapplied"):
             c._clear_notice(ROUTE_NOTICE)
 
@@ -607,7 +607,7 @@ class Server:
 
     def _accept(self, reader, writer) -> None:
         if len(self._clients) >= 64:
-            body = _json({"ok": False, "error": "연결이 많다 — 잠시 뒤 다시 한다"})
+            body = _json({"ok": False, "error": "연결이 많아요. 잠시 뒤 다시 해 주세요"})
             # 11-12 QA 결함-16: Windows의 RST로 503이 사라지지 않게 요청을 비우되 거절 태스크는 32개까지만 둔다.
             if len(self._refusals) >= 32:
                 with contextlib.suppress(Exception):
@@ -699,50 +699,50 @@ class Server:
         try:
             block = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), PUBLIC_HEADER_SECONDS if public else 10)
         except asyncio.LimitOverrunError:
-            raise RequestError(431, "요청 머리가 너무 크다") from None
+            raise RequestError(431, "요청 머리가 너무 커요") from None
         except asyncio.IncompleteReadError:
-            raise RequestError(400, "요청 머리가 끊겼다") from None
+            raise RequestError(400, "요청 머리가 끊겼어요") from None
         except asyncio.TimeoutError:
-            raise RequestError(408, "요청 머리를 기다리는 시간이 지났다") from None
+            raise RequestError(408, "요청 머리를 기다리는 시간이 지났어요") from None
         if len(block) > HEADER_LIMIT:
-            raise RequestError(431, "요청 머리가 너무 크다")
+            raise RequestError(431, "요청 머리가 너무 커요")
         lines = block[:-4].decode("iso-8859-1").split("\r\n")
         parts = lines[0].split(" ")
         if len(parts) != 3 or parts[2] != "HTTP/1.1" or not re.fullmatch(r"[A-Z]+", parts[0]):
-            raise RequestError(400, "요청 줄이 잘못됐다")
+            raise RequestError(400, "요청 줄이 잘못됐어요")
         method, target, _ = parts
         if response is not None:
             response["method"] = method
         if not target.startswith("/") or target.startswith("//") or "#" in target:
-            raise RequestError(400, "요청 주소가 잘못됐다")
+            raise RequestError(400, "요청 주소가 잘못됐어요")
         headers = {}
         if response is not None:
             response["headers"] = headers
         for line in lines[1:]:
             name, separator, value = line.partition(":")
             if not separator or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name):
-                raise RequestError(400, "요청 머리가 잘못됐다")
+                raise RequestError(400, "요청 머리가 잘못됐어요")
             name, value = name.lower(), value.strip(" \t")
             if name in headers or any(ord(c) < 32 and c != "\t" for c in value):
-                raise RequestError(400, "요청 머리가 겹치거나 잘못됐다")
+                raise RequestError(400, "요청 머리가 겹치거나 잘못됐어요")
             headers[name] = value
         host = headers.get("host")
         local = not public and host in (f"127.0.0.1:{self.port}", f"localhost:{self.port}")
         if not local and not self.remote.allows_host(host):
-            raise RequestError(403, "허용하지 않은 Host다")
+            raise RequestError(403, "허용하지 않은 Host예요")
         if public:
             try:
                 hostname = (urlsplit("//" + host).hostname or "").rstrip(".")
             except ValueError:
-                raise RequestError(403, "허용하지 않은 Host다") from None
+                raise RequestError(403, "허용하지 않은 Host예요") from None
             # 공개 길은 PC 하나의 것이다(1.12.0) — 어느 프로젝트에서 켰든 켜져 있으면 들이고, 꺼지면 모든 지휘자가 바로 막는다.
             if not self._doors() or hostname in ("127.0.0.1", "localhost", "::1"):
-                raise RequestError(403, "공개 문으로 들일 수 없는 요청이다")
+                raise RequestError(403, "공개 문으로 들일 수 없는 요청이에요")
         try:
             url = urlsplit(target)
             query = parse_qs(url.query, keep_blank_values=True, max_num_fields=100)
         except ValueError:
-            raise RequestError(400, "요청 주소가 잘못됐다") from None
+            raise RequestError(400, "요청 주소가 잘못됐어요") from None
         path = url.path
         peer = {"remote": not local, "user": "", "device": None, "public": public}
         if local:
@@ -753,40 +753,40 @@ class Server:
                 peer["key"] = any(hmac.compare_digest(value.encode("utf-8"), self.key.encode("utf-8")) for value in candidates)
                 # 12-03 전수 조사 S12: 표를 접근 값으로 바꾸는 길만 접근 값 없이 들인다(표 내기는 그 길 안에서 접근 값을 본다)
                 if not peer["key"] and path != "/api/app/ticket":
-                    raise RequestError(403, "접근 값이 맞지 않는다")
+                    raise RequestError(403, "접근 값이 맞지 않아요")
             if method == "POST" and headers.get("origin") not in (
                     None, f"http://127.0.0.1:{self.port}", f"http://localhost:{self.port}"):
-                raise RequestError(403, "허용하지 않은 Origin이다")
+                raise RequestError(403, "허용하지 않은 Origin이에요")
         else:
             self._admit_remote(method, path, headers, host, peer)
         if method == "POST" and headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
-            raise RequestError(415, "Content-Type은 application/json이어야 한다")
+            raise RequestError(415, "Content-Type은 application/json이어야 해요")
         if "transfer-encoding" in headers:
-            raise RequestError(400, "본문은 Content-Length로 보낸다")
+            raise RequestError(400, "본문은 Content-Length로 보내 주세요")
         length = _number(headers.get("content-length", "0"), "Content-Length")
         unregistered = peer["remote"] and peer["device"] is None
         if unregistered and length > PUBLIC_OPEN_BODY:
-            raise RequestError(413, "등록 전 본문은 4096바이트까지 보낸다")
+            raise RequestError(413, "등록 전 본문은 4096바이트까지만 보낼 수 있어요")
         if length > BODY_LIMIT:
-            raise RequestError(413, "본문은 48MB까지 보낸다")
+            raise RequestError(413, "본문은 48MB까지만 보낼 수 있어요")
         if path not in ROUTES:
-            raise RequestError(404, "없는 길이다")
+            raise RequestError(404, "없는 길이에요")
         if method not in ROUTES[path].split():
-            raise RequestError(405, "이 길에 쓸 수 없는 메서드다")
+            raise RequestError(405, "이 길에 쓸 수 없는 메서드예요")
         try:
             body = await asyncio.wait_for(reader.readexactly(length), PUBLIC_OPEN_SECONDS if unregistered else 60) if length else b""
         except asyncio.IncompleteReadError:
-            raise RequestError(400, "본문이 끊겼다") from None
+            raise RequestError(400, "본문이 끊겼어요") from None
         except asyncio.TimeoutError:
-            raise RequestError(408, "본문을 기다리는 시간이 지났다") from None
+            raise RequestError(408, "본문을 기다리는 시간이 지났어요") from None
         data = {}
         if method == "POST" and (body or path != "/api/shutdown"):
             try:
                 data = json.loads(body.decode("utf-8"), parse_constant=_bad_constant)
             except (ValueError, UnicodeError, RecursionError):
-                raise RequestError(400, "JSON을 읽을 수 없다") from None
+                raise RequestError(400, "JSON을 읽을 수 없어요") from None
             if not isinstance(data, dict):
-                raise RequestError(400, "JSON은 객체여야 한다")
+                raise RequestError(400, "JSON은 객체여야 해요")
         if public and response is not None:
             response["raw"] = (block, body)          # 다른 프로젝트로 넘길 때 받은 그대로 보낸다(_forward)
         return method, path, query, headers, data, peer
@@ -799,17 +799,17 @@ class Server:
         """
         user = self.remote.user(headers)
         if user is None:
-            raise RequestError(403, "원격으로 들일 수 없는 요청이다")
+            raise RequestError(403, "원격으로 들일 수 없는 요청이에요")
         if path in LOCAL_ONLY:
-            raise RequestError(403, "이 일은 PC에서 한다")
+            raise RequestError(403, "이 일은 PC에서만 할 수 있어요")
         if method == "POST" and headers.get("origin") not in (f"http://{host}", f"https://{host}"):
-            raise RequestError(403, "허용하지 않은 Origin이다")
+            raise RequestError(403, "허용하지 않은 Origin이에요")
         peer["user"] = user
         peer["device"] = self.remote.device(headers.get("cookie", ""))
         if (method, path) in REMOTE_OPEN:
             return
         if peer["device"] is None:
-            raise RequestError(401, "등록하지 않은 기기다", pair=True)
+            raise RequestError(401, "등록하지 않은 기기예요", pair=True)
 
     def _door_of(self, ident: str) -> int:
         """그 표의 프로젝트가 떠 있으면 뒷문 포트(없으면 0).
@@ -925,7 +925,7 @@ class Server:
                 response.pop("raw", None)            # 여기서 답한다 — 큰 몸을 쥐고 있지 않는다
             if path.startswith("/api/") and not getattr(self.app.conductor, "started", True):
                 # serve 는 포트를 먼저 잡고(세션에 줄 GAF_PORT) 지휘자를 켠다 — 그 사이에 온 요청
-                raise RequestError(503, "지휘자가 뜨는 중이거나 꺼지는 중이다 — 잠시 뒤 다시 한다")
+                raise RequestError(503, "지휘자가 켜지는 중이거나 꺼지는 중이에요. 잠시 뒤 다시 해 주세요")
             if path == "/api/stream":
                 after = _number(headers.get("last-event-id", query.get("after", ["0"])[0]), "after")
                 sent = True
@@ -943,7 +943,7 @@ class Server:
                 with file.open("rb") as source:
                     size = os.fstat(source.fileno()).st_size
                     if size > FILE_LIMIT:
-                        raise RequestError(413, "파일은 50MB까지 볼 수 있다")
+                        raise RequestError(413, "파일은 50MB까지 볼 수 있어요")
                     status, start, length = 200, 0, size
                     extra = {"Accept-Ranges": "bytes"}
                     match = re.fullmatch(r"bytes=([0-9]*)-([0-9]*)", headers.get("range", ""))
@@ -1032,7 +1032,7 @@ class Server:
                 self.app.store.emit("error", message="뷰어 요청 처리 중 서버 안의 오류")
             if not sent and not response.get("relayed"):
                 with contextlib.suppress(ConnectionError, OSError, asyncio.TimeoutError):
-                    await send(500, {"ok": False, "error": "서버 안의 오류"})
+                    await send(500, {"ok": False, "error": "서버 안에서 오류가 났어요"})
         finally:
             (self._public_writers if public else self._writers).discard(writer)
             writer.close()
@@ -1042,21 +1042,21 @@ class Server:
     async def _pair(self, writer, headers, data, peer) -> None:
         """원격 화면에서 넣은 등록 코드가 맞으면 그 기기에 쿠키를 준다. PC 화면에는 새 기기를 알린다."""
         if not peer["remote"]:
-            raise RequestError(400, "기기 등록은 원격으로 연 화면에서 한다")
+            raise RequestError(400, "기기 등록은 원격으로 연 화면에서 해 주세요")
         value, error = self.remote.pair(_text(data, "code"), name=_text(data, "name"), user=peer["user"])
         if value is None:
             if error.startswith("코드를 여러 번 틀려서"):
                 with contextlib.suppress(Exception):
                     self.app.store.emit("remote", data={"action": "code_burned"})
-                    self.app.conductor._notice("remote:code", "warn", "원격 기기 등록 코드를 여러 번 틀렸다(코드는 버렸다) — "
-                                               "내가 한 것이 아니면 터미널에서 python -m gaf remote off 로 닫는다")
+                    self.app.conductor._notice("remote:code", "warn", "원격 기기 등록 코드를 여러 번 틀려서 코드를 버렸어요. "
+                                               "직접 한 게 아니면 터미널에서 python -m gaf remote off 로 닫으세요")
             raise RequestError(403, error)
         device_id = value.partition(".")[0]
         name = next((d["name"] for d in self.remote.devices() if d["id"] == device_id), "기기")
         with contextlib.suppress(Exception):
             self.app.store.emit("remote", data={"action": "paired", "device": device_id, "name": name})
             self.app.conductor._notice(f"remote:{device_id}", "warn",
-                                       f"원격 기기를 새로 등록했다: {name} — 모르는 기기면 「설정 → 원격 기기」에서 끊는다")
+                                       f"원격 기기를 새로 등록했어요: {name}. 모르는 기기면 「설정 → 원격 기기」에서 끊어요")
         secure = peer["public"] or headers.get("x-forwarded-proto", "").strip().lower() == "https"
         await self._send(writer, 200, {"ok": True}, extra={"Set-Cookie": self.remote.cookie(value, secure=secure)})
 
@@ -1074,29 +1074,29 @@ class Server:
         entries = projects.read_entries()                # 모르면 None(12-03 확인 S7)
         if method == "POST":
             if peer["remote"]:
-                raise RequestError(403, "이 일은 PC에서 한다")
+                raise RequestError(403, "이 일은 PC에서만 할 수 있어요")
             asked = [name for name in ("open", "add", "pick", "forget", "seen") if name in data]
             if len(asked) != 1:
-                raise RequestError(400, "open · add · pick · forget · seen 가운데 하나를 적는다")
+                raise RequestError(400, "open · add · pick · forget · seen 가운데 하나를 적어 주세요")
             if asked == ["seen"]:
                 if data["seen"] is not True:
-                    raise RequestError(400, "seen은 true여야 한다")
+                    raise RequestError(400, "seen은 true여야 해요")
                 await asyncio.to_thread(self._viewed)
                 return {"ok": True}
             if asked == ["pick"]:
                 return await self._pick_folder(data, peer.get("gone"))
             if entries is None:
                 # 12-03 확인 S7: 목록을 모르면 켜기 · 더하기 · 빼기를 「목록에 없다」 · 「겹치지 않는다」로 보지 않고 멈춘다
-                raise RequestError(503, projects.UNKNOWN + " — 잠시 뒤 다시 한다")
+                raise RequestError(503, projects.UNKNOWN + ". 잠시 뒤 다시 해 주세요")
             if asked == ["add"]:
                 return await self._add_project(data["add"], [entry["root"] for entry in entries] + [str(here)])
             if asked == ["forget"]:
                 return await self._forget_project(_text(data, "forget"), entries)
             wanted = _text(data, "open")
             if not wanted:
-                raise RequestError(400, "open에 켤 프로젝트의 폴더를 적는다")
+                raise RequestError(400, "open에 켤 프로젝트의 폴더를 적어 주세요")
             if self._listed(wanted, entries) is None:
-                raise RequestError(404, "목록에 없는 프로젝트다")
+                raise RequestError(404, "목록에 없는 프로젝트예요")
             record, error, _ = await asyncio.to_thread(launch.start, Path(wanted))
             if record is None:
                 raise RequestError(400, error)
@@ -1146,16 +1146,16 @@ class Server:
 
         기다리던 화면이 닫히거나(연결이 끊긴다) 지휘자가 꺼지면 창도 닫는다 — 남겨 두면 그동안 「폴더 고르기」가 막힌다."""
         if data["pick"] is not True:
-            raise RequestError(400, "pick은 true여야 한다")
+            raise RequestError(400, "pick은 true여야 해요")
         start = _text(data, "start")
         if self._picking:
-            raise RequestError(409, "폴더 선택 창이 이미 떠 있다 — PC 화면에서 고르거나 닫는다")
+            raise RequestError(409, "폴더 선택 창이 이미 떠 있어요. PC 화면에서 고르거나 닫아 주세요")
         self._picking = True
         picking = asyncio.ensure_future(pickfolder.choose(start))
         try:
             while not (await asyncio.wait({picking}, timeout=.5))[0]:
                 if gone is not None and gone():
-                    raise RequestError(400, "화면이 닫혀 폴더 선택 창을 닫았다")
+                    raise RequestError(400, "화면이 닫혀서 폴더 선택 창도 닫았어요")
             return {"ok": True, "folder": picking.result()}
         except pickfolder.PickError as error:
             raise RequestError(400, str(error)) from None
@@ -1168,7 +1168,7 @@ class Server:
 
     async def _add_project(self, spec, listed=None) -> dict:
         if not isinstance(spec, dict):
-            raise RequestError(400, "add는 folder 또는 parent · name을 적은 객체여야 한다")
+            raise RequestError(400, "add는 folder 또는 parent · name을 적은 객체여야 해요")
         folder, parent, name = (_text(spec, key) for key in ("folder", "parent", "name"))
         async with self._project_lock:
             try:
@@ -1179,17 +1179,17 @@ class Server:
                 raise RequestError(400, str(error)) from None
             record, error, _ = await asyncio.to_thread(launch.start, root)
         if record is None:
-            raise RequestError(400, "프로젝트는 목록에 더했지만 켜지 못했다 — 목록의 「켜기」로 다시 한다: " + error)
+            raise RequestError(400, "프로젝트는 목록에 더했지만 켜지 못했어요. 목록의 「켜기」로 다시 해 주세요: " + error)
         return {"ok": True, "url": record["url"], "made": made}
 
     async def _forget_project(self, folder: str, entries: list[dict]) -> dict:
         entry = self._listed(folder, entries) if folder else None
         if entry is None:
-            raise RequestError(404, "목록에 없는 프로젝트다")
+            raise RequestError(404, "목록에 없는 프로젝트예요")
         if os.path.normcase(str(Path(entry["root"]).resolve())) == os.path.normcase(str(self.app.paths.root.resolve())):
-            raise RequestError(400, "지금 연 프로젝트는 빼지 않는다")
+            raise RequestError(400, "지금 연 프로젝트는 뺄 수 없어요")
         if (await asyncio.to_thread(projects.overview, entry))["running"]:
-            raise RequestError(400, "떠 있는 프로젝트는 빼지 않는다 — 먼저 그 프로젝트의 설정에서 프로그램을 끈다")
+            raise RequestError(400, "켜져 있는 프로젝트는 뺄 수 없어요. 먼저 그 프로젝트의 설정에서 프로그램을 꺼 주세요")
         if entry["serve"]:
             # 이 줄이 원격으로 여는 포트와 「우리가 건 넘김」을 기억한다 — 빼면 `gaf remote off` 가 그 넘김을 끄지 못해 남는다.
             raise RequestError(400, projects.REMOTE_OPEN.format(root=entry["root"]))
@@ -1198,7 +1198,7 @@ class Server:
         except projects.RemoteOpen as error:         # 12-03 확인 S8-1: 그 사이 원격을 켰다 — 잠금 아래에서 다시 본 값으로 거절한다
             raise RequestError(400, str(error)) from None
         except OSError:                              # 목록을 못 읽었다 · 잠겼다 — 빼지 않았다(C10)
-            raise RequestError(503, projects.UNKNOWN + " — 목록에서 빼지 않았다(잠시 뒤 다시 한다)") from None
+            raise RequestError(503, projects.UNKNOWN + ". 그래서 목록에서 빼지 않았어요(잠시 뒤 다시 해 주세요)") from None
         return {"ok": True}
 
     def _viewed(self) -> None:
@@ -1272,23 +1272,23 @@ class Server:
             if "stream" in data:
                 sid, at = data["stream"], data.get("at")
                 if not isinstance(sid, str) or not STREAM_ID.fullmatch(sid):
-                    raise RequestError(400, "stream 꼴이 맞지 않는다 — 영문 · 숫자 · _ · - 8~64자")
+                    raise RequestError(400, "stream 꼴이 맞지 않아요. 영문 · 숫자 · _ · - 로 8~64자여야 해요")
                 if type(at) is not int or at < 0:
-                    raise RequestError(400, "at 은 음이 아닌 정수여야 한다")
+                    raise RequestError(400, "at 은 음이 아닌 정수여야 해요")
                 for flag in ("final", "cancel"):
                     if flag in data and type(data[flag]) is not bool:
-                        raise RequestError(400, flag + " 은 bool이어야 한다")
+                        raise RequestError(400, flag + " 은 bool이어야 해요")
                 try:
                     encoded = data.get("chunk", "" if data.get("cancel") else None)
                     if not isinstance(encoded, str):
                         raise ValueError
                     chunk = base64.b64decode(encoded, validate=True)
                 except (ValueError, binascii.Error):
-                    raise RequestError(400, "소리 덩이의 base64를 읽지 못했다") from None
+                    raise RequestError(400, "소리 덩이의 base64를 읽지 못했어요") from None
                 # 12-03 전수 조사 S22: 덩이마다(이벤트 루프에서) 준비 · 키 파일을 두 번씩 새로 보지 않는다 — 첫 덩이 · 마지막 · 거둘 때만
                 fresh = at == 0 or data.get("final") is True or data.get("cancel") is True
                 if not self._voice_ready(refresh=fresh):
-                    raise RequestError(503, "이 PC에 음성 인식이 깔려 있지 않다 — python -m gaf voice setup")
+                    raise RequestError(503, "이 PC에 음성 인식이 깔려 있지 않아요. python -m gaf voice setup 으로 깔아 주세요")
                 return self._voice_note(await self.dictation.stream(
                     sid, at, chunk, final=data.get("final", False), cancel=data.get("cancel", False),
                     language=data.get("language", "ko")))
@@ -1298,14 +1298,14 @@ class Server:
                     raise ValueError
                 audio = base64.b64decode(encoded, validate=True)
             except (ValueError, binascii.Error):
-                raise RequestError(400, "소리를 읽지 못했다") from None
+                raise RequestError(400, "소리를 읽지 못했어요") from None
             if len(audio) > WAV_MAX_BYTES:
-                raise RequestError(413, "소리가 너무 크다 — 10MB까지 받는다")
+                raise RequestError(413, "소리가 너무 커요. 10MB까지 받아요")
             if not self._voice_ready(refresh=True):
-                raise RequestError(503, "이 PC에 음성 인식이 깔려 있지 않다 — python -m gaf voice setup")
+                raise RequestError(503, "이 PC에 음성 인식이 깔려 있지 않아요. python -m gaf voice setup 으로 깔아 주세요")
             result = self._voice_note(await self.dictation.transcribe(audio, data.get("language", "ko")))
             if not result.get("ok"):
-                raise RequestError(400, str(result.get("error") or "소리를 글로 바꾸지 못했다"))
+                raise RequestError(400, str(result.get("error") or "소리를 글로 바꾸지 못했어요"))
             return {"ok": True, "text": result["text"]}
         except BaseException:
             self._voice_ready(refresh=True)              # 12-03 전수 조사 S22: 끝난 뒤 새로 보기는 오류 때만(늘 하던 것)
@@ -1316,7 +1316,7 @@ class Server:
         if isinstance(result, dict) and result.get("note"):
             result = dict(result)
             self.app.conductor._notice("voice-gpt", "warn",
-                                       "GPT 받아쓰기가 안 돼 이 PC 의 음성 인식으로 받아썼다: " + str(result.pop("note")))
+                                       "GPT 받아쓰기가 안 돼서 이 PC 음성 인식으로 받아썼어요: " + str(result.pop("note")))
         return result
 
     async def _voice_key(self, data) -> dict:
@@ -1333,24 +1333,24 @@ class Server:
             key = data["key"].strip()
             try:
                 if len(key) < 20 or re.search(r"\s", key):
-                    raise cloudvoice.CloudError("API 키의 꼴이 아니다 — OpenAI 에서 만든 키를 그대로 붙여 넣는다")
+                    raise cloudvoice.CloudError("API 키 꼴이 아니에요. OpenAI 에서 만든 키를 그대로 붙여 넣어 주세요")
                 await asyncio.to_thread(cloudvoice.check_key, key)
                 await asyncio.to_thread(cloudvoice.save_key, key)
             except cloudvoice.CloudError as error:
                 raise RequestError(400, str(error)) from None
             self.app.conductor._clear_notice("voice-gpt")
         else:
-            raise RequestError(400, "key(글) 또는 clear: true 가운데 하나를 적는다")
+            raise RequestError(400, "key(글) 또는 clear: true 가운데 하나를 적어 주세요")
         self._voice_ready(refresh=True)
         return {"ok": True, "gpt": self._voice_source()}
 
     async def _remote_control(self, data):
         action = data.get("action")
         if action not in ("on", "off"):
-            raise RequestError(400, "action은 on 또는 off여야 한다")
+            raise RequestError(400, "action은 on 또는 off여야 해요")
         port = data.get("funnel_port")
         if "funnel_port" in data and (type(port) is not int or port not in tailnet.FUNNEL_PORTS):
-            raise RequestError(400, "공개 포트는 443 · 8443 · 10000 가운데 하나여야 한다")
+            raise RequestError(400, "공개 포트는 443 · 8443 · 10000 가운데 하나여야 해요")
         async with self._remote_lock:
             if action == "on":
                 for front in [front for front, held in self._undo_wanted.items() if held.get("human")]:
@@ -1374,9 +1374,9 @@ class Server:
                             self._undo_wanted[front] = expect
                         self.public_port = 0
                         await self.close_public()
-                        said = ("공개 길이 그 사이 바뀌어 되돌리지 않았다" if undone.get("skipped") else
-                                "공개 길을 되돌리는 중이다 — 다른 곳이 공개 길을 바꾸고 있어 문지기가 잠시 뒤 다시 한다" if undone.get("busy") else
-                                "공개 길을 되돌렸다(껐다) — 다시 켜면 비어 있는 포트를 고른다" if undone["ok"] else UNDO_FAILED)
+                        said = ("공개 길이 그 사이 바뀌어서 되돌리지 않았어요" if undone.get("skipped") else
+                                "공개 길을 되돌리는 중이에요. 다른 곳에서 공개 길을 바꾸고 있어서 문지기가 잠시 뒤 다시 해요" if undone.get("busy") else
+                                "공개 길을 되돌렸어요(껐어요). 다시 켜면 비어 있는 포트를 골라요" if undone["ok"] else UNDO_FAILED)
                         result = {**result, "ok": False, "address": "",
                                   "lines": [opened["error"], said, *([undone["warn"]] if undone.get("warn") else [])]}
             else:
@@ -1435,9 +1435,9 @@ class Server:
             try:
                 address = remote_ops.address_of(self.app.paths)
             except remote_ops.Unknown:                   # 12-03 확인 S7: 목록을 모른다 — 「꺼져 있다」로 보지 않는다
-                raise RequestError(503, projects.UNKNOWN + " — 잠시 뒤 다시 한다") from None
+                raise RequestError(503, projects.UNKNOWN + ". 잠시 뒤 다시 해 주세요") from None
             if not address:
-                raise RequestError(400, "원격 접속이 꺼져 있다")
+                raise RequestError(400, "원격 접속이 꺼져 있어요")
             from .vendor.qrcodegen import QrCode
 
             code = QrCode.encode_text(address, QrCode.Ecc.MEDIUM)
@@ -1466,17 +1466,17 @@ class Server:
         if method == "GET" and path in ("/api/role", "/api/task"):
             result = c.role_detail(query.get("name", [""])[0]) if path == "/api/role" else c.task(query.get("id", [""])[0])
             if result is None:
-                raise RequestError(404, "없는 역할 또는 일이다")
+                raise RequestError(404, "없는 역할이거나 없는 일이에요")
             return result
         if path == "/api/job":
             result = c.job_output(query.get("id", [""])[0], _number(query.get("lines", ["40"])[0], "lines"))
             if result is None:
-                raise RequestError(404, "없는 배경 일이다")
+                raise RequestError(404, "없는 배경 일이에요")
             return result
         if path == "/api/job/stop":
             result = await c.job_stop(_text(data, "id"), by=None)
             if not result["ok"]:
-                raise RequestError(404, "없는 배경 일이다")
+                raise RequestError(404, "없는 배경 일이에요")
             return result
         if path == "/api/say":
             self._require_login(c.config.lead_role, peer)
@@ -1489,7 +1489,7 @@ class Server:
         if path == "/api/decide":
             answers = data.get("answers")
             if not isinstance(answers, dict) or not all(isinstance(v, str) for v in answers.values()):
-                raise RequestError(400, "answers는 {질문: 답 글}이어야 한다")
+                raise RequestError(400, "answers는 {질문: 답 글}이어야 해요")
             return await c.decide(_text(data, "id"), answers)
         if path == "/api/stop":
             role = _text(data, "role").strip()
@@ -1508,7 +1508,7 @@ class Server:
                 options = {k: _text(data, k) for k in ("engine", "model", "effort", "template", "under") if k in data}
                 write = data.get("write")
                 if write is not None and (not isinstance(write, list) or not all(isinstance(p, str) for p in write)):
-                    raise RequestError(400, "write는 글 목록이어야 한다")
+                    raise RequestError(400, "write는 글 목록이어야 해요")
                 return c.new_role(name, duty=_text(data, "duty"), write=write, **options)
             if action in ("off", "on"):
                 return c.set_role_off(name, action == "off")
@@ -1516,17 +1516,17 @@ class Server:
                 return await c.reset_role(name)
             if action == "model":               # 사람이 화면에서 그 역할의 모델 · 세기를 바꾼다(빈 글 = 엔진 기본 — 11-24)
                 if "target" in data and data["target"] != "fallback":
-                    raise RequestError(400, "target 은 fallback 또는 생략이어야 한다")
+                    raise RequestError(400, "target 은 fallback 또는 생략이어야 해요")
                 return c.set_role_model(name, _text(data, "model"), _text(data, "effort"),
                                         engine=_text(data, "engine") if "engine" in data else None, target=data.get("target"))
-            raise RequestError(400, "action은 new · off · on · reset · model 중 하나다")
+            raise RequestError(400, "action은 new · off · on · reset · model 중 하나여야 해요")
         if path == "/api/outside":
             return self._outside(c, data)
         if path == "/api/limits":
             return await self._limit_mode(c, data)
         if path == "/api/notices":
             if data.get("clear") is not True:
-                raise RequestError(400, "clear: true를 보낸다")
+                raise RequestError(400, "clear: true를 보내 주세요")
             c.clear_notices(remote=peer["remote"])
             return {"ok": True}
         if path == "/api/projects":
@@ -1538,7 +1538,7 @@ class Server:
         if path == "/api/talk":
             name = query.get("role", [""])[0]
             if name not in c.roles:
-                raise RequestError(404, "없는 역할이다")
+                raise RequestError(404, "없는 역할이에요")
             marks = {key: _number(query[key][0], key) for key in ("after", "before") if key in query}
             limit = min(500, _number(query.get("limit", ["200"])[0], "limit"))
             return {"rows": store.read_talk(name, limit=limit, **marks), "last": store.talk_count(name)}
@@ -1547,7 +1547,7 @@ class Server:
             if name:                                    # 역할을 주면 그 역할의 쓰기 범위 안에서 바뀐 것만(총괄이면 전부)
                 role = c.roles.get(name)
                 if role is None:
-                    raise RequestError(404, "없는 역할이다")
+                    raise RequestError(404, "없는 역할이에요")
                 if not role.lead:
                     globs = list(role.write)
             listed = await asyncio.to_thread(changes.listing, self.app.paths.root, globs=globs)
@@ -1555,7 +1555,7 @@ class Server:
         if path == "/api/change":
             found = await asyncio.to_thread(changes.file_diff, self.app.paths.root, query.get("path", [""])[0])
             if found is None:
-                raise RequestError(404, "바뀐 파일이 아니다")
+                raise RequestError(404, "바뀐 파일이 아니에요")
             return found
         if path == "/api/send":
             self._require_login(_text(data, "to"), peer)
@@ -1568,14 +1568,14 @@ class Server:
         if path == "/api/pair/start":
             started = self.remote.start_pairing()
             if started is None:
-                raise RequestError(400, "원격 접속이 꺼져 있다 — PC의 「설정 → 원격 기기 → 폰 · 웹에서 쓰기 켜기」를 누른다")
+                raise RequestError(400, "원격 접속이 꺼져 있어요. PC의 「설정 → 원격 기기 → 폰 · 웹에서 쓰기 켜기」를 눌러 주세요")
             return {"ok": True, **started}
         if path == "/api/devices":
             if method == "GET":
                 return {"devices": self.remote.devices()}
             device_id = _text(data, "forget")
             if not self.remote.forget(device_id):
-                raise RequestError(404, "없는 기기다")
+                raise RequestError(404, "없는 기기예요")
             for writer, owner in tuple(self._device_streams.items()):
                 if owner == device_id:
                     writer.close()                          # 12-03 전수 조사 S3: 끊은 기기의 열린 이벤트 흐름도 닫는다
@@ -1589,7 +1589,7 @@ class Server:
             if data.get("release") is True and set(data) == {"release"}:
                 return c.update_release()
             if data.get("hold") is not True or set(data) - {"hold", "to", "lease", "then"}:
-                raise RequestError(400, "hold: true 또는 release: true 가운데 하나를 적는다")
+                raise RequestError(400, "hold: true 또는 release: true 가운데 하나를 적어 주세요")
             try:
                 return c.update_hold(data.get("to", ""), lease=data.get("lease"), then=data.get("then", ""))
             except (ValueError, TypeError, OverflowError) as exc:
@@ -1597,14 +1597,14 @@ class Server:
         if path == "/api/shutdown":
             if_ready = data.get("if_ready", False)
             if type(if_ready) is not bool:
-                raise RequestError(400, "if_ready는 bool이어야 한다")
+                raise RequestError(400, "if_ready는 bool이어야 해요")
             if if_ready:
                 update = c.update_view()
                 if not update["ready"]:
                     return {"stopped": False, "update": update}
             if_idle = data.get("if_idle", False)
             if not isinstance(if_idle, bool):
-                raise RequestError(400, "if_idle은 bool이어야 한다")
+                raise RequestError(400, "if_idle은 bool이어야 해요")
             busy = c.busy_view()
             if if_idle and not busy["idle"]:
                 return {"ok": True, "stopped": False, "busy": busy}
@@ -1613,14 +1613,14 @@ class Server:
                         cut={"turns": len(busy.get("turns") or ()), "queued": busy.get("queued") or 0,
                              "jobs": len(busy.get("jobs") or ())})
             return {"ok": True, "stopped": True, "cut": busy}
-        raise RequestError(404, "없는 길이다")
+        raise RequestError(404, "없는 길이에요")
 
     def _require_login(self, target, peer):
         c = self.app.conductor
         if c.login_needed(target):
             name = "GPT" if c.roles[target].engine == "codex" else "Claude"
-            raise RequestError(409, "PC 화면에서 로그인해야 한다" if peer["remote"] else
-                               f"먼저 {name} 로그인을 한다 — 화면 위의 「로그인」 단추")
+            raise RequestError(409, "PC 화면에서 로그인해야 해요" if peer["remote"] else
+                               f"먼저 {name} 로그인을 해 주세요(화면 위 「로그인」 단추)")
 
     async def _login(self, data):
         c = self.app.conductor
@@ -1628,32 +1628,32 @@ class Server:
         engine = _text(data, "add" if add else "engine")
         check = data.get("check", False)
         if engine not in preferences.ENGINES or getattr(c.engines.get(engine), "test_only", False):
-            raise RequestError(400, "고를 수 없는 AI다")
+            raise RequestError(400, "고를 수 없는 AI예요")
         if type(check) is not bool or (add and ("engine" in data or "check" in data)):
-            raise RequestError(400, "AI 하나의 로그인 · 다시 확인 · 추가 가운데 하나를 청한다")
+            raise RequestError(400, "AI 하나의 로그인 · 다시 확인 · 추가 가운데 하나만 청해 주세요")
         async with self._login_lock:
             if add:
                 if engine in preferences.engines():
-                    raise RequestError(400, "이미 고른 AI다")
+                    raise RequestError(400, "이미 고른 AI예요")
             elif check:
                 # 다시 확인은 쓰는 AI 모두의 상태를 새로 읽는 것이다 — 아직 쓰지 않는 AI 의 줄에서 눌러도(「이 AI 도 쓰기」의
                 # 설치 창이 끝나기 전) 오류로 답하지 않고, 설치가 끝난 뒤에 누르면 그 AI 의 줄이 생긴다.
                 return {"ok": True, "login": await c.refresh_logins()}
             elif engine not in c.login_targets():
-                raise RequestError(400, "이 PC나 프로젝트에서 고른 AI가 아니다")
+                raise RequestError(400, "이 PC나 프로젝트에서 고른 AI가 아니에요")
             previous = self._login_windows.get(engine)
             if previous is not None and previous.poll() is None:
-                raise RequestError(409, "이미 로그인 창이 떠 있다")
+                raise RequestError(409, "이미 로그인 창이 떠 있어요")
             before = ""
             if not add:
                 await c.refresh_logins()
                 before = c.login_view()["engines"][engine]["status"]
                 if before == "missing":
-                    raise RequestError(409, "부품이나 CLI가 없다 — 설치.cmd 를 다시 돌린다")
+                    raise RequestError(409, "부품이나 CLI가 없어요. 설치.cmd 를 다시 실행해 주세요")
             try:
                 process = launch.login_window(engine, add=add)
             except (OSError, ValueError):
-                raise RequestError(500, "창을 열지 못했다 — 잠시 뒤 다시 한다") from None
+                raise RequestError(500, "창을 열지 못했어요. 잠시 뒤 다시 해 주세요") from None
             self._login_windows[engine] = process
             if not add:
                 task = asyncio.create_task(self._watch_login(engine, process, before), name="gaf-login-" + engine)
@@ -1696,22 +1696,22 @@ class Server:
             raise RequestError(400, too_long(text.strip()))
         images = data.get("images", [])
         if not isinstance(images, list) or len(images) > 4:
-            raise RequestError(400, "그림은 4장까지 보낸다")
+            raise RequestError(400, "그림은 4장까지 보낼 수 있어요")
         decoded = []
         for entry in images:
             if not isinstance(entry, dict):
-                raise RequestError(400, "그림은 이름과 base64 자료로 보낸다")
+                raise RequestError(400, "그림은 이름과 base64 자료로 보내 주세요")
             name, value = _text(entry, "name"), _text(entry, "data")
             if Path(name).suffix.lower() not in IMAGE_TYPES:
-                raise RequestError(400, "그림 확장자는 png · jpg · jpeg · gif · webp만 쓴다")
+                raise RequestError(400, "그림 확장자는 png · jpg · jpeg · gif · webp만 쓸 수 있어요")
             if len(value) > ((IMAGE_LIMIT + 2) // 3) * 4:
-                raise RequestError(400, "그림은 장당 8MB까지 보낸다")
+                raise RequestError(400, "그림은 장당 8MB까지 보낼 수 있어요")
             try:
                 content = base64.b64decode(value, validate=True)
             except (ValueError, binascii.Error):
-                raise RequestError(400, "그림의 base64 자료가 잘못됐다") from None
+                raise RequestError(400, "그림의 base64 자료가 잘못됐어요") from None
             if len(content) > IMAGE_LIMIT:
-                raise RequestError(400, "그림은 장당 8MB까지 보낸다")
+                raise RequestError(400, "그림은 장당 8MB까지 보낼 수 있어요")
             # 긴 이름도 확장자를 잃지 않게 끝의 확장자는 따로 남긴다.
             suffix = Path(name).suffix.lower()
             stem = re.sub(r"[^A-Za-z0-9가-힣ㄱ-ㅎㅏ-ㅣ._-]", "", name[:-len(suffix)])
@@ -1753,22 +1753,22 @@ class Server:
         for key, limit in (("approve", OUTSIDE_MAX), ("revoke", OUTSIDE_MAX), ("unpair", outside.NAMES_MAX), ("undeclare", outside.NAMES_MAX)):
             value = data.get(key, [])
             if not isinstance(value, list) or len(value) > limit or not all(isinstance(item, str) and item.strip() for item in value):
-                raise RequestError(400, f"{key}: 글의 목록이어야 한다({limit}개까지)")
+                raise RequestError(400, f"{key}: 글의 목록이어야 해요({limit}개까지)")
             lists[key] = value
         for key in ("pair", "declare"):                  # pair = {이름: 이 PC 의 폴더} · declare = {이름: 설명}
             value = data.get(key, {})
             if (not isinstance(value, dict) or len(value) > outside.NAMES_MAX
                     or not all(isinstance(name, str) and isinstance(item, str) for name, item in value.items())):
-                raise RequestError(400, f"{key}: 이름 → 글의 객체여야 한다({outside.NAMES_MAX}개까지)")
+                raise RequestError(400, f"{key}: 이름 → 글의 객체여야 해요({outside.NAMES_MAX}개까지)")
             maps[key] = value
         if not any(lists.values()) and not any(maps.values()):
-            raise RequestError(400, "approve · revoke · pair · unpair · declare · undeclare 가운데 하나를 적는다")
+            raise RequestError(400, "approve · revoke · pair · unpair · declare · undeclare 가운데 하나를 적어 주세요")
         try:
             view = c.outside_change(**lists, **maps)
         except outside.OutsideError as exc:
             raise RequestError(400, str(exc)) from None
         except OSError as exc:
-            raise RequestError(500, f"적지 못했다: {type(exc).__name__}") from None
+            raise RequestError(500, f"적지 못했어요: {type(exc).__name__}") from None
         return {"ok": True, "outside": view}
 
     @staticmethod
@@ -1779,7 +1779,7 @@ class Server:
         같은 줄에 둔다(원격 기기는 상태의 모드를 보기만 한다). 세션은 접근 값이 없어 이 길을 못 부르고 총괄 명령에도 없다 — 하는 쪽
         (limits.set_mode)도 세션이 띄운 프로세스면 거절한다. 이 지휘자는 바로 따르고, 다른 프로젝트의 지휘자는 다음 점검(1분 안)에 따른다."""
         if set(data) != {"engine", "mode"} or not all(isinstance(value, str) for value in data.values()):
-            raise RequestError(400, "engine(claude · codex)과 mode(save · full) 둘만 적는다")
+            raise RequestError(400, "engine(claude · codex)과 mode(save · full) 둘만 적어 주세요")
         try:
             rows = await asyncio.to_thread(limits_mod.set_mode, data["engine"], data["mode"])
         except ValueError as exc:
@@ -1787,7 +1787,7 @@ class Server:
         except PermissionError as exc:
             raise RequestError(403, str(exc)) from None
         except OSError as exc:
-            raise RequestError(500, f"적지 못했다: {type(exc).__name__}") from None
+            raise RequestError(500, f"적지 못했어요: {type(exc).__name__}") from None
         c.limit_mode_changed()
         return {"ok": True, "mode": rows}
 
@@ -1795,12 +1795,12 @@ class Server:
         try:
             return self._resolve_file(value)
         except (OSError, ValueError, RuntimeError):
-            raise RequestError(404, "없는 파일이다") from None
+            raise RequestError(404, "없는 파일이에요") from None
 
     def _resolve_file(self, value):
         relative = value.replace("\\", "/")
         if not relative or Path(relative).is_absolute() or PureWindowsPath(relative).drive or "\x00" in relative:
-            raise RequestError(404, "없는 파일이다")
+            raise RequestError(404, "없는 파일이에요")
         root = self.app.paths.root.resolve()
         if relative.startswith(("uploads/", ".gaf/uploads/")):
             base = self.app.paths.uploads.resolve()
@@ -1812,9 +1812,9 @@ class Server:
             allowed = candidate.is_relative_to(root) and any(
                 entry.get("path") == value for entry in self.app.conductor.artifacts())
         if not allowed or candidate.suffix.lower() not in FILE_TYPES or not candidate.is_file():
-            raise RequestError(404, "없는 파일이다")
+            raise RequestError(404, "없는 파일이에요")
         if candidate.stat().st_size > FILE_LIMIT:
-            raise RequestError(413, "파일은 50MB까지 볼 수 있다")
+            raise RequestError(413, "파일은 50MB까지 볼 수 있어요")
         return candidate
 
     def _app_ticket(self, data, peer):
@@ -1823,14 +1823,14 @@ class Server:
 
         {"issue": true} 접근 값으로 표를 낸다(TICKET_SECONDS · 한 번) · {"redeem": 표} 표를 접근 값으로 바꾼다 — 둘 다 PC 에서만."""
         if peer["remote"]:
-            raise RequestError(403, "이 일은 PC에서 한다")
+            raise RequestError(403, "이 일은 PC에서만 할 수 있어요")
         now = monotonic()
         tickets = self._tickets
         for ticket in [ticket for ticket, until in tickets.items() if until <= now]:
             del tickets[ticket]
         if set(data) == {"issue"} and data["issue"] is True:
             if not peer.get("key"):
-                raise RequestError(403, "접근 값이 맞지 않는다")
+                raise RequestError(403, "접근 값이 맞지 않아요")
             while len(tickets) >= 16:                            # 쓰지 않은 표가 쌓이지 않게 오래된 것부터 버린다
                 del tickets[next(iter(tickets))]
             ticket = secrets.token_urlsafe(24)
@@ -1838,22 +1838,22 @@ class Server:
             return {"ok": True, "ticket": ticket}
         if set(data) == {"redeem"} and isinstance(data["redeem"], str):
             if tickets.pop(data["redeem"], None) is None:
-                raise RequestError(403, "표가 맞지 않거나 지났다 — 바탕화면 아이콘으로 다시 연다")
+                raise RequestError(403, "표가 맞지 않거나 시간이 지났어요. 바탕화면 아이콘으로 다시 열어 주세요")
             return {"ok": True, "key": self.key}
-        raise RequestError(400, "issue: true 또는 redeem: 표 가운데 하나를 적는다")
+        raise RequestError(400, "issue: true 또는 redeem: 표 가운데 하나를 적어 주세요")
 
     def _app_show(self, data, peer):
         if peer["remote"]:
-            raise RequestError(403, "이 일은 PC에서 한다")
+            raise RequestError(403, "이 일은 PC에서만 할 수 있어요")
         wanted = None
         if "root" in data:
             wanted = _text(data, "root")
             listed = projects.read_entries()
             if listed is None:                           # 12-03 확인 S7: 목록을 모른다 — 「목록에 없다」로 보지 않는다
-                raise RequestError(503, projects.UNKNOWN + " — 잠시 뒤 다시 한다")
+                raise RequestError(503, projects.UNKNOWN + ". 잠시 뒤 다시 해 주세요")
             entry = self._listed(wanted, listed) if wanted else None
             if entry is None:
-                raise RequestError(404, "목록에 없는 프로젝트다")
+                raise RequestError(404, "목록에 없는 프로젝트예요")
             wanted = entry["root"]
         queues = [queue for queue, (reader, writer) in self._app_streams.items()
                   if not reader.at_eof() and not writer.is_closing()]

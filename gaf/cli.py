@@ -597,8 +597,8 @@ def _rea(args):
         print("REA 를 이 PC 에서 껐다 — 깐 것은 그대로 둔다(다시 켜기: python -m gaf rea on)")
         return 0
     need = rea_setup.install_plan()
-    print("REA 를 이 PC 에서 켠다(이 PC 의 모든 프로젝트 · 게임마다 묻지 않는다).")
-    print("받을 것:" if need else "받을 것: 없음(이미 깔려 있다)")
+    print("REA 를 이 PC 에서 켜요(이 PC 의 모든 프로젝트 · 게임마다 묻지 않아요).")
+    print("받을 것:" if need else "받을 것: 없음(이미 깔려 있어요)")
     for line in need:
         print(f"  · {line}")
     print("알아 둘 것:")
@@ -788,8 +788,8 @@ async def _serve_locked(paths, port, starting):
     saved = projects.read_entries()
     if saved is None and port is None and not app.config.server["port"]:
         # 12-03 확인 S7: 목록을 모르면 정해 둔 포트도 모른다 — 빈 번호로 띄우되 알린다(「정해 둔 것 없음」으로 굳히지 않는다)
-        print(projects.UNKNOWN + " — 이 PC 에 정해 둔 포트를 몰라 빈 번호로 띄운다(원격 길이 그 포트로 넘기면 닿지 않는다 · 다음에 켤 때 "
-              "다시 본다)", file=sys.stderr, flush=True)
+        print(projects.UNKNOWN + " — 이 PC 에 정해 둔 포트를 몰라 빈 번호로 띄워요(원격 길이 그 포트로 넘기면 닿지 않아요 · 다음에 켤 때 "
+              "다시 봐요)", file=sys.stderr, flush=True)
     saved_port = (projects.row_of(paths.root, saved or []) or {}).get("port", 0)
     server = Server(app, port=(app.config.server["port"] or saved_port) if port is None else port,
                     dictation=Dictation(env_key=voice_key, words=lambda: [app.config.project, *app.conductor.roles]))
@@ -913,7 +913,7 @@ def _other_roots(paths) -> list[str]:
     try:
         rows = projects.known_entries()
     except Unknown:
-        raise outside.OutsideError(projects.UNKNOWN + " — 다른 프로젝트와 겹치는지 몰라 쓰지 않는다(잠시 뒤 다시 한다)") from None
+        raise outside.OutsideError(projects.UNKNOWN + " — 다른 프로젝트와 겹치는지 몰라 쓰지 않아요(잠시 뒤 다시 해 주세요)") from None
     return [row["root"] for row in rows if os.path.normcase(str(Path(row["root"]).resolve())) != mine]
 
 
@@ -933,10 +933,10 @@ def _outside_names(paths, args):
         except ConfigError as error:
             return _fail(str(error))
         if outside.name_key(name) not in declared:
-            return _fail(f"{outside.UNDECLARED}: {name} — python -m gaf outside declare {name} 로 적는다")
+            return _fail(f"{outside.UNDECLARED}: {name} — python -m gaf outside declare {name} 로 적어 주세요")
         folder = next((value for have, value in outside.pairs(paths.root).items() if outside.name_key(have) == outside.name_key(name)), "")
         if not folder:
-            return _fail(f"{outside.UNPAIRED}: {name} — python -m gaf outside pair {name} <폴더> 로 고른다")
+            return _fail(f"{outside.UNPAIRED}: {name} — python -m gaf outside pair {name} <폴더> 로 골라 주세요")
         try:
             why = outside.pair_problem(folder, paths.root, others=_other_roots(paths))[1]
         except outside.OutsideError as error:        # 목록을 모른다(확인 S7) — 겹치는지 몰라 내주지 않는다
@@ -963,7 +963,7 @@ def _outside_names(paths, args):
                 return _fail("이름과 폴더를 적는다 — python -m gaf outside pair <이름> <폴더>")
             name, folder = values
             if not outside.name_error(name) and outside.name_key(name) not in {outside.name_key(have) for have in load_config(paths).folders}:
-                return _fail(f"{outside.UNDECLARED}: {name} — 먼저 python -m gaf outside declare {name} 로 적는다")
+                return _fail(f"{outside.UNDECLARED}: {name} — 먼저 python -m gaf outside declare {name} 로 적어 주세요")
             left = outside.pair(paths.root, name, folder, others=_other_roots(paths))
             real = next(value for have, value in left.items() if outside.name_key(have) == outside.name_key(name))
             print(f"골랐다 — @{name} = {real}(이 PC · 이 프로젝트 — 그 폴더를 이 이름으로 쓰는 것의 승인이다). {tail}")
@@ -1004,7 +1004,7 @@ def _outside(paths, args):
             print(f"오류: {error} — 아무것도 승인하지 않았다", file=sys.stderr)
             return 1
         others = []                                  # 보기만 — 겹침은 다 보지 못했다고 알린다
-        print(f"알림: {projects.UNKNOWN} — 다른 프로젝트와 겹치는지는 보지 못했다", file=sys.stderr)
+        print(f"알림: {projects.UNKNOWN} — 다른 프로젝트와 겹치는지는 보지 못했어요", file=sys.stderr)
     places = outside.Places(paths.root, others)
     rows: dict[str, dict] = {}
     pairs = outside.pairs(paths.root)
@@ -1478,7 +1478,7 @@ def _update_install(tag, *, install, current, entries, read_server, api, git, st
             listed = entries()
         except Unknown:
             # 12-03 확인 S7: 목록을 모르면 켜져 있는 지휘자를 모른다 — 「없다」로 보고 붙잡지 않은 채 올리지 않는다
-            print(projects.UNKNOWN + " — 켜져 있는 프로젝트를 몰라 아무것도 붙잡지 않고 올리지 않았다(잠시 뒤 다시 한다)", file=sys.stderr)
+            print(projects.UNKNOWN + " — 켜져 있는 프로젝트를 몰라 아무것도 붙잡지 않고 올리지 않았어요(잠시 뒤 다시 해 주세요)", file=sys.stderr)
             return 1
         for entry in listed:
             record = read_server(Paths(Path(entry["root"])))
@@ -1702,7 +1702,7 @@ def _list_unknown() -> bool:
     """이 PC 의 프로젝트 목록을 모르면 알리고 True — 「열 프로젝트가 없다」로 보이지 않는다(12-03 확인 S7)."""
     if projects.read_entries() is not None:
         return False
-    text = projects.UNKNOWN + " — 잠시 뒤 다시 연다"
+    text = projects.UNKNOWN + " — 잠시 뒤 다시 열어 주세요"
     if sys.stderr is None:                          # 창 없는 실행(pythonw)에는 글을 찍을 곳이 없다
         desktop.message_box(desktop.APP_NAME, text)
     else:
@@ -1718,7 +1718,7 @@ def _projects(args):
             print(str(error), file=sys.stderr)
             return 1
         except OSError:                              # 12-03 확인 S7: 목록을 못 읽었다 · 잠겼다 — 빼지 않았다(C10 — 덮어쓰지 않는다)
-            print(projects.UNKNOWN + " — 목록에서 빼지 않았다(잠시 뒤 다시 한다)", file=sys.stderr)
+            print(projects.UNKNOWN + " — 목록에서 빼지 않았어요(잠시 뒤 다시 해 주세요)", file=sys.stderr)
             return 1
         if gone:
             print(f"목록에서 뺐다: {args.folder} (프로젝트 폴더는 그대로다)")
@@ -1727,7 +1727,7 @@ def _projects(args):
         return 1
     rows = projects.read_entries()
     if rows is None:                                 # 확인 S7: 「적어 둔 프로젝트가 없다」로 보이지 않는다
-        print(projects.UNKNOWN + " — 잠시 뒤 다시 본다", file=sys.stderr)
+        print(projects.UNKNOWN + " — 잠시 뒤 다시 봐 주세요", file=sys.stderr)
         return 1
     print(projects.table([projects.overview(entry) for entry in rows]))
     return 0
@@ -1773,7 +1773,7 @@ def _private_on(args, paths):
     try:
         rows = projects.known_entries()
     except Unknown:
-        print(projects.UNKNOWN + " — 공개 길이 켜져 있는지 몰라 사설망 길을 켜지 않았다(잠시 뒤 다시 한다)", file=sys.stderr)
+        print(projects.UNKNOWN + " — 공개 길이 켜져 있는지 몰라 사설망 길을 켜지 않았어요(잠시 뒤 다시 해 주세요)", file=sys.stderr)
         return 1
     if any(row["public"] for row in rows):
         print(remote_ops.MIXED_ROUTES, file=sys.stderr)
@@ -1804,7 +1804,7 @@ def _private_on(args, paths):
         rows = None
     row = projects.row_of(paths.root, rows) if rows is not None else None
     if row is None:
-        print(projects.UNKNOWN + " — 이 프로젝트를 목록에 적지 못해 사설망 길을 켜지 않았다(잠시 뒤 다시 한다)", file=sys.stderr)
+        print(projects.UNKNOWN + " — 이 프로젝트를 목록에 적지 못해 사설망 길을 켜지 않았어요(잠시 뒤 다시 해 주세요)", file=sys.stderr)
         return 1
     port = config.server["port"] or row["port"] or _fixed_port(paths.root, rows=rows)
     serve_port = args.serve_port or port
@@ -1879,7 +1879,7 @@ def _private_off_locked(paths, after) -> int:
     try:
         rows = projects.known_entries()
     except Unknown:
-        print(projects.UNKNOWN + " — 사설망 길은 건드리지 않았다(다시: python -m gaf remote off)", file=sys.stderr)
+        print(projects.UNKNOWN + " — 사설망 길은 건드리지 않았어요(다시: python -m gaf remote off)", file=sys.stderr)
         return 1
     row = projects.row_of(paths.root, rows) or {}
     if row.get("public"):
@@ -1914,7 +1914,7 @@ def _private_off_locked(paths, after) -> int:
     try:
         left = sum(1 for entry in projects.known_entries() if entry["serve"])
     except Unknown:                                  # 이 줄은 닫았다 — 다른 프로젝트가 열려 있는지 몰라 원격 문은 그대로 둔다
-        print("이 프로젝트를 원격에서 닫았다 — " + projects.UNKNOWN + "(다른 프로젝트가 열려 있는지 몰라 원격 문은 그대로 두었다)")
+        print("이 프로젝트를 원격에서 닫았어요 — " + projects.UNKNOWN + "(다른 프로젝트가 열려 있는지 몰라 원격 문은 그대로 두었어요)")
         return 0
     if left:
         print(f"이 프로젝트를 원격에서 닫았다 — 다른 프로젝트 {left}개는 열려 있다")
@@ -1960,7 +1960,7 @@ def _remote_status(args, paths, action):
     try:
         rows = projects.known_entries()
     except Unknown:                                  # 확인 S7: 「사설망」 · 「열지 않았다」로 보이지 않는다
-        print(projects.UNKNOWN + " — 공개 길인지 사설망 길인지 몰라 주소를 보이지 않는다(확인: tailscale funnel status · "
+        print(projects.UNKNOWN + " — 공개 길인지 사설망 길인지 몰라 주소를 보이지 않아요(확인: tailscale funnel status · "
               "tailscale serve status)", file=sys.stderr)
         return 1
     public = any(row["public"] for row in rows)

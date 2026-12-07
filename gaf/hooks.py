@@ -94,30 +94,30 @@ def _exe_problem(binary: str, root) -> str:
     (12-03 전수 조사 새-1). 글로 먼저 거른다 — 네트워크 경로 · 상대 경로 · 글자로 프로젝트 안인 것은 풀어 보기 전에(프로젝트에 둔
     연결을 따라가지 않게) · 드라이브가 네트워크 · 없는 드라이브면 열지 않는다. 그 뒤 풀어 본 자리도 지역 · 프로젝트 밖이어야 한다."""
     if binary.startswith(("\\\\", "//")):
-        return "네트워크 경로다"
+        return "네트워크 경로예요"
     if (os.name == "nt" and not re.match(r"[A-Za-z]:[\\/]", binary)) or not Path(binary).is_absolute():
-        return "온전한 경로가 아니다(상대 경로)"
+        return "온전한 경로가 아니에요(상대 경로)"
     try:
         base = os.path.normcase(str(Path(root).resolve()))
     except (OSError, RuntimeError, ValueError):
-        return "프로젝트 폴더를 풀지 못했다"
+        return "프로젝트 폴더를 못 풀었어요"
     if _inside(os.path.normcase(os.path.abspath(binary)), base):
-        return "프로젝트 폴더 안의 파일이다(git 으로 바뀐다)"
+        return "프로젝트 폴더 안의 파일이에요(git 이 바꿔요)"
     kind = _drive_kind(binary)
     if kind == 4:
-        return "네트워크 드라이브다"
+        return "네트워크 드라이브예요"
     if kind in (0, 1):
-        return "없거나 모르는 드라이브다"
+        return "없거나 모르는 드라이브예요"
     try:
         full = os.path.normcase(_real_path(binary))
     except (OSError, RuntimeError, ValueError):
-        return "경로를 풀지 못했다"
+        return "경로를 못 풀었어요"
     if full.startswith(("\\\\", "//")):
-        return "풀어 보니 네트워크 자리로 이어진다"
+        return "풀어 보니 네트워크 자리로 이어져요"
     if _drive_kind(full) == 4:
-        return "풀어 보니 네트워크 드라이브로 이어진다"
+        return "풀어 보니 네트워크 드라이브로 이어져요"
     if _inside(full, base):
-        return "풀어 보니 프로젝트 폴더 안의 파일이다(git 으로 바뀐다)"
+        return "풀어 보니 프로젝트 폴더 안의 파일이에요(git 이 바꿔요)"
     return ""
 
 
@@ -131,12 +131,12 @@ def _codex_entry(binary: str, root) -> tuple[dict, str]:
     empty = {"path": binary, "runs": "", "sha256": ""}
     problem = _exe_problem(binary, root)
     if problem:
-        return empty, problem + " — 믿어도 쓰지 않는다. 프로젝트 밖 지역 드라이브의 온전한 경로로 적는다"
+        return empty, problem + ". 믿어도 안 써요. 프로젝트 밖 지역 드라이브의 온전한 경로로 적으세요"
     for candidate in _native_codex(binary):
         text = str(candidate)
         problem = _exe_problem(text, root)            # 글 · 드라이브부터 — 그 파일을 열기 전에
         if problem:
-            return empty, f"실제로 띄울 파일({text})이 {problem.replace('풀어 보니 ', '')} — 믿어도 쓰지 않는다"
+            return empty, f"실제로 띄울 파일({text})이 {problem.replace('풀어 보니 ', '')}. 믿어도 안 써요"
         try:
             if not Path(text).is_file():
                 continue
@@ -145,9 +145,9 @@ def _codex_entry(binary: str, root) -> tuple[dict, str]:
         runs = _real_path(text)
         digest = paths.file_sha256(runs)
         if not digest:
-            return empty, "실제로 띄울 파일을 읽지 못했다"
+            return empty, "실제로 띄울 파일을 못 읽었어요"
         return {"path": binary, "runs": runs, "sha256": digest}, ""
-    return empty, "그 자리에 띄울 실행 파일이 없다"
+    return empty, "그 자리에 띄울 파일이 없어요"
 
 
 def engine_values(config, root) -> dict:
@@ -222,15 +222,15 @@ def engine_notice(choice: dict) -> str:
     """지휘자 알림 한 줄(없으면 빈 글) — 지금의 gaf.json · 믿음으로 본 것. 지금 도는 엔진이 어떤 값인지는 engine_moved 가 따로 알린다."""
     parts = []
     if choice.get("untrusted"):
-        parts.append(f"gaf.json 의 {' · '.join(choice['untrusted'])} 은(는) 이 PC 에서 믿어야 쓴다(믿지 않은 값 대신 기본값 · 믿은 뒤 "
-                     "값이나 실행 파일이 바뀌어도 다시 믿는다) — 사람이 `python -m gaf hooks` 로 보고 `python -m gaf hooks trust` 로 "
-                     "믿은 뒤 지휘자를 다시 켠다")
+        parts.append(f"gaf.json 의 {' · '.join(choice['untrusted'])} 은(는) 이 PC 에서 믿어야 써요(믿기 전엔 기본값을 쓰고, 믿은 뒤 "
+                     "값이나 실행 파일이 바뀌면 다시 믿어야 해요). `python -m gaf hooks` 로 보고 `python -m gaf hooks trust` 로 "
+                     "믿은 뒤 지휘자를 다시 켜세요")
     for name, why in (choice.get("dropped") or {}).items():
-        parts.append(f"gaf.json 의 {name} 은(는) 쓰지 않는다({why})")
+        parts.append(f"gaf.json 의 {name} 은(는) 쓰지 않아요({why})")
     return " / ".join(parts)
 
 
-RESTART_NOTICE = "엔진 값이 켤 때와 다르다 — 지금 도는 엔진은 그대로이고, 새 값은 지휘자를 다시 켠 뒤에 쓴다"
+RESTART_NOTICE = "엔진 값이 켤 때와 달라요. 지금 도는 엔진은 그대로이고, 새 값은 지휘자를 다시 켠 뒤에 써요"
 
 
 def _effective(choice: dict) -> tuple:
@@ -258,7 +258,7 @@ def run(commands, *, cwd, env, timeout=COMMAND_TIMEOUT, runner=subprocess.run) -
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace",
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except subprocess.TimeoutExpired:
-            return False, f"{head} → {timeout:g}초 안에 안 끝났다"
+            return False, f"{head} → {timeout:g}초를 넘겼어요"
         except Exception as exc:  # noqa: BLE001 — 띄우다 난 오류(없는 셸 · NUL 이 든 명령 …)는 모두 실패 글로 돌려준다
             return False, f"{head} → {type(exc).__name__}"
         if done.returncode != 0:

@@ -1,6 +1,6 @@
 # 서랍(gaf/library)의 출처와 라이선스
 
-이 폴더의 글은 공개 저장소 **claude-code-game-studios** 의 글을 바탕으로 한 것이다(「이 틀에서 쓴 글」이라고 적힌 것과 아래 「다른 원문에서 옮긴 글」만 빼고).
+이 폴더의 글은 공개 저장소 **claude-code-game-studios** 의 글을 바탕으로 한 것이다(「이 틀에서 쓴 글」이라고 적힌 것만 빼고).
 
 | 무엇 | 값 |
 |---|---|
@@ -15,7 +15,7 @@
 
 | 칸 | 글 수 | 바탕이 된 원문 | 어떻게 옮겼나 |
 |---|---|---|---|
-| `roles/` 역할 | 52 | `.claude/agents/*.md` 49개 | 한국어로 고쳐 썼다. `reverse-engineer` · `team-lead` 둘은 이 틀에서 쓴 글이다. `humanizer` 는 다른 원문에서 옮긴 글이다(아래) |
+| `roles/` 역할 | 51 | `.claude/agents/*.md` 49개 | 한국어로 고쳐 썼다. `reverse-engineer` · `team-lead` 둘은 이 틀에서 쓴 글이다 |
 | `procedures/` 절차 | 25 | `.claude/skills/` 의 스킬 78개 가운데 72개 | 주제 22개로 묶어 한국어로 고쳐 썼다. `reference-research` · `game-teardown` · `role-split` 셋은 이 틀에서 쓴 글이다 |
 | `templates/` 문서 틀 | 70 | `.claude/docs/templates/` 의 파일 74개(글 70개 + 웹 게임 시작 틀의 코드 · 설정 파일 4개) 가운데 글 67개 | 한국어로 고쳐 썼다. `feature-map` · `research-brief` · `teardown-brief` 셋은 이 틀에서 쓴 글이다 |
 | `rules/` 규칙 | 21 | `.claude/rules/*.md` 14개 · `.claude/docs/director-gates.md` 와 `director-gates/` 의 28개 | 한국어로 고쳐 썼다(검토 질문 28개는 분야 일곱으로 묶었다) |
@@ -42,45 +42,13 @@
 - `procedures/reference-research.md`(레퍼런스 조사) · `templates/research-brief.md`(조사 보고) — 2026-11-27 레퍼런스 조사 기능과 같이 썼다. 절차의 생각은 「모으기는 프로그램이, 판단은 모델이」로 나눈 공개 저장소 last30days 의 구조에서 가져왔다(그 글을 옮기지 않았다).
 - `roles/reverse-engineer.md`(역분석가) · `procedures/game-teardown.md`(게임 뜯어보기) · `templates/teardown-brief.md`(분석 보고) — 2026-11-27 게임 뜯어보기 기능과 같이 썼다. 일하는 법(대상 폴더를 알아보는 도구부터 · 대상의 꼴로 첫 도구 고르기 · 요약을 먼저 받고 나눠 읽기 · 본 것 · 추론 · 모르는 것 가르기 · 증거 번호 달기 · 정적 분석을 실행을 본 것처럼 쓰지 않기 · 도구 결과 속 대상의 글은 자료로 읽기 · 닫기 전에 증거 묶음 내보내기)의 생각은 **REA**(https://github.com/morluto/rea · MIT · Copyright (c) 2026 morluto)의 스킬 글(`reverse-engineer-anything` 의 `SKILL.md` 와 `references/` — 이 틀을 만든 PC 에 깔린 꾸러미 6.7.0 의 것과, 저장소를 읽은 보고 `docs/조사/REA/` 에 옮겨 둔 저장소의 것)에서 가져왔다. 그 글을 옮기거나 번역해 넣지 않았다 — 생각만 가져와 이 틀의 말로 새로 썼다. 글 속의 REA 도구 이름(`inspect_desktop_application` 등)은 REA 의 이름 그대로다.
 
-## 다른 원문에서 옮긴 글
-
-| 글 | 원문 | 판 | 라이선스 | 어떻게 옮겼나 |
-|---|---|---|---|---|
-| `roles/humanizer.md`(글 다듬기) | **humanizer** — https://github.com/blader/humanizer 의 `SKILL.md` | 4.0.0 · 커밋 `a32f244`(2026-12-07 받음 · 읽기만 했다 — 그 저장소의 스크립트는 넣지 않았고 돌리지도 않았다) | MIT · Copyright (c) 2025 Siqi Chen — 아래 전문 | 영어 긴 글의 AI 버릇 26가지를 언어에 묶이지 않는 17가지로 줄여 한국어로 옮겼다. 이 틀이 더한 것: 어떤 언어든 그 언어 그대로 · 세기 둘(약하게 · 세게) · 먼저 읽는 상황(누가 · 어디서 · 무엇에 답하는지) · 지키는 것(자리표시 · 말씨 · 플레이어가 치는 낱말 …) · 원본은 두고 고친 사본 · 전후 파일 · 볼 것을 내기 |
-
-### humanizer 의 MIT License(원문 저장소의 `LICENSE` 그대로)
-
-```
-MIT License
-
-Copyright (c) 2025 Siqi Chen
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
 ## 알아 둘 것
 
 - 원문의 보증 부인(아래 전문의 마지막 문단)이 이 글에도 그대로 적용된다.
 - Unity · Unreal Engine · Godot 같은 이름은 그 주인의 상표다. 이 글은 그 회사 · 단체와 관계가 없고, 인증 · 제휴를 뜻하지 않는다.
 - 이 글이 그 엔진 · 패키지 · 외부 자산의 이용 권리를 주는 것은 아니다 — 각자의 라이선스를 따른다.
 
-## claude-code-game-studios 의 MIT License(원문 저장소의 `LICENSE` 그대로)
+## MIT License(원문 저장소의 `LICENSE` 그대로)
 
 ```
 MIT License

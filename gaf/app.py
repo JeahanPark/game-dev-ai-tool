@@ -181,10 +181,10 @@ def check_server(paths: Paths) -> tuple[str, dict | None]:
 def unknown_server_text(paths: Paths, record: dict) -> str:
     """주인을 가리지 못한 지휘자 기록의 확인 · 복구 길(12-03 전수 조사 S1 · GPT 재검토)."""
     root = paths.root
-    return (f"지휘자 기록(pid {record.get('pid')} · 포트 {record.get('port')})이 이 프로젝트의 지휘자인지 확인하지 못했다 — 그 포트를 쥔 "
-            f"프로그램을 이 PC 에서 읽지 못했다(둘째 지휘자는 띄우지 않았다). python -m gaf shutdown --root \"{root}\" 로 꺼 보고(그 포트의 "
-            f"프로그램이 이 지휘자가 아니면 거절된다), 아니면 그 포트를 쓰는 프로그램을 끄거나 낡은 기록 {paths.server} 를 지운 뒤 "
-            f"python -m gaf open --root \"{root}\" 로 다시 연다")
+    return (f"지휘자 기록(pid {record.get('pid')} · 포트 {record.get('port')})이 이 프로젝트의 지휘자인지 확인하지 못했어요. 그 포트를 쥔 "
+            f"프로그램을 이 PC 에서 읽지 못했어요(둘째 지휘자는 띄우지 않았어요). python -m gaf shutdown --root \"{root}\" 로 꺼 보고(그 포트의 "
+            f"프로그램이 이 지휘자가 아니면 거절돼요), 아니면 그 포트를 쓰는 프로그램을 끄거나 낡은 기록 {paths.server} 를 지운 뒤 "
+            f"python -m gaf open --root \"{root}\" 로 다시 열어 주세요")
 
 
 def unknown_record(paths: Paths) -> dict | None:

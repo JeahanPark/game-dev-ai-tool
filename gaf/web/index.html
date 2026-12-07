@@ -219,8 +219,8 @@ dialog[open]{display:flex;flex-direction:column}.dialog-head{display:flex;align-
 <svg data-icon="alert" viewBox="0 0 24 24"><path d="M12 4.5l9 15H3z"/><path d="M12 10.5v4M12 17.2v.3"/></svg>
 <svg data-icon="mic" viewBox="0 0 24 24"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg>
 </template>
-<p id="no-key" hidden>터미널에서 python -m gaf open 으로 다시 연다(찍힌 주소에 접근 값이 들어 있다)</p>
-<form id="pair" class="pair" hidden><h1>기기 등록</h1><p>PC 화면의 「설정 → 원격 기기 → 기기 등록」에 나온 코드를 넣는다. 처음 한 번만 한다.</p><label for="pair-code">등록 코드</label><input id="pair-code" inputmode="numeric" autocomplete="one-time-code" maxlength="9" placeholder="1234-5678"><button class="primary" type="submit">등록</button><p id="pair-message" class="message" role="status"></p></form>
+<p id="no-key" hidden>터미널에서 python -m gaf open 으로 다시 열어 주세요. 찍힌 주소에 접근 값이 들어 있어요</p>
+<form id="pair" class="pair" hidden><h1>기기 등록</h1><p>PC 화면의 「설정 → 원격 기기 → 기기 등록」에 나온 코드를 넣어 주세요. 처음 한 번만 하면 돼요.</p><label for="pair-code">등록 코드</label><input id="pair-code" inputmode="numeric" autocomplete="one-time-code" maxlength="9" placeholder="1234-5678"><button class="primary" type="submit">등록</button><p id="pair-message" class="message" role="status"></p></form>
 <div id="app" class="app" data-view="chat" hidden>
 <nav id="side" class="side" aria-label="세션 목록">
 <div class="side-top"><h1><button id="project-switch" type="button" title="프로젝트 바꾸기 · 새 프로젝트"><span id="project">Game Dev AI Tool</span></button></h1><button id="side-close" type="button" class="icon-button phone-only" aria-label="목록 닫기" data-icon="close"></button></div>
@@ -238,7 +238,7 @@ dialog[open]{display:flex;flex-direction:column}.dialog-head{display:flex;align-
 <div class="dock"><div class="column">
 <section id="decisions" hidden aria-label="내가 정할 것"><div id="decision-list"></div></section>
 <div id="live" class="live" hidden><span class="live-dots" aria-hidden="true"><i>•</i><i>•</i><i>•</i></span><span id="live-text"></span></div>
-<form id="composer" class="composer"><label id="text-label" for="text" class="sr">총괄에게</label><textarea id="text" rows="1" placeholder="맡길 일이나 보탤 말을 적는다"></textarea><div id="attachments"></div><input id="image-files" type="file" accept="image/*" multiple hidden><div class="composer-row"><button id="image-add" type="button" class="icon-button" aria-label="그림 넣기" data-icon="image"></button><span class="model-slot"><button id="model-edit" type="button" class="model-pill" aria-haspopup="menu" aria-expanded="false" aria-label="모델 · 세기 바꾸기" hidden><span id="model"></span></button></span><span id="full-mode" class="tag warn" hidden></span><div class="mic-control"><span id="mic-status" class="live" hidden><span id="mic-meter" aria-hidden="true"></span><span id="mic-dots" class="live-dots" aria-hidden="true" hidden><i>•</i><i>•</i><i>•</i></span><span id="mic-text"></span></span><button id="mic" type="button" class="icon-button" aria-label="음성 입력" aria-pressed="false" data-icon="mic" hidden></button></div><button id="stop" type="button" class="round stop" aria-label="멈춤" data-icon="stop" hidden></button><button id="send" type="submit" class="round send" aria-label="보내기" data-icon="up"></button></div></form>
+<form id="composer" class="composer"><label id="text-label" for="text" class="sr">총괄에게</label><textarea id="text" rows="1" placeholder="맡길 일이나 보탤 말을 적어 주세요"></textarea><div id="attachments"></div><input id="image-files" type="file" accept="image/*" multiple hidden><div class="composer-row"><button id="image-add" type="button" class="icon-button" aria-label="그림 넣기" data-icon="image"></button><span class="model-slot"><button id="model-edit" type="button" class="model-pill" aria-haspopup="menu" aria-expanded="false" aria-label="모델 · 세기 바꾸기" hidden><span id="model"></span></button></span><span id="full-mode" class="tag warn" hidden></span><div class="mic-control"><span id="mic-status" class="live" hidden><span id="mic-meter" aria-hidden="true"></span><span id="mic-dots" class="live-dots" aria-hidden="true" hidden><i>•</i><i>•</i><i>•</i></span><span id="mic-text"></span></span><button id="mic" type="button" class="icon-button" aria-label="음성 입력" aria-pressed="false" data-icon="mic" hidden></button></div><button id="stop" type="button" class="round stop" aria-label="멈춤" data-icon="stop" hidden></button><button id="send" type="submit" class="round send" aria-label="보내기" data-icon="up"></button></div></form>
 <p id="message" class="message" role="status"></p>
 </div></div>
 </section>
@@ -253,10 +253,10 @@ dialog[open]{display:flex;flex-direction:column}.dialog-head{display:flex;align-
 </aside>
 </div>
 <div id="menu" class="menu" hidden><div id="menu-items" role="menu" aria-label="세션 메뉴"></div></div>
-<dialog id="settings" aria-labelledby="settings-title"><div class="dialog-head"><button id="settings-back" type="button" class="icon-button" aria-label="설정 갈래 목록으로" hidden>‹</button><h2 id="settings-title">설정</h2><button type="button" data-close="settings">닫기</button></div><div class="dialog-body settings-split"><p id="settings-error" class="message" role="status"></p><div id="settings-nav" role="tablist" aria-orientation="vertical" aria-label="설정 갈래"><button type="button" role="tab" data-tab="login">AI 로그인</button><button type="button" role="tab" data-tab="limits">사용량</button><button type="button" role="tab" data-tab="roles">역할</button><button type="button" role="tab" data-tab="outside">프로젝트 밖 폴더</button><button type="button" role="tab" data-tab="remote">원격 기기</button><button type="button" role="tab" data-tab="voice">음성 입력</button><button type="button" role="tab" data-tab="tools">외부 도구</button><button type="button" role="tab" data-tab="program">프로그램</button></div><p id="settings-version" class="muted"></p><div class="settings-pane" role="tabpanel"><section id="settings-login-section" data-tab="login" hidden><h3>AI 로그인</h3><div id="settings-login"></div></section><section id="settings-limits-section" data-tab="limits"><h3>사용량</h3><div id="settings-limits"></div></section><section id="settings-roles-section" data-tab="roles"><h3>역할</h3><div id="settings-roles"></div></section><section id="settings-outside-section" data-tab="outside" hidden><h3>프로젝트 밖 폴더</h3><p id="settings-outside-note" class="muted"></p><div id="settings-outside"></div><form id="outside-form" class="form" hidden><div class="pick-row"><input id="outside-name" maxlength="30" placeholder="이름(예: 그림)" aria-label="프로젝트 밖 폴더의 이름"><input id="outside-about" maxlength="200" placeholder="설명(선택)" aria-label="이름의 설명"><button type="submit">이름 더하기</button></div></form></section><section id="settings-remote-section" data-tab="remote"><h3>원격 기기</h3><div id="settings-remote"></div></section><section id="settings-voice" data-tab="voice"><h3>음성 입력</h3><p id="voice-status"></p><form id="voice-form" class="form"><label for="voice-key">GPT 로 받아쓰기 — OpenAI API 키(넣은 값은 다시 보이지 않는다)</label><div class="pick-row"><input id="voice-key" type="password" autocomplete="off" placeholder="sk-…"><button id="voice-save" type="submit">저장</button><button id="voice-clear" type="button" hidden>지우기</button></div><p class="muted">ChatGPT Pro 구독이면 ChatGPT 설정 → Billing 에서 API 크레딧을 받고 API 키를 만든다. 키를 넣으면 말을 마칠 때 목소리를 OpenAI 로 보내 받아쓴다.</p><p id="voice-error" class="message" role="status"></p></form></section><section id="settings-app" data-tab="remote" hidden><h3 class="sub">앱으로 쓰기</h3><p id="app-status" role="status"></p><button id="app-install" type="button" hidden>홈 화면에 앱으로 설치</button></section><section id="settings-program" data-tab="program" hidden><h3>프로그램</h3><p>창을 닫아도 AI 는 뒤에서 계속 일한다. 다 끄려면 아래 단추를 누른다.</p><button id="program-shutdown" type="button" class="danger">프로그램 끄기</button><button id="program-after-work" type="button">일이 끝나면 끄기</button><p id="program-update" role="status" hidden></p><button id="program-cancel" type="button" hidden>취소</button></section><section id="settings-tools-section" data-tab="tools" hidden><h3>외부 도구</h3><div id="settings-tools"></div><div id="tool-editor"></div><p id="tools-error" class="message" role="status"></p></section></div></div></dialog>
-<dialog id="custom-edit" aria-labelledby="custom-title"><div class="dialog-head"><h2 id="custom-title">Custom</h2><button id="custom-close" type="button">닫기</button></div><form id="custom-form" class="dialog-body form"><p id="custom-path" class="muted"></p><p>도구 이름 대신 할 일만 적는다 — 예: 배경음악은 Suno 로 · Claude · GPT 둘 다 알아듣게</p><label for="custom-text">추가할 글(20,000자까지)</label><textarea id="custom-text" maxlength="20000"></textarea><p class="muted">비우고 저장하면 Custom 파일을 지운다.</p><p id="custom-error" class="message" role="status"></p><div class="actions"><button id="custom-save" type="submit" class="primary">저장</button></div></form></dialog>
-<dialog id="projects" aria-labelledby="projects-title"><div class="dialog-head"><h2 id="projects-title">프로젝트</h2><button type="button" data-close="projects">닫기</button></div><div class="dialog-body"><p id="projects-error" class="message" role="status"></p><div id="project-list"></div><button id="project-new-open" type="button" hidden>+ 새 프로젝트</button><form id="project-new-form" class="form" hidden><h3>새 프로젝트</h3><label class="kind"><input id="project-new-existing" type="radio" name="project-new-kind" checked>이미 있는 게임 폴더</label><label class="kind"><input id="project-new-fresh" type="radio" name="project-new-kind">새 폴더로 시작</label><div id="project-new-name-box" class="form" hidden><label for="project-new-name">프로젝트 이름(폴더 이름이 된다)</label><input id="project-new-name" maxlength="60" autocomplete="off" placeholder="예: 내게임"></div><label id="project-new-path-label" for="project-new-path">게임 폴더</label><div class="pick-row"><input id="project-new-path" autocomplete="off" placeholder="예: C:\Games\내게임"><button id="project-new-pick" type="button">폴더 고르기</button></div><p class="muted">이 폴더 안에서 AI 가 파일을 읽고 고친다. gaf.json · team · wiki 가 생긴다(이미 준비된 폴더면 그대로 연다).</p><p id="project-new-error" class="message" role="status"></p><div class="actions"><button id="project-new-save" type="submit" class="primary">만들기</button></div></form></div></dialog>
-<dialog id="model-set" aria-labelledby="model-set-title"><div class="dialog-head"><h2 id="model-set-title">모델 · 세기</h2><button type="button" data-close="model-set">닫기</button></div><form id="model-set-form" class="dialog-body form"><p id="model-set-fallback" class="muted" hidden></p><label for="model-set-text">모델</label><input id="model-set-text" maxlength="80" autocomplete="off" placeholder="모델 이름(비우면 엔진 기본)"><label for="model-set-effort">세기(effort)</label><select id="model-set-effort"></select><p class="muted">다음 답부터 쓴다. 모델을 바꾸면 그 역할은 새 대화로 시작한다.</p><p id="model-set-error" class="message" role="status"></p><button id="model-set-save" type="submit" class="primary">저장</button></form></dialog><dialog id="role-new" aria-labelledby="role-new-title"><div class="dialog-head"><h2 id="role-new-title">새 역할</h2><button type="button" data-close="role-new">닫기</button></div><form id="role-new-form" class="dialog-body form"><label for="role-new-name">이름</label><input id="role-new-name" maxlength="40" autocomplete="off" placeholder="예: 레벨"><label id="role-new-template-label" for="role-new-template">서랍에서 고르기</label><select id="role-new-template"><option value="">직접 쓰기</option></select><label for="role-new-duty">하는 일</label><textarea id="role-new-duty" placeholder="예: 스테이지 배치와 난이도 곡선을 만든다"></textarea><details><summary>더 정하기(비워 두면 기본값)</summary><div><label for="role-new-engine">엔진</label><select id="role-new-engine"></select><label for="role-new-model">모델</label><input id="role-new-model" autocomplete="off"><label for="role-new-effort">세기</label><select id="role-new-effort"></select><label for="role-new-write">쓰기 범위(한 줄에 하나 · 예: docs/레벨/**)</label><textarea id="role-new-write"></textarea></div></details><p id="role-new-error" class="message" role="status"></p><div class="actions"><button class="primary" type="submit">만들기</button></div></form></dialog>
+<dialog id="settings" aria-labelledby="settings-title"><div class="dialog-head"><button id="settings-back" type="button" class="icon-button" aria-label="설정 갈래 목록으로" hidden>‹</button><h2 id="settings-title">설정</h2><button type="button" data-close="settings">닫기</button></div><div class="dialog-body settings-split"><p id="settings-error" class="message" role="status"></p><div id="settings-nav" role="tablist" aria-orientation="vertical" aria-label="설정 갈래"><button type="button" role="tab" data-tab="login">AI 로그인</button><button type="button" role="tab" data-tab="limits">사용량</button><button type="button" role="tab" data-tab="roles">역할</button><button type="button" role="tab" data-tab="outside">프로젝트 밖 폴더</button><button type="button" role="tab" data-tab="remote">원격 기기</button><button type="button" role="tab" data-tab="voice">음성 입력</button><button type="button" role="tab" data-tab="tools">외부 도구</button><button type="button" role="tab" data-tab="program">프로그램</button></div><p id="settings-version" class="muted"></p><div class="settings-pane" role="tabpanel"><section id="settings-login-section" data-tab="login" hidden><h3>AI 로그인</h3><div id="settings-login"></div></section><section id="settings-limits-section" data-tab="limits"><h3>사용량</h3><div id="settings-limits"></div></section><section id="settings-roles-section" data-tab="roles"><h3>역할</h3><div id="settings-roles"></div></section><section id="settings-outside-section" data-tab="outside" hidden><h3>프로젝트 밖 폴더</h3><p id="settings-outside-note" class="muted"></p><div id="settings-outside"></div><form id="outside-form" class="form" hidden><div class="pick-row"><input id="outside-name" maxlength="30" placeholder="이름(예: 그림)" aria-label="프로젝트 밖 폴더의 이름"><input id="outside-about" maxlength="200" placeholder="설명(선택)" aria-label="이름의 설명"><button type="submit">이름 더하기</button></div></form></section><section id="settings-remote-section" data-tab="remote"><h3>원격 기기</h3><div id="settings-remote"></div></section><section id="settings-voice" data-tab="voice"><h3>음성 입력</h3><p id="voice-status"></p><form id="voice-form" class="form"><label for="voice-key">GPT 받아쓰기용 OpenAI API 키(넣은 값은 다시 보이지 않아요)</label><div class="pick-row"><input id="voice-key" type="password" autocomplete="off" placeholder="sk-…"><button id="voice-save" type="submit">저장</button><button id="voice-clear" type="button" hidden>지우기</button></div><p class="muted">ChatGPT Pro 구독이면 ChatGPT 설정 → Billing 에서 API 크레딧을 받고 API 키를 만들어 주세요. 키를 넣으면 말을 마칠 때 목소리를 OpenAI 로 보내 받아써요.</p><p id="voice-error" class="message" role="status"></p></form></section><section id="settings-app" data-tab="remote" hidden><h3 class="sub">앱으로 쓰기</h3><p id="app-status" role="status"></p><button id="app-install" type="button" hidden>홈 화면에 앱으로 설치</button></section><section id="settings-program" data-tab="program" hidden><h3>프로그램</h3><p>창을 닫아도 AI 는 뒤에서 계속 일해요. 다 끄려면 아래 단추를 눌러 주세요.</p><button id="program-shutdown" type="button" class="danger">프로그램 끄기</button><button id="program-after-work" type="button">일이 끝나면 끄기</button><p id="program-update" role="status" hidden></p><button id="program-cancel" type="button" hidden>취소</button></section><section id="settings-tools-section" data-tab="tools" hidden><h3>외부 도구</h3><div id="settings-tools"></div><div id="tool-editor"></div><p id="tools-error" class="message" role="status"></p></section></div></div></dialog>
+<dialog id="custom-edit" aria-labelledby="custom-title"><div class="dialog-head"><h2 id="custom-title">Custom</h2><button id="custom-close" type="button">닫기</button></div><form id="custom-form" class="dialog-body form"><p id="custom-path" class="muted"></p><p>도구 이름 대신 할 일만 적어 주세요(예: 배경음악은 Suno 로). 그래야 Claude 와 GPT 가 둘 다 알아들어요</p><label for="custom-text">추가할 글(20,000자까지)</label><textarea id="custom-text" maxlength="20000"></textarea><p class="muted">비우고 저장하면 Custom 파일을 지워요.</p><p id="custom-error" class="message" role="status"></p><div class="actions"><button id="custom-save" type="submit" class="primary">저장</button></div></form></dialog>
+<dialog id="projects" aria-labelledby="projects-title"><div class="dialog-head"><h2 id="projects-title">프로젝트</h2><button type="button" data-close="projects">닫기</button></div><div class="dialog-body"><p id="projects-error" class="message" role="status"></p><div id="project-list"></div><button id="project-new-open" type="button" hidden>+ 새 프로젝트</button><form id="project-new-form" class="form" hidden><h3>새 프로젝트</h3><label class="kind"><input id="project-new-existing" type="radio" name="project-new-kind" checked>이미 있는 게임 폴더</label><label class="kind"><input id="project-new-fresh" type="radio" name="project-new-kind">새 폴더로 시작</label><div id="project-new-name-box" class="form" hidden><label for="project-new-name">프로젝트 이름(폴더 이름이 돼요)</label><input id="project-new-name" maxlength="60" autocomplete="off" placeholder="예: 내게임"></div><label id="project-new-path-label" for="project-new-path">게임 폴더</label><div class="pick-row"><input id="project-new-path" autocomplete="off" placeholder="예: C:\Games\내게임"><button id="project-new-pick" type="button">폴더 고르기</button></div><p class="muted">이 폴더 안에서 AI 가 파일을 읽고 고쳐요. gaf.json · team · wiki 가 생겨요. 이미 준비된 폴더면 그대로 열어요.</p><p id="project-new-error" class="message" role="status"></p><div class="actions"><button id="project-new-save" type="submit" class="primary">만들기</button></div></form></div></dialog>
+<dialog id="model-set" aria-labelledby="model-set-title"><div class="dialog-head"><h2 id="model-set-title">모델 · 세기</h2><button type="button" data-close="model-set">닫기</button></div><form id="model-set-form" class="dialog-body form"><p id="model-set-fallback" class="muted" hidden></p><label for="model-set-text">모델</label><input id="model-set-text" maxlength="80" autocomplete="off" placeholder="모델 이름(비우면 엔진 기본)"><label for="model-set-effort">세기(effort)</label><select id="model-set-effort"></select><p class="muted">다음 답부터 써요. 모델을 바꾸면 그 역할은 새 대화로 시작해요.</p><p id="model-set-error" class="message" role="status"></p><button id="model-set-save" type="submit" class="primary">저장</button></form></dialog><dialog id="role-new" aria-labelledby="role-new-title"><div class="dialog-head"><h2 id="role-new-title">새 역할</h2><button type="button" data-close="role-new">닫기</button></div><form id="role-new-form" class="dialog-body form"><label for="role-new-name">이름</label><input id="role-new-name" maxlength="40" autocomplete="off" placeholder="예: 레벨"><label id="role-new-template-label" for="role-new-template">서랍에서 고르기</label><select id="role-new-template"><option value="">직접 쓰기</option></select><label for="role-new-duty">하는 일</label><textarea id="role-new-duty" placeholder="예: 스테이지 배치와 난이도 곡선을 만든다"></textarea><details><summary>더 정하기(비워 두면 기본값)</summary><div><label for="role-new-engine">엔진</label><select id="role-new-engine"></select><label for="role-new-model">모델</label><input id="role-new-model" autocomplete="off"><label for="role-new-effort">세기</label><select id="role-new-effort"></select><label for="role-new-write">쓰기 범위(한 줄에 하나 · 예: docs/레벨/**)</label><textarea id="role-new-write"></textarea></div></details><p id="role-new-error" class="message" role="status"></p><div class="actions"><button class="primary" type="submit">만들기</button></div></form></dialog>
 <dialog id="image-view" aria-label="그림 크게 보기"><div class="dialog-head"><span>그림</span><div class="zoom-bar" role="group" aria-label="그림 확대"><button type="button" id="zoom-out" aria-label="작게 보기">−</button><span id="zoom-label" aria-live="polite">맞춤</span><button type="button" id="zoom-in" aria-label="크게 보기">+</button><button type="button" id="zoom-fit">맞춤</button><button type="button" id="zoom-real">원래 크기</button></div><button type="button" data-close="image-view">닫기</button></div><div class="dialog-body" id="image-box"><img id="large-image" alt="크게 보는 그림" draggable="false"></div></dialog>
 <dialog id="role-info" aria-labelledby="role-info-title"><div class="dialog-head"><h2 id="role-info-title">역할 정보</h2><button type="button" data-close="role-info">닫기</button></div><div class="dialog-body"><p id="role-info-error" class="message" role="status"></p><div id="role-info-body" class="role-info"></div></div></dialog>
 <dialog id="job-output" aria-labelledby="job-title"><div class="dialog-head"><h2 id="job-title">배경 일 출력</h2><button type="button" data-close="job-output">닫기</button></div><div class="dialog-body"><pre id="job-text"></pre><button id="job-reload" type="button">새로 읽기</button><p id="job-error" class="message" role="status"></p></div></dialog>
@@ -282,7 +282,7 @@ const door = {
     if (status === 409 && result.project_off) { this.gone = true; return ''; }               // 붙어 있던 프로젝트가 꺼졌다 — 목록은 표 없이 받는다
     if (path !== '/api/state' || status !== 200) return '';
     // 표를 쥔 뒤에 다른 프로젝트가 답했다(표가 다르거나 없다 — 옛 판의 지휘자가 앞문을 쥐었을 때): 그 상태를 그리지 않는다
-    if (this.kept && result.project_id !== this.kept) { this.gone = true; return '다른 프로젝트가 답했다 — 프로젝트 목록에서 다시 고른다'; }
+    if (this.kept && result.project_id !== this.kept) { this.gone = true; return '다른 프로젝트가 답했어요. 프로젝트 목록에서 다시 골라 주세요'; }
     this.gone = false;
     if (result.remote?.via !== 'remote' || !result.project_id) return '';
     if (result.project_id !== this.id) { this.id = result.project_id; history.replaceState(null, '', '/?p=' + this.id); }
@@ -324,7 +324,7 @@ function node(tag, text, className) { const n = document.createElement(tag); if 
 // 아이콘은 위 <template> 에 그려 둔 것을 베껴 쓴다(바깥 주소 없이).
 function icon(name) { const n = $('icons').content.querySelector('[data-icon="' + name + '"]').cloneNode(true); n.removeAttribute('data-icon'); n.setAttribute('aria-hidden','true'); return n; }
 function button(text, action, className) { const b = node('button', text, className); b.type = 'button'; b.addEventListener('click', action); return b; }
-function message(text) { if (programStopped) text = '꺼졌다. 다시 켜려면 바탕화면 아이콘을 더블클릭한다.'; $('message').textContent = text || ''; $('side-message').textContent = text || ''; }
+function message(text) { if (programStopped) text = '꺼졌어요. 켜려면 바탕화면 아이콘을 더블클릭하세요.'; $('message').textContent = text || ''; $('side-message').textContent = text || ''; }
 document.querySelectorAll('[data-icon]').forEach(n => { n.prepend(icon(n.dataset.icon)); if (n.getAttribute('aria-label')) n.title = n.getAttribute('aria-label'); });
 async function api(path, data) {
   const headers = key ? {'X-GAF-Key':key} : {};
@@ -343,15 +343,15 @@ async function api(path, data) {
   try { response = await fetch(door.via(path), options); result = await response.json(); }
   catch (_) {
     // 12-03 전수 조사 S19: 원래 느린 읽기(git 을 여러 번 부르는 바뀐 코드 · 엔진에 묻는 모델 목록)는 그 칸에만 알린다 — 멀쩡한 흐름까지 다시 잇지 않는다
-    if (timedOut && /^\/api\/(changes|change|models)(\?|$)/.test(path)) throw new Error('20초 넘게 답이 없다 — 잠시 뒤 다시 본다');
-    if (timedOut) { reconnectLater(); throw new Error('20초 넘게 답이 없다 — 연결을 다시 잇는다'); }
-    throw new Error('서버에 연결하지 못했다');
+    if (timedOut && /^\/api\/(changes|change|models)(\?|$)/.test(path)) throw new Error('20초 넘게 답이 없어요. 잠시 뒤 다시 봐 주세요');
+    if (timedOut) { reconnectLater(); throw new Error('20초 넘게 답이 없어요. 다시 연결할게요'); }
+    throw new Error('서버에 연결하지 못했어요');
   }
   finally { if (timer !== null) clearTimeout(timer); }
   const wrong = door.seen(path, response.status, result);
   if (wrong) throw new Error(wrong);
   if (!response.ok || (result.ok === false && !(path === '/api/dictate' && data?.stream))) {
-    const error = new Error(result.error || '요청을 마치지 못했다');
+    const error = new Error(result.error || '요청을 마치지 못했어요');
     if (Array.isArray(result.lines)) error.lines = result.lines;
     throw error;
   }
@@ -388,7 +388,7 @@ async function modelMenu() {
   closeMenu();
   let set; try { set = modelSet = await api('/api/models?role=' + encodeURIComponent(role.name)); } catch (error) { message(error.message); return; }
   const label = group => (group.models.find(m => m.id === group.model) || {}).name || group.model || '엔진 기본';
-  const fallback = set.running_fallback ? `지금은 ${label(set.main)} 한도로 ${{codex:'GPT',claude:'Claude'}[set.engine] || set.engine} · ${label(set)}로 돈다 — 아래 맨 위가 지금 도는 것 · 「원래 설정」은 한도가 풀리면 쓴다` : '';
+  const fallback = set.running_fallback ? `지금은 ${label(set.main)} 한도로 ${{codex:'GPT',claude:'Claude'}[set.engine] || set.engine} · ${label(set)}로 돌아요. 아래 맨 위가 지금 도는 것이고, 「원래 설정」은 한도가 풀리면 써요` : '';
   const target = set.running_fallback ? 'fallback' : undefined;
   const manual = (group = set, target = set.running_fallback ? 'fallback' : undefined) => {
     closeMenu();
@@ -416,7 +416,7 @@ async function modelMenu() {
       const b = pick(m.name, chosen && !original, () => {
         if (chosen) return closeMenu(true);
         if (b.armed) return apply(m.id, (m.efforts || group.efforts).includes(effort) ? effort : '', other ? group.engine : undefined, !original && !other ? target : undefined);
-        b.armed = true; b.textContent = '한 번 더 누르면 ' + m.name + ' 로 바꾼다 — ' + (other ? '엔진이 바뀌고 ' : '') + '이 역할은 새 대화로 시작한다';
+        b.armed = true; b.textContent = '한 번 더 누르면 ' + m.name + ' 로 바꿔요. ' + (other ? '엔진이 바뀌고 ' : '') + '이 역할은 새 대화로 시작해요';
       }, 'menu-item');
       if (chosen && original) b.append(node('small', '원래'));
       if (m.note) b.append(node('small', m.note));
@@ -425,7 +425,7 @@ async function modelMenu() {
     if (!other && !group.models.length) list.append(button('모델 직접 적기', () => manual(group, original ? null : target), 'menu-item'));
   };
   const strengths = (group, original = false) => {
-    items.append(node('p', '세기 — ' + (original ? '한도가 풀리면 쓴다' : '다음 답부터 쓴다'), 'menu-head'));
+    items.append(node('p', '세기 — ' + (original ? '한도가 풀리면 써요' : '다음 답부터 써요'), 'menu-head'));
     const row = node('div', null, 'menu-row'), efforts = (group.models.find(m => m.id === group.model) || group).efforts;
     for (const e of ['', ...efforts]) {
       const chosen = e === group.effort;
@@ -443,7 +443,7 @@ async function modelMenu() {
   strengths(set);
   if (set.running_fallback) {
     const main = node('div', null, 'menu-list');
-    items.append(node('p', '원래 설정(' + set.main.label + ') — 한도가 풀리면 쓴다', 'menu-head'), main);
+    items.append(node('p', '원래 설정(' + set.main.label + ') — 한도가 풀리면 써요', 'menu-head'), main);
     models(set.main, main, true); strengths(set.main, true);
     for (const group of set.others || []) models(group, main, false, true);
   }
@@ -598,7 +598,7 @@ function renderPending() {
     else {
       meta.textContent = item.status === 'received' ? '받음 · 차례를 기다리는 중' : '보냄 · 기다리는 중';
       if (item.queued) {                             // 세션이 아직 읽지 않았다 — 거둘 수 있다
-        const take = button('✕', () => takeBack(item), 'link take'); take.setAttribute('aria-label', '거두기 — 입력칸으로 되돌린다'); take.title = '거두어 입력칸으로 되돌린다';
+        const take = button('✕', () => takeBack(item), 'link take'); take.setAttribute('aria-label', '거두기 — 입력칸으로 되돌려요'); take.title = '거두어 입력칸으로 되돌려요';
         meta.append(take);
       }
     }
@@ -733,7 +733,7 @@ function plainRow(row, lastError) {
     box.append(icon(row.ok ? 'check' : 'alert'), node('span', text), node('span', when(row.ts), 'meta')); return box;
   }
   if (row.kind === 'error') return node('div', '오류 · ' + (row.text || ''), 'note error');
-  if (row.kind === 'denied') return node('div', '문이 막았다 · ' + (row.tool || '') + ' — ' + (row.text || ''), 'note denied');
+  if (row.kind === 'denied') return node('div', '문이 막았어요 · ' + (row.tool || '') + ' — ' + (row.text || ''), 'note denied');
   if (row.kind === 'system') return node('div', row.text || '', 'note system');
   return null;
 }
@@ -811,7 +811,7 @@ function trimRows() {            // 맨 아래를 볼 때 · 역할을 떠날 �
 function showEdges() {
   const role = current();
   $('older').hidden = talk.first <= 1; $('empty').hidden = talk.last > 0;
-  if (!talk.last && role) $('empty').textContent = role.lead ? '아래에 맡길 일을 적는다. ' + role.name + ' 세션이 역할들에게 나눠 맡긴다' : '아직 주고받은 글이 없다';
+  if (!talk.last && role) $('empty').textContent = role.lead ? '아래에 맡길 일을 적어 주세요. ' + role.name + ' 세션이 역할들에게 나눠 맡겨요' : '아직 주고받은 글이 없어요';
 }
 async function receiveTalk() {
   if (!selected) return;
@@ -879,12 +879,12 @@ function switchedText(role) { return role.switched ? ({codex:'GPT',claude:'Claud
 function pendingNames() { return new Set(state.decisions.map(d => d.from)); }
 function statusOf(role, pending) { return pending.has(role.name) ? 'need' : statusWords[role.status] ? role.status : 'idle'; }
 function rowLine(role, status) {
-  if (status === 'need') { const asked = state.decisions.find(d => d.from === role.name); return asked && asked.questions[0] ? asked.questions[0].question : '내 답을 기다린다'; }
+  if (status === 'need') { const asked = state.decisions.find(d => d.from === role.name); return asked && asked.questions[0] ? asked.questions[0].question : '내 답을 기다려요'; }
   if (role.status === 'off') return '꺼 둔 역할';
   if (role.status === 'waiting') return role.reason || '';
   if (role.status === 'working') return (role.task && role.task.title) || role.now || '';
   if (role.reason) return role.reason;
-  return role.last && role.last.title ? role.last.title : role.lead ? '맡길 일을 기다린다' : '맡은 일이 없다';
+  return role.last && role.last.title ? role.last.title : role.lead ? '맡길 일을 기다려요' : '맡은 일 없어요';
 }
 function makeRow(role) {
   const row = node('div', null, 'row'), pick = button('', () => select(role.name), 'pick');
@@ -939,7 +939,7 @@ function updateRoles() {
     view.background.hidden = count === 0; view.background.textContent = count ? '배경 일 ' + count : '';
     view.switched.title = switchedText(role); view.switched.hidden = !role.switched; view.switched.textContent = role.switched ? '대체' : '';
     view.crowded.hidden = !role.compactions?.crowded; view.crowded.textContent = view.crowded.hidden ? '' : '압축';
-    view.crowded.title = view.crowded.hidden ? '' : '4시간 안에 ' + role.compactions.recent + '번 압축했다 — 총괄에게 알렸다';
+    view.crowded.title = view.crowded.hidden ? '' : '4시간 안에 ' + role.compactions.recent + '번 압축했어요. 총괄에게 알렸어요';
     view.pick.title = role.name + ' · ' + statusWords[status] + (line ? ' · ' + line : '');
     const members = children.get(role.name), team = !!members;
     view.team.hidden = !team; view.toggle.hidden = !team; view.row.classList.toggle('team-lead', team);
@@ -1066,14 +1066,14 @@ function updateLimits() {
     const label = w => w.label || windows[w.window] || w.window, text = w => label(w) + ' ' + leftText(w);
     titles.push(...(all.length ? all : limit.pct == null ? [] : [limit]).map(w => (all.length && w.who ? '' : name + ' ') + text(w)));
     const full = limit.mode === 'full';
-    if (full) { fulls.push(name); titles.push(name + ' 끝까지 쓰기 켜짐 — 한도가 찰 때까지 계속한다(계정에 사용 크레딧이 켜져 있으면 100% 뒤 돈이 들 수 있다) · ' + off); }
+    if (full) { fulls.push(name); titles.push(name + ' 끝까지 쓰기 켜짐. 한도가 찰 때까지 계속해요. 계정에 사용 크레딧이 켜져 있으면 100% 뒤 돈이 들 수 있어요 · ' + off); }
     if (main.pct == null) { if (full) parts.push(name + ' 끝까지 쓰기'); continue; }
     parts.push(name + ' ' + (main.window === 'seven_day' ? '' : label(main) + ' ') + leftText(main) + limitMarks(main) + (full ? ' · 끝까지 쓰기' : ''));
     if (['hold','stop'].includes(main.status)) tight = true;
   }
   // 12-03 전수 조사 S13: 사용량 줄은 목록을 접거나 폰 대화 화면 · 좁은 폭에서 안 보인다 — 끝까지 쓰기는 입력칸 줄에도 둔다(돈이 들 수 있는 모드)
   const mark = $('full-mode'); mark.hidden = !fulls.length; mark.textContent = fulls.length ? '끝까지 쓰기 · ' + fulls.join(' · ') : '';
-  mark.title = fulls.length ? '한도가 찰 때까지 계속한다(계정에 사용 크레딧이 켜져 있으면 100% 뒤 돈이 들 수 있다) · ' + off : '';
+  mark.title = fulls.length ? '한도가 찰 때까지 계속해요. 계정에 사용 크레딧이 켜져 있으면 100% 뒤 돈이 들 수 있어요 · ' + off : '';
   $('limits').textContent = parts.join(' · '); $('limits').title = titles.join(' · '); $('limits').classList.toggle('warn', tight);
 }
 // 12-02: 한 번에 일할 수 있는 AI 수(총괄은 따로)
@@ -1082,15 +1082,15 @@ function updateAiCount() {
   box.hidden = !machine || machine.parallel == null;
   if (box.hidden) return;
   box.textContent = '한 번에 일하는 AI 최대 ' + machine.parallel + '개';
-  box.title = (machine.ceiling > machine.parallel ? '상한 ' + machine.ceiling + ' 가운데 지금은 ' + machine.parallel + '개로 줄여 둠 · ' : '')
-    + '총괄은 이 수에 들지 않는다 · 바꾸려면 총괄에게 말한다';
+  box.title = (machine.ceiling > machine.parallel ? '상한 ' + machine.ceiling + ' 가운데 지금은 ' + machine.parallel + '개로 줄여 뒀어요. ' : '')
+    + '총괄은 이 수에 들지 않아요. 바꾸려면 총괄에게 말해 주세요';
 }
 function updateComposer() {
   micUpdate();
   const role = current(), lead = !!role && role.lead, off = !role || role.off;
   if ([recording, converting].some(c => c && c.sid && !state.roles.some(r => r.name === c.session && !r.off))) micCancel();
   $('text-label').textContent = role ? role.name + '에게' : '';
-  $('text').placeholder = !role ? '' : off ? '꺼 둔 역할이다 — 켜면 글을 보낼 수 있다' : lead ? role.name + '에게 맡길 일이나 보탤 말을 적는다' : role.name + '에게 보낼 글을 적는다';
+  $('text').placeholder = !role ? '' : off ? '꺼 둔 역할이에요. 켜면 글을 보낼 수 있어요' : lead ? role.name + '에게 맡길 일이나 보탤 말을 적어 주세요' : role.name + '에게 보낼 글을 적어 주세요';
   // 받아쓰는 동안에도 입력칸을 잠그지 않는다 — 그사이 친 글은 micTyped 가 지킨다.
   $('text').readOnly = sending; $('text').disabled = off; $('send').disabled = sending || off;
   $('image-add').hidden = !lead; $('image-add').disabled = sending; $('image-files').disabled = sending || !lead; $('attachments').hidden = !lead;
@@ -1141,7 +1141,7 @@ function decisionCard(decision) {
     const answers = {};
     for (const field of fields) {
       const value = field.input.value.trim() || Array.from(field.chosen).join(', ');
-      if (!value) { errorLine.textContent = '질문마다 답을 고르거나 적는다'; return; }
+      if (!value) { errorLine.textContent = '질문마다 답을 고르거나 적어 주세요'; return; }
       answers[field.question.question] = value;
     }
     answer.disabled = true;
@@ -1161,13 +1161,13 @@ function actionCard(decision) {
   card.append(node('strong', head + ' · ' + decision.from));
   const list = node('div', null, 'action-list');
   if (action.kind === 'tool_request') {
-    card.append(node('p', {add:'더하기',edit:'고치기',remove:'빼기',on:'켜기',off:'끄기'}[action.action]), node('p', '이 PC 의 모든 프로젝트에 적용된다'));
+    card.append(node('p', {add:'더하기',edit:'고치기',remove:'빼기',on:'켜기',off:'끄기'}[action.action]), node('p', '이 PC 의 모든 프로젝트에 적용돼요'));
     for (const [key,label] of Object.entries({name:'이름',makes:'만드는 것',how:'한 줄 쓰는 법',guide:'쓰는 법 글',cost:'돈',terms_checked:'약관 확인',ledger:'장부',on:'켬'})) card.append(node('p', label + ': ' + String(action.tool[key] ?? '')));
     card.append(node('p', '까닭: ' + action.why));
   } else if (action.kind === 'custom') {
     const text = action.text || '', preview = text.split('\n').slice(0, 8).join('\n').slice(0, 1200);
     card.append(node('p', ({all:'전체 프로젝트',project:'이 프로젝트',role:'이 역할'}[action.scope] || action.scope) + (action.role ? ' · ' + action.role : '')),
-      node('p', '왜: ' + action.why), node('pre', preview || '없음 — 파일을 지운다'));
+      node('p', '왜: ' + action.why), node('pre', preview || '비어 있어요. 파일을 지워요'));
     if (preview.length < text.length) { const more = node('details'); more.append(node('summary', '새 글 전체 보기'), node('pre', text)); card.append(more); }
   } else if (check) {
     card.append(node('p', action.check.name), node('pre', action.check.command),
@@ -1178,15 +1178,15 @@ function actionCard(decision) {
     const r = action.review, words = {area:'넓이 ', lines:'줄 ', chars:'글자 '};
     const small = Object.entries(r.small || {}).map(([key, value]) => (words[key] || key) + value + (key === 'area' ? '%' : '')).join(' · ');
     card.append(node('p', r.name), node('p', 'when: ' + r.when.join(', ')), node('p', '검토 역할: ' + r.reviewers.join(', ')),
-      node('p', '볼 파일: ' + (r.files.join(', ') || '(따로 없다 — 바뀐 파일과 답)')), node('p', '기준: ' + (r.brief || '(맡긴 일의 끝 기준)')),
-      node('p', '가벼운 검토(첫 검토자 하나): ' + (small ? small + ' 미만일 때' : '없음 — 늘 전체 검토') + ' · 나란히 견주기: ' + (r.keep_going ? '함' : '안 함')),
+      node('p', '볼 파일: ' + (r.files.join(', ') || '(따로 없어요. 바뀐 파일과 답을 봐요)')), node('p', '기준: ' + (r.brief || '(맡긴 일의 끝 기준)')),
+      node('p', '가벼운 검토(첫 검토자 하나): ' + (small ? small + ' 미만일 때' : '없음(늘 전체 검토)') + ' · 나란히 견주기: ' + (r.keep_going ? '함' : '안 함')),
       node('p', '왜: ' + action.why));
   } else if (action.kind === 'research') {
     // 레퍼런스 조사(1.15.0): 승인하면 이 PC 에서 이 프로젝트에 그 출처를 켜고 조사를 시작한다 — 다음부터는 묻지 않는다
     card.append(node('p', '주제: ' + action.topic + ' · 쓸 곳: ' + action.purpose),
-      node('p', '승인하면 이 PC 에서 이 프로젝트에 아래 출처를 켜고 조사를 시작한다(다음부터는 묻지 않는다 · 끄기: gaf research deny).'));
+      node('p', '승인하면 이 PC 에서 이 프로젝트에 아래 출처를 켜고 조사를 시작해요. 다음부터는 묻지 않아요(끄기: gaf research deny).'));
     for (const s of action.sources) list.append(node('p', s.label + ' — ' + s.how),
-      node('p', '보내는 것: ' + (action.sent[s.name] || []).join(' · ')), node('small', '약관: ' + s.terms + (s.missing ? ' · 승인하면 깐다: ' + s.needs : '')));
+      node('p', '보내는 것: ' + (action.sent[s.name] || []).join(' · ')), node('small', '약관: ' + s.terms + (s.missing ? ' · 승인하면 깔 것: ' + s.needs : '')));
     card.append(list);
   } else if (action.lines) {
     // 글 줄만 싣는 승인 카드(1.17.0 — REA 켜기 · REA 도구): 제목은 action.title
@@ -1196,7 +1196,7 @@ function actionCard(decision) {
     const total = counts.new + counts.modified + counts.deleted;
     card.append(node('p', '파일 ' + total + '개(새 ' + counts.new + ' · 고침 ' + counts.modified + ' · 지움 ' + counts.deleted + ')'));
     for (const file of action.files) list.append(node('p', (words[file.kind] || file.kind) + ' · ' + file.path));
-    if (total > action.files.length) list.append(node('small', '파일 ' + (total - action.files.length) + '개 더 있다'));
+    if (total > action.files.length) list.append(node('small', '파일 ' + (total - action.files.length) + '개 더 있어요'));
     card.append(list, node('pre', action.message));
   } else {
     card.append(node('p', action.branch + ' → ' + action.upstream + ' · 커밋 ' + action.count + '개'));
@@ -1215,17 +1215,17 @@ function actionCard(decision) {
   };
   // 쓴 글이 있으면 승인하지 않는다 — 승인에는 글이 실리지 않아, 물으려고 쓴 말은 버려지고 커밋만 됐다(11-23 사용자).
   const approve = button('승인', () => reason.value.trim()
-    ? void (errorLine.textContent = '쓴 글이 있다 — 승인에는 글이 실리지 않는다. 물으려면 「물어보기」, 거절하려면 「거절」을 누르고, 승인하려면 글을 지운다.')
+    ? void (errorLine.textContent = '쓴 글이 있어요. 승인에는 글이 실리지 않아요. 물으려면 「물어보기」, 거절하려면 「거절」을 누르고, 승인하려면 글을 지워 주세요.')
     : send('승인'), 'primary');
   const reject = button('거절', () => send(reason.value.trim() ? '거절: ' + reason.value.trim() : '거절'));
   // 물어보기: 승인도 거절도 아닌 말 — 글만 총괄에게 가고 청은 그대로 남는다.
   const ask = button('물어보기', async () => {
     const text = reason.value.trim();
-    if (!text) { errorLine.textContent = '물어볼 글을 쓴다'; return; }
+    if (!text) { errorLine.textContent = '물어볼 글을 써 주세요'; return; }
     lock(true);
     try {
       await api('/api/say', {text:'[' + head + ' ' + decision.id + ' 에 대한 물음 — 승인도 거절도 아니다]\n' + text});
-      reason.value = ''; errorLine.textContent = '총괄에게 보냈다 — 청은 그대로 남아 있다.'; scheduleState();
+      reason.value = ''; errorLine.textContent = '총괄에게 보냈어요. 청은 그대로 남아 있어요.'; scheduleState();
     } catch (error) { errorLine.textContent = error.message; }
     lock(false);
   });
@@ -1279,7 +1279,7 @@ function updateNotices() {
 async function shutdownProgram() {
   if (programStopped || !state || (state.remote || {}).via === 'remote') return;
   const stop = $('program-shutdown');
-  if (!programArmed) { programArmed = true; stop.textContent = '한 번 더 누르면 꺼진다 — 일하던 세션이 멈춘다'; return; }
+  if (!programArmed) { programArmed = true; stop.textContent = '한 번 더 누르면 꺼져요. 일하던 세션이 멈춰요'; return; }
   if (stop.disabled) return;
   stop.disabled = true;
   try {
@@ -1297,14 +1297,14 @@ function showProgramStopped() {
   if (jobTimer !== null) clearTimeout(jobTimer); jobTimer = null;
   $('settings').close(); app.hidden = true;
   $('no-key').hidden = false;
-  $('no-key').textContent = '꺼졌다. 다시 켜려면 바탕화면 아이콘을 더블클릭한다.';
+  $('no-key').textContent = '꺼졌어요. 켜려면 바탕화면 아이콘을 더블클릭하세요.';
   message($('no-key').textContent);
 }
 function updateProgram() {
   const u = state.update || {}, left = u.left;
   $('program-update').hidden = $('program-cancel').hidden = !u.holding;
   $('program-after-work').hidden = !!u.holding;
-  $('program-update').textContent = u.holding ? '새 일을 멈췄다 — 끝나기를 기다리는 것: 일하는 역할 '
+  $('program-update').textContent = u.holding ? '새 일을 멈췄어요. 끝나기를 기다리는 것: 일하는 역할 '
     + left.turns.length + ' · 배경 일 ' + left.jobs.length + ' · 답을 기다리는 카드 ' + left.actions.length : '';
 }
 async function setHold(data) {
@@ -1337,7 +1337,7 @@ function updateLogin() {
   $('login-banners').replaceChildren(); $('settings-login').replaceChildren();
   $('settings-login-section').hidden = !local;
   if (!local) {
-    if (login.lead_needed) $('login-banners').append(node('p', 'PC 화면에서 로그인해야 한다', 'notice'));
+    if (login.lead_needed) $('login-banners').append(node('p', 'PC 화면에서 로그인해야 해요', 'notice'));
     return;
   }
   const control = (engine, text, action) => {
@@ -1348,18 +1348,18 @@ function updateLogin() {
     if (row?.status === 'ok') {
       loginOpened.delete(engine);
       // 그 AI 의 로그인이 안 돼 막혔던 글의 안내는 로그인이 되면 지운다 — 띠는 사라졌는데 안내만 남으면 이미 한 일을 또 하라는 말이 된다.
-      if ($('message').textContent.startsWith('먼저 ' + name + ' 로그인을 한다')) message('');
+      if ($('message').textContent.startsWith('먼저 ' + name + ' 로그인을 해 주세요')) message('');
     }
     if (row?.status === 'needed') {
       const banner = node('div', null, 'notice');
       banner.append(node('p', loginOpened.has(engine)
-        ? '로그인 창이 떴다 — 브라우저에서 로그인을 마치면 여기에 바로 반영된다'
-        : name + ' 로그인이 필요하다 — ' + (engine === 'codex' ? 'ChatGPT' : 'Claude') + ' 구독 계정으로 로그인한다'));
+        ? '로그인 창이 떴어요. 브라우저에서 로그인하면 여기에 바로 반영돼요'
+        : name + ' 로그인이 필요해요. ' + (engine === 'codex' ? 'ChatGPT' : 'Claude') + ' 구독 계정으로 로그인하세요'));
       banner.append(control(engine, loginOpened.has(engine) ? '다시 확인' : name + ' 로그인', loginOpened.has(engine) ? 'check' : 'login'));
       $('login-banners').append(banner);
     }
     const line = node('div', null, 'settings-row'), text = node('div');
-    const words = {ok:'로그인됨', needed:'로그인 안 됨', missing:'부품 없음 — 설치.cmd 를 다시 돌린다', unknown:'확인 못 함'};
+    const words = {ok:'로그인됨', needed:'로그인 안 됨', missing:'부품 없음. 설치.cmd 를 다시 돌리세요', unknown:'확인 못 함'};
     const detail = row ? (words[row.status] || words.unknown) + (row.status === 'ok' && row.plan ? ' · 구독 ' + row.plan : '') : '쓰지 않음';
     text.append(node('p', name), node('small', detail)); line.append(text);
     if (row) {
@@ -1368,7 +1368,7 @@ function updateLogin() {
     }
     if (!row && !(login.selected || []).includes(engine)) {       // 이미 쓰는 AI(역할이 쓰거나 고른 것)에는 「더하기」를 내놓지 않는다
       line.append(control(engine, '이 AI 도 쓰기', 'add'));
-      if (loginAdding.has(engine)) line.append(node('small', '설치 창에서 끝난 뒤 「다시 확인」을 누른다'));
+      if (loginAdding.has(engine)) line.append(node('small', '설치 창에서 끝나면 「다시 확인」을 눌러 주세요'));
     }
     line.append(control(engine, '다시 확인', 'check'));
     $('settings-login').append(line);
@@ -1383,16 +1383,16 @@ function showApp() {
   if (section.hidden) return;
   install.hidden = true;
   if (matchMedia('(display-mode: standalone)').matches || navigator.standalone === true) {
-    status.textContent = '앱으로 열려 있다.';
+    status.textContent = '앱으로 열려 있어요.';
   } else if (appInstalled) {
-    status.textContent = '설치했다 — 홈 화면의 아이콘으로 연다.';
+    status.textContent = '설치했어요. 홈 화면의 아이콘으로 열어 주세요.';
   } else if (appPrompt) {
-    status.textContent = '홈 화면에 두면 주소창 없이 앱처럼 열린다.';
+    status.textContent = '홈 화면에 두면 주소창 없이 앱처럼 열려요.';
     install.hidden = false;
   } else if (window.isSecureContext) {
-    status.textContent = '브라우저 메뉴의 「홈 화면에 추가」를 누르면 앱처럼 열린다(아이폰은 공유 → 홈 화면에 추가).';
+    status.textContent = '브라우저 메뉴의 「홈 화면에 추가」를 누르면 앱처럼 열려요. 아이폰은 공유 → 「홈 화면에 추가」를 눌러 주세요.';
   } else {
-    status.textContent = '지금은 http 로 열려 있다 — 브라우저는 https 로 열린 화면만 앱으로 설치한다.';
+    status.textContent = '지금은 http 로 열려 있어요. 브라우저는 https 로 열린 화면만 앱으로 설치해요.';
   }
 }
 async function installApp() {
@@ -1458,11 +1458,11 @@ function updateSettings() {
     }
     $('settings-outside').append(row);
   }
-  if (here && shut.length > 1) outsideRow('닫힌 곳 ' + shut.length + '곳', '역할이 쓰려는데 아직 승인하지 않은 폴더다', '모두 승인', {approve:shut});
+  if (here && shut.length > 1) outsideRow('닫힌 곳 ' + shut.length + '곳', '역할이 쓰려는데 아직 승인하지 않은 폴더예요', '모두 승인', {approve:shut});
   for (const item of folders) outsideRow(item.folder, (outsideWords[item.state] || item.state) + ' · ' + item.roles.join(', ') + (item.exists ? '' : ' · 없는 폴더')
     + (item.state === 'refused' ? ' · ' + item.why : ''), item.state === 'closed' && '승인', {approve:[item.folder]});
-  for (const folder of granted) outsideRow(folder, '이 PC 에서 승인한 폴더 — 그 아래까지 열린다', '거두기', {revoke:[folder]});
-  $('settings-outside-note').textContent = '@이름은 역할 글에 경로 대신 적는 이름이다 — 진짜 폴더는 PC 마다 고른다. 경로로 적은 곳은 이 PC 에서 승인한 폴더만 열린다 — 파일 하나만 적어도 그 폴더 전체가 열린다.' + (here ? '' : ' 고르기 · 승인은 PC 화면에서 한다.');
+  for (const folder of granted) outsideRow(folder, '이 PC 에서 승인한 폴더예요. 그 아래까지 열려요', '거두기', {revoke:[folder]});
+  $('settings-outside-note').textContent = '@이름은 역할 글에 경로 대신 적는 이름이에요. 진짜 폴더는 PC 마다 골라요. 경로로 적은 곳은 이 PC 에서 승인한 폴더만 열려요. 파일 하나만 적어도 그 폴더 전체가 열려요.' + (here ? '' : ' 고르기와 승인은 PC 화면에서 해요.');
   $('outside-form').hidden = !here; $('outside-form').onsubmit = declareOutside;
   $('settings-outside-section').hidden = !here && !folders.length && !granted.length && !labels.length;      // PC 화면에는 늘 보인다(첫 이름을 더할 곳)
   updateTools();
@@ -1474,7 +1474,7 @@ function updateSettings() {
     // 1.28.3(12-03 사용자 「…그냥 얼마남았는지만」): 「N% 남음」만 · 보류 · 멈춤 · 끝까지 쓰기(첫 줄)일 때만 붙인다
     const full = limit.mode === 'full', all = limit.windows_detail || [], first = all.find(w => w.window === 'seven_day') || limit;
     for (const w of [first, ...all.filter(w => w.window !== first.window)]) {
-      const detail = (w.pct == null ? (engine === 'codex' ? '아직 못 읽음 — GPT 역할이 일하거나 지휘자를 켤 때 읽는다' : '아직 못 읽음') : leftText(w))
+      const detail = (w.pct == null ? (engine === 'codex' ? '아직 못 읽음. GPT 역할이 일하거나 지휘자를 켤 때 읽어요' : '아직 못 읽음') : leftText(w))
         + limitMarks(w) + (w === first && full ? ' · 끝까지 쓰기' : '');
       const row = settingsRow((names[engine] || engine) + ' · ' + (w.label || windows[w.window] || w.window), detail);
       // 한도 모드(1.18.0 · 엔진마다 · 이 PC 의 모든 프로젝트): 끝까지 쓰기는 돈이 들 수 있어 바꾸기는 PC 화면에서만 — 엔진의 첫 줄에 한 번
@@ -1498,7 +1498,7 @@ async function declareOutside(event) {
   if (name && await act('/api/outside', {declare:{[name]:$('outside-about').value.trim()}}, 'settings-error')) { $('outside-name').value = ''; $('outside-about').value = ''; }
 }
 // ── 외부 도구 ──
-const toolCosts={none:'들지 않는다',subscription:'구독 안(추가 비용 없음)',metered:'크레딧 · 사용료가 든다',unknown:'모른다'};
+const toolCosts={none:'들지 않음',subscription:'구독 안(추가 비용 없음)',metered:'크레딧 · 사용료 있음',unknown:'모름'};
 const toolRunText=run=>(run||[]).map(word=>word.includes(' ')?'"'+word+'"':word).join(' ');
 async function changeTool(data) {
   if(state.remote?.via!=='local')return false;
@@ -1510,26 +1510,26 @@ async function changeTool(data) {
 function editTool(tool) {
   if(state.remote?.via!=='local')return;
   const box=$('tool-editor'),fields={},editing=!!tool;tool=tool||{};box.className='form';box.hidden=false;box.replaceChildren();
-  for(const [key,label,max] of [['name','이름',40],['makes','만드는 것',100],['how','한 줄 쓰는 법',500],['guide','쓰는 법 글의 경로(없어도 된다)',1024],['cost','돈',0],['run','역할이 돌릴 명령(선택)',4000]]) {
+  for(const [key,label,max] of [['name','이름',40],['makes','만드는 것',100],['how','한 줄 쓰는 법',500],['guide','쓰는 법 글의 경로(선택)',1024],['cost','돈',0],['run','역할이 돌릴 명령(선택)',4000]]) {
     const wrap=node('label',label),input=node(key==='cost'?'select':'input');
     if(key==='cost')for(const [value,text] of Object.entries(toolCosts)){const option=node('option',text);option.value=value;input.append(option);}
     else input.maxLength=max;
     input.value=key==='run'?toolRunText(tool.run):tool[key]||(key==='cost'?'unknown':'');input.readOnly=editing&&key==='name';fields[key]=input;wrap.append(input);box.append(wrap);
-    if(key==='run')wrap.append(node('small','이 명령 뒤에 역할이 인자를 붙여 제 셸로 돌린다. 믿는 도구만, 프로젝트 밖에 있는 것만 적는다. python · node 같은 인터프리터로 시작하면 스크립트의 온전한 경로까지 적는다. 예: python -X utf8 -I C:/도구/tool.py'));
+    if(key==='run')wrap.append(node('small','역할이 이 명령 뒤에 인자를 붙여 자기 셸에서 돌려요. 믿는 도구만, 프로젝트 밖에 있는 것만 적어 주세요. python · node 같은 인터프리터로 시작하면 스크립트의 온전한 경로까지 적어 주세요. 예: python -X utf8 -I C:/도구/tool.py'));
   }
   const cancel=button('취소',()=>box.replaceChildren()),save=button('저장',async()=>{
     save.disabled=cancel.disabled=true;for(const f of Object.values(fields))f.disabled=true;
     const ok=await changeTool({action:editing?'edit':'add',...Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,v.value]))});
     if(ok)box.replaceChildren();else {save.disabled=cancel.disabled=false;for(const f of Object.values(fields))f.disabled=false;}
   });
-  box.append(node('p','이 PC 의 모든 프로젝트에 적용된다. 키 · 토큰은 적지 않는다(환경변수의 이름만).'),save,cancel);
+  box.append(node('p','이 PC 의 모든 프로젝트에 적용돼요. 키나 토큰은 적지 말고 환경변수 이름만 적어 주세요.'),save,cancel);
 }
 function updateTools() {
   const box=$('settings-tools'),here=state.remote?.via==='local',rows=state.tools||[];
   $('settings-tools-section').hidden=false;box.replaceChildren();$('tool-editor').hidden=!here;
   if(!here)$('tool-editor').replaceChildren();
   $('tools-error').textContent=state.tools_error||'';
-  if(!rows.some(t=>t.source==='pc'))box.append(node('p','이 PC 에 등록한 외부 도구가 없다. 그림 · 소리 · 3D 도구를 더하면 이 PC 의 모든 프로젝트의 총괄이 안다.'));
+  if(!rows.some(t=>t.source==='pc'))box.append(node('p','이 PC 에 등록한 외부 도구가 없어요. 그림 · 소리 · 3D 도구를 더하면 이 PC 의 모든 프로젝트 총괄이 알게 돼요.'));
   for(const tool of rows) {
     const row=settingsRow(tool.name+' · '+(tool.makes||''),'돈: '+(toolCosts[tool.cost]||toolCosts.unknown)+' · '+(tool.source==='pc'?'이 PC':'프로젝트')+' · '+(tool.project_off?'이 프로젝트에서 끔':tool.on?'켬':'끔'));
     if(tool.guide)row.append(node('small',tool.guide+(tool.guide_missing?'(글 없음)':'')));
@@ -1538,14 +1538,14 @@ function updateTools() {
       for(const [text,action] of [[tool.pc_on?'끄기':'켜기',tool.pc_on?'off':'on'],[tool.project_off?'다시 쓰기':'이 프로젝트에서 끄기',tool.project_off?'project_on':'project_off'],['고치기','edit'],['빼기','remove']]) {
         const b=button(text,async()=>{
           if(action==='edit')return editTool(tool);
-          if(action==='remove'&&!confirm('이 PC 의 모든 프로젝트에서 빠진다. 깔린 도구와 만든 파일은 지우지 않는다'))return;
+          if(action==='remove'&&!confirm('이 PC 의 모든 프로젝트에서 빠져요. 깔린 도구와 만든 파일은 지우지 않아요'))return;
           b.disabled=true;await changeTool({action,name:tool.name});b.disabled=false;
         });row.append(b);
       }
     }
     box.append(row);
   }
-  box.append(here?button('도구 더하기',()=>editTool()):node('p','더하고 고치는 것은 프로그램이 켜진 PC 에서 한다'));
+  box.append(here?button('도구 더하기',()=>editTool()):node('p','더하고 고치는 건 프로그램이 켜진 PC 에서 해요'));
 }
 // ── 외부 도구 끝 ──
 async function showRemote() {
@@ -1566,23 +1566,23 @@ async function showRemote() {
     // 기다린 뒤의 값을 복사한다. 그리는 동안 바뀌어도 비교할 값은 남긴다.
     const remote = {...state.remote}, signature = JSON.stringify(remote), rows = [];
     $('settings-program').hidden = remote.via === 'remote'; showApp();
-    if (remote.via === 'remote') rows.push(node('p', '이 기기는 원격으로 붙어 있다 — 기기 등록과 끊기는 PC 화면에서 한다', 'muted'));
-    else if (!remote.enabled) rows.push(node('p', '폰 · 다른 컴퓨터에서 쓰려면 켠다. 이 PC 의 Tailscale 이 인터넷 주소 하나를 열고, 등록한 기기만 들어온다.', 'muted'), publicSwitch('on'));
+    if (remote.via === 'remote') rows.push(node('p', '이 기기는 원격으로 붙어 있어요. 기기 등록과 끊기는 PC 화면에서 해요', 'muted'));
+    else if (!remote.enabled) rows.push(node('p', '폰이나 다른 컴퓨터에서 쓰려면 켜 주세요. 이 PC 의 Tailscale 이 인터넷 주소 하나를 열고, 등록한 기기만 들어와요.', 'muted'), publicSwitch('on'));
     else {
       const code = node('p', '', 'message'); code.setAttribute('role','status');
       rows.push(button('기기 등록', async () => {
-        try { const started = await api('/api/pair/start', {}); code.textContent = '등록 코드: ' + started.code + ' — ' + Math.floor(started.seconds / 60) + '분 안에 폰 화면에 넣는다'; }
+        try { const started = await api('/api/pair/start', {}); code.textContent = '등록 코드: ' + started.code + ' — ' + Math.floor(started.seconds / 60) + '분 안에 폰 화면에 넣어 주세요'; }
         catch (error) { code.textContent = error.message; }
       }), code);
       // 12-03 확인 S8-3: 공개인지 모르면 숨기지 않고 알린다
       // 1.28.3: 공개 줄은 켜짐인데 Tailscale 넘김이 비었다 — 사람의 켜기와 같은 길(public_on)로 다시 건다
-      if (remote.public && remote.route_missing) { rows.unshift(node('p', '공개 길 기록은 켜져 있는데 Tailscale 에 넘김이 없다 — 폰 · 다른 PC 에서 열리지 않는다', 'message')); rows.push(publicSwitch('again')); }
+      if (remote.public && remote.route_missing) { rows.unshift(node('p', '공개 길 기록은 켜져 있는데 Tailscale 에 넘김이 없어요. 폰이나 다른 PC 에서 열리지 않아요', 'message')); rows.push(publicSwitch('again')); }
       if (remote.public || remote.unknown) rows.push(publicSwitch('off'));
-      if (remote.unknown) rows.unshift(node('p', '공개 길인지 모른다 — 이 PC 의 프로젝트 목록을 읽지 못했다(끄기는 할 수 있다)', 'message'));
-      if (remote.public && !remote.listening) rows.unshift(node('p', '공개 문이 닫혀 있다 — 이 PC의 포트를 열지 못했다', 'message'));
+      if (remote.unknown) rows.unshift(node('p', '공개 길인지 알 수 없어요. 이 PC 의 프로젝트 목록을 읽지 못했어요. 끄기는 할 수 있어요', 'message'));
+      if (remote.public && !remote.listening) rows.unshift(node('p', '공개 문이 닫혀 있어요. 이 PC의 포트를 열지 못했어요', 'message'));
       if (remote.public && remote.listening) {
         const address = node('p', remote.address, 'message'), qr = node('div');
-        rows.unshift(node('p', '공개 길 — 인터넷에서 열린다'), address, node('p', '이 PC 에 켜져 있는 프로젝트를 모두 이 주소 하나로 연다 — 폰의 프로젝트 목록에서 고른다', 'muted'), qr);
+        rows.unshift(node('p', '인터넷에서 열리는 공개 길이에요'), address, node('p', '이 PC 에 켜져 있는 프로젝트를 모두 이 주소 하나로 열어요. 폰의 프로젝트 목록에서 고르면 돼요', 'muted'), qr);
         if (data && qrAddress === remote.address) {
           const canvas = node('canvas'), scale = Math.max(1, Math.floor(200 / (data.size + 8)));
           canvas.width = canvas.height = (data.size + 8) * scale;
@@ -1598,7 +1598,7 @@ async function showRemote() {
         row.append(button('끊기', async () => { if (await act('/api/devices', {forget:device.id}, 'settings-error')) showRemote(); })); rows.push(row);
       }
       if (failure) rows.push(node('p', failure, 'message'));
-      else if (!listed?.devices.length) rows.push(node('p', '등록한 기기가 없다', 'muted'));
+      else if (!listed?.devices.length) rows.push(node('p', '등록한 기기가 없어요', 'muted'));
     }
     if (!current()) return;
     box.replaceChildren(...rows);
@@ -1616,11 +1616,11 @@ function publicSwitch(action) {
     if (busy) return;
     if (!armed) {
       showRemote.result = null; messages.replaceChildren();
-      armed = true; toggle.textContent = {on:'한 번 더 누르면 켠다', off:'한 번 더 누르면 꺼진다', again:'한 번 더 누르면 같은 주소로 다시 건다'}[action];
+      armed = true; toggle.textContent = {on:'한 번 더 누르면 켜요', off:'한 번 더 누르면 꺼져요', again:'한 번 더 누르면 그 주소로 다시 걸어요'}[action];
       if (action === 'on') messages.replaceChildren(...[
-        '① 그 주소는 인터넷 어디서나 열린다 — 들어오는 것은 등록한 기기뿐이고, 등록한 기기는 이 PC 에 켜져 있는 프로젝트를 모두 연다',
-        '② 이 PC 의 Tailscale 기기 이름이 공개 기록에 남고 지울 수 없다',
-        '③ Tailscale 무료 요금제는 비상업용이다'
+        '① 그 주소는 인터넷 어디서나 열려요. 들어올 수 있는 건 등록한 기기뿐이고, 등록한 기기는 이 PC 에 켜져 있는 프로젝트를 모두 열 수 있어요',
+        '② 이 PC 의 Tailscale 기기 이름이 공개 기록에 남고 지울 수 없어요',
+        '③ Tailscale 무료 요금제는 비상업용이에요'
       ].map(text => node('p', text, 'message')));
       return;
     }
@@ -1628,7 +1628,7 @@ function publicSwitch(action) {
     const closed = showRemote.closed;
     try {
       const result = await api('/api/remote', {action:action === 'off' ? 'off' : 'on'});
-      if (!result.ok) { const error = new Error('요청을 마치지 못했다'); error.lines = result.lines; throw error; }
+      if (!result.ok) { const error = new Error('요청을 마치지 못했어요'); error.lines = result.lines; throw error; }
       if (closed === showRemote.closed) showRemote.result = result;
     } catch (error) {
       if (closed === showRemote.closed) showRemote.result = {lines:error.lines || [error.message]};
@@ -1686,12 +1686,12 @@ async function showProjects(note) {
         // 목록에서만 뺀다 — 폴더 · 파일은 그대로다(「새 프로젝트 → 이미 있는 게임 폴더」로 다시 더할 수 있다).
         const drop = button('목록에서 빼기', async () => {
           drop.disabled = true; $('projects-error').textContent = '';
-          try { await api('/api/projects', {forget:project.root}); await showProjects('목록에서 뺐다 — 폴더와 파일은 그대로다'); }
+          try { await api('/api/projects', {forget:project.root}); await showProjects('목록에서 뺐어요. 폴더와 파일은 그대로예요'); }
           catch (error) { $('projects-error').textContent = error.message; drop.disabled = false; }
         });
         row.append(drop);
       }
-      else if (!listed.can_open && project.status === 'off') row.append(node('small', 'PC 에서 켠다'));      // 폰 · 원격: 꺼진 것은 PC 에서만 켠다
+      else if (!listed.can_open && project.status === 'off') row.append(node('small', 'PC 에서 켜요'));      // 폰 · 원격: 꺼진 것은 PC 에서만 켠다
       box.append(row);
     }
     if (note) $('projects-error').textContent = note;
@@ -1711,7 +1711,7 @@ $('project-new-fresh').addEventListener('change', projectKind);
 $('project-new-open').addEventListener('click', () => { $('project-new-open').hidden = true; $('project-new-form').hidden = false; projectKind(); $('project-new-path').focus(); });
 $('project-new-pick').addEventListener('click', async () => {
   const pick = $('project-new-pick'), status = $('project-new-error');
-  pick.disabled = true; status.textContent = 'PC 화면에 폴더 선택 창을 띄웠다 — 고르면 여기에 들어온다(안 보이면 작업 표시줄을 본다)';
+  pick.disabled = true; status.textContent = 'PC 화면에 폴더 선택 창을 띄웠어요. 고르면 여기에 들어와요. 안 보이면 작업 표시줄을 봐 주세요';
   try { const got = await api('/api/projects', {pick:true, start:$('project-new-path').value.trim()}); if (got.folder) $('project-new-path').value = got.folder; status.textContent = ''; }
   catch (error) { status.textContent = error.message; }
   pick.disabled = false;
@@ -1719,9 +1719,9 @@ $('project-new-pick').addEventListener('click', async () => {
 $('project-new-form').addEventListener('submit', async event => {
   event.preventDefault();
   const fresh = $('project-new-fresh').checked, path = $('project-new-path').value.trim(), name = $('project-new-name').value.trim(), status = $('project-new-error'), save = $('project-new-save');
-  if (fresh && !name) { status.textContent = '프로젝트 이름을 적는다'; return; }
-  if (!path) { status.textContent = fresh ? '만들 위치를 고르거나 적는다' : '게임 폴더를 고르거나 적는다'; return; }
-  save.disabled = true; status.textContent = '만드는 중이다 — 새 프로젝트를 켜고 그 화면으로 간다';
+  if (fresh && !name) { status.textContent = '프로젝트 이름을 적어 주세요'; return; }
+  if (!path) { status.textContent = fresh ? '만들 위치를 고르거나 적어 주세요' : '게임 폴더를 고르거나 적어 주세요'; return; }
+  save.disabled = true; status.textContent = '만드는 중이에요. 새 프로젝트를 켜고 그 화면으로 가요';
   try { location.href = appAddress((await api('/api/projects', {add: fresh ? {parent:path, name} : {folder:path}})).url); }
   catch (error) { status.textContent = error.message; save.disabled = false; }
 });
@@ -1733,20 +1733,20 @@ addEventListener('focus', seenHere); seenHere();
 // GPT 로 받아쓰기의 API 키를 넣고 지운다(PC 화면에서만 — 서버도 막는다). 넣은 값은 칸에 남기지 않는다.
 function showVoice() {
   const gpt = state?.voice_gpt || '';
-  $('voice-status').textContent = gpt ? 'GPT 로 받아쓴다 — 안 되면 이 PC 의 음성 인식으로 받아쓴다' : state?.voice === 'pc' ? '이 PC 의 음성 인식으로 받아쓴다' : '이 PC 에 음성 인식이 깔려 있지 않다 — 키를 넣으면 GPT 로 받아쓴다';
+  $('voice-status').textContent = gpt ? 'GPT 로 받아써요. 안 되면 이 PC 의 음성 인식으로 받아써요' : state?.voice === 'pc' ? '이 PC 의 음성 인식으로 받아써요' : '이 PC 에 음성 인식이 깔려 있지 않아요. 키를 넣으면 GPT 로 받아써요';
   $('voice-form').hidden = state?.remote?.via === 'remote'; $('voice-clear').hidden = gpt !== '화면';
 }
 $('voice-form').addEventListener('submit', async event => {
   event.preventDefault();
   const input = $('voice-key'), status = $('voice-error'), value = input.value.trim();
-  if (!value) { status.textContent = 'API 키를 붙여 넣는다'; return; }
-  $('voice-save').disabled = true; status.textContent = '키를 확인하는 중이다';
-  try { await api('/api/voice', {key:value}); input.value = ''; await receiveState(); showVoice(); status.textContent = '저장했다 — 다음 받아쓰기부터 GPT 로 받아쓴다'; }
+  if (!value) { status.textContent = 'API 키를 붙여 넣어 주세요'; return; }
+  $('voice-save').disabled = true; status.textContent = '키를 확인하는 중이에요';
+  try { await api('/api/voice', {key:value}); input.value = ''; await receiveState(); showVoice(); status.textContent = '저장했어요. 다음 받아쓰기부터 GPT 로 받아써요'; }
   catch (error) { status.textContent = error.message; }
   $('voice-save').disabled = false;
 });
 $('voice-clear').addEventListener('click', async () => {
-  try { await api('/api/voice', {clear:true}); await receiveState(); showVoice(); $('voice-error').textContent = '키를 지웠다'; }
+  try { await api('/api/voice', {clear:true}); await receiveState(); showVoice(); $('voice-error').textContent = '키를 지웠어요'; }
   catch (error) { $('voice-error').textContent = error.message; }
 });
 const voiceOpen = $('settings-open'); voiceOpen.addEventListener('click', showVoice);          // 설정을 열 때 지금 모습으로(옛 시험이 설정 단추의 첫 손잡이를 글자로 찾는다 — 같은 글자를 앞에 두지 않는다)
@@ -1776,7 +1776,7 @@ function settingsNav() {
   for (const tab of tabs) {
     const chosen = tab.dataset.tab === settingsTab;
     tab.setAttribute('aria-selected', String(chosen)); tab.tabIndex = chosen ? 0 : -1;
-    if (needs.has(tab.dataset.tab)) { tab.dataset.need = ''; tab.setAttribute('aria-label', tab.textContent + ' — 손볼 것이 있다'); }
+    if (needs.has(tab.dataset.tab)) { tab.dataset.need = ''; tab.setAttribute('aria-label', tab.textContent + ' — 손볼 것이 있어요'); }
     else { delete tab.dataset.need; tab.removeAttribute('aria-label'); }
   }
   for (const section of sections) section.classList.toggle('tab-off', section.dataset.tab !== settingsTab);
@@ -1864,7 +1864,7 @@ $('role-new-form').addEventListener('submit', async event => {
   const name = $('role-new-name').value.trim(), duty = $('role-new-duty').value.trim(), data = {action:'new', name, duty};
   const template = $('role-new-template').value;
   if (template) data.template = template;
-  if (!name || (!duty && !template)) { $('role-new-error').textContent = '이름과 하는 일을 적는다'; return; }
+  if (!name || (!duty && !template)) { $('role-new-error').textContent = '이름과 하는 일을 적어 주세요'; return; }
   if ($('role-new-engine').value) data.engine = $('role-new-engine').value;
   if ($('role-new-model').value.trim()) data.model = $('role-new-model').value.trim();
   if ($('role-new-effort').value) data.effort = $('role-new-effort').value;
@@ -1968,10 +1968,10 @@ async function refreshDetail() {
     const detail = await api('/api/role?name=' + encodeURIComponent(name));
     if (name !== selected || version !== detailVersion) return;
     detailSandbox = detail.sandbox || []; updateNow();
-    $('panel-error').textContent = ''; renderRoleText(detail); $('handoff').textContent = detail.handoff || '(비어 있다)';
+    $('panel-error').textContent = ''; renderRoleText(detail); $('handoff').textContent = detail.handoff || '(비어 있어요)';
     const ids = new Set(detail.tasks.map(t => t.id));
     for (const [id, view] of taskNodes) if (!ids.has(id)) { view.box.remove(); taskNodes.delete(id); }
-    if (!detail.tasks.length && !$('task-list').children.length) $('task-list').append(node('p', '맡은 일이 아직 없다', 'muted'));
+    if (!detail.tasks.length && !$('task-list').children.length) $('task-list').append(node('p', '맡은 일이 아직 없어요', 'muted'));
     for (const task of detail.tasks) {
       let view = taskNodes.get(task.id);
       if (!view) {
@@ -1999,7 +1999,7 @@ async function refreshDetail() {
         }
         else { const a = node('a', artifact.path.split('/').pop() + (lead ? ' · ' + artifact.role : '')); a.href = fileURL(artifact.path); a.target = '_blank'; a.rel = 'noopener noreferrer'; a.title = artifact.path; $('artifacts').append(a); }
       }
-      if (!made.length) $('artifacts').append(node('p', '결과물이 아직 없다', 'muted'));
+      if (!made.length) $('artifacts').append(node('p', '결과물이 아직 없어요', 'muted'));
     }
   } catch (error) { if (name === selected && version === detailVersion) $('panel-error').textContent = error.message; }
   finally { detailBusy = false; if (detailDirty) refreshDetail(); }
@@ -2015,7 +2015,7 @@ function jobCard(job) {
   const title = node('strong'), status = node('p', '', 'muted'), command = node('p', '', 'job-command'), error = node('p', '', 'message'); error.setAttribute('role', 'status');
   const output = button('출력', () => openJob(job.id));
   const stop = button('멈춤', async () => {
-    if (!view.armed) { view.armed = true; stop.textContent = '한 번 더 누르면 멈춘다'; return; }
+    if (!view.armed) { view.armed = true; stop.textContent = '한 번 더 누르면 멈춰요'; return; }
     stop.disabled = true;
     try { await api('/api/job/stop', {id:job.id}); scheduleState(); }
     catch (failure) { error.textContent = failure.message; stop.disabled = false; }
@@ -2037,7 +2037,7 @@ function updateJobs() {
 }
 async function readJob() {
   const id = outputJob, version = ++outputVersion; $('job-reload').disabled = true; $('job-error').textContent = '';
-  try { const result = await api('/api/job?id=' + encodeURIComponent(id) + '&lines=200'); if (version === outputVersion) $('job-text').textContent = result.text || '(출력이 없다)'; }
+  try { const result = await api('/api/job?id=' + encodeURIComponent(id) + '&lines=200'); if (version === outputVersion) $('job-text').textContent = result.text || '(출력이 없어요)'; }
   catch (error) { if (version === outputVersion) $('job-error').textContent = error.message; }
   finally { if (version === outputVersion) $('job-reload').disabled = false; }
 }
@@ -2050,8 +2050,8 @@ function changesVisible() { return panelVisible() && !$('pane-changes').hidden; 
 function resetChanges() { changesVersion++; changeNodes.clear(); $('changes').replaceChildren(); $('changes-summary').textContent = ''; $('changes-error').textContent = ''; }
 function diffBlock(diff) {
   const out = document.createDocumentFragment();
-  if (diff.binary) { out.append(node('p', '글이 아닌 파일이라 차이를 보이지 않는다', 'muted')); return out; }
-  if (!/^[+\- ]/m.test(diff.text)) { out.append(node('p', diff.status === 'A' ? '빈 파일이다' : '줄 차이가 없다', 'muted')); return out; }   // 줄이 하나도 없다(빈 새 파일 · 모드만 바뀜)
+  if (diff.binary) { out.append(node('p', '글이 아닌 파일이라 차이를 보여 주지 않아요', 'muted')); return out; }
+  if (!/^[+\- ]/m.test(diff.text)) { out.append(node('p', diff.status === 'A' ? '빈 파일이에요' : '줄 차이가 없어요', 'muted')); return out; }   // 줄이 하나도 없다(빈 새 파일 · 모드만 바뀜)
   const box = node('div', null, 'diff'); let before = 0, after = 0;
   for (const line of diff.text.split('\n')) {
     const row = node('div', null, 'dl'), sign = line[0]; let number = '', mark = '', text = line.slice(1);
@@ -2062,7 +2062,7 @@ function diffBlock(diff) {
     else { number = after++; before++; }
     row.append(node('span', String(number), 'no'), node('span', mark, 'sign'), node('span', text)); box.append(row);
   }
-  out.append(box); if (diff.truncated) out.append(node('p', '차이가 커서 앞부분만 보인다', 'muted'));
+  out.append(box); if (diff.truncated) out.append(node('p', '차이가 커서 앞부분만 보여요', 'muted'));
   return out;
 }
 async function loadChange(path, view) {
@@ -2085,7 +2085,7 @@ function changeRow(file) {
 }
 function showChanges(listed) {
   const box = $('changes'), role = current(); $('changes-error').textContent = listed.error || '';
-  if (!listed.git) { changeNodes.clear(); $('changes-summary').textContent = ''; box.replaceChildren(...(listed.error ? [] : [node('p', 'git 저장소의 뿌리가 아니라서 바뀐 코드를 볼 수 없다', 'muted')])); return; }
+  if (!listed.git) { changeNodes.clear(); $('changes-summary').textContent = ''; box.replaceChildren(...(listed.error ? [] : [node('p', 'git 저장소의 뿌리가 아니라서 바뀐 코드를 볼 수 없어요', 'muted')])); return; }
   $('changes-summary').textContent = [listed.branch, '파일 ' + (listed.files.length + listed.more), '+' + listed.adds + ' −' + listed.dels + (listed.more ? ' (앞 ' + listed.files.length + '개)' : ''), listed.scope && role ? role.name + '의 쓰기 범위 안' : ''].filter(Boolean).join(' · ');
   const paths = new Set(listed.files.map(file => file.path));
   for (const [path, view] of changeNodes) if (!paths.has(path)) { view.box.remove(); changeNodes.delete(path); }
@@ -2100,8 +2100,8 @@ function showChanges(listed) {
     if (box.children[index] !== view.box) box.insertBefore(view.box, box.children[index] || null);
   });
   while (box.children.length > listed.files.length) box.lastElementChild.remove();
-  if (!listed.files.length) box.append(node('p', '바뀐 파일이 없다', 'muted'));
-  else if (listed.more) box.append(node('p', '파일이 ' + listed.more + '개 더 있다 — 앞의 ' + listed.files.length + '개만 보인다', 'muted'));
+  if (!listed.files.length) box.append(node('p', '바뀐 파일이 없어요', 'muted'));
+  else if (listed.more) box.append(node('p', '파일이 ' + listed.more + '개 더 있어요. 앞의 ' + listed.files.length + '개만 보여요', 'muted'));
 }
 async function refreshChanges() {
   if (!selected || !state || !changesVisible()) return;
@@ -2115,7 +2115,7 @@ $('changes-refresh').addEventListener('click', refreshChanges);
 async function loadTask(id, view) {
   try {
     const task = await api('/api/task?id=' + encodeURIComponent(id));
-    view.full.textContent = (task.result || '(아직 결과가 없다)') + (task.wrote && task.wrote.length ? '\n\n도구로 쓴 파일:\n' + task.wrote.join('\n') : '');
+    view.full.textContent = (task.result || '(아직 결과가 없어요)') + (task.wrote && task.wrote.length ? '\n\n도구로 쓴 파일:\n' + task.wrote.join('\n') : '');
     for (const round of task.reviews || []) {
       view.full.append(node('div', 'r' + round.n + (round.adopted ? ' 채택' : ' 비채택 — ' + round.why)));
       if (round.snapshot) for (const path of round.files || []) {
@@ -2176,7 +2176,7 @@ async function showRoleInfo(name) {
   const engine = [detail.engine, detail.model, detail.effort].filter(Boolean).join(' · ');
   box.replaceChildren(...(engine ? [node('p', engine, 'path')] : []),
     node('p', '쓰기 범위: ' + ((detail.write || []).join(', ') || '없음(읽기만)'), 'path'),
-    node('p', 'team/' + name + '/역할.md', 'path'), prose(body || '(글이 없다)'));
+    node('p', 'team/' + name + '/역할.md', 'path'), prose(body || '(글이 없어요)'));
   for (const layer of detail.custom || []) {
     if (layer.scope === 'role' && String(layer.text || '').trim()) box.append(node('p', 'Custom · 역할 — ' + layer.path, 'path'), prose(layer.text.trim()));
   }
@@ -2196,7 +2196,7 @@ function toggleMenu(anchor, name) {
   if (!role.off) {
     let armed = false;
     const reset = item('새로 시작', () => {
-      if (!armed) { armed = true; reset.textContent = '한 번 더 누르면 인계를 지난 것으로 옮기고 세션을 비운다'; return; }
+      if (!armed) { armed = true; reset.textContent = '한 번 더 누르면 인계를 지난 것으로 옮기고 세션을 비워요'; return; }
       closeMenu(); act('/api/role', {action:'reset', name});
     }, 'danger');
     reset.disabled = busy;
@@ -2247,7 +2247,7 @@ function checkVersion() {
   if (pageVersion === null) pageVersion = state.version;
   if (state.version === pageVersion) return false;
   if (!reloadBlocked() && reloadPage()) return true;
-  message('새 판(' + state.version + ')이 깔렸다 — 하던 것을 마치면 화면을 새로 연다');
+  message('새 판(' + state.version + ')이 깔렸어요. 하던 걸 마치면 화면을 새로 열어요');
   return false;
 }
 function restoreCarried() {                     // 첫 상태를 받은 뒤 한 번 — 고른 세션은 receiveState 가 먼저 고른다
@@ -2326,7 +2326,7 @@ async function connect() {
     source.onerror = () => {
       if (stream !== source) return;                                        // 앞서 닫은 연결의 늦은 오류
       if (waitingToStop()) { showProgramStopped(); return; }
-      setConnectionLost(true); message('연결을 다시 잇는 중이다');
+      setConnectionLost(true); message('다시 연결하는 중이에요');
       if (stream.readyState === EventSource.CLOSED) reconnectLater();       // 브라우저가 다시 잇기를 그만뒀다(502 같은 답)
     };
     let opened = false;
@@ -2369,12 +2369,12 @@ function showAttachments() {
 }
 function addFiles(files) {
   if (sending) return;
-  const role = current(); if (!role || !role.lead) { message('그림은 총괄에게만 보낸다'); return; }
+  const role = current(); if (!role || !role.lead) { message('그림은 총괄에게만 보낼 수 있어요'); return; }
   let error = '';
   for (const file of files) {
-    if (!/\.(png|jpe?g|gif|webp)$/i.test(file.name)) { error = 'png · jpg · jpeg · gif · webp 그림만 넣는다'; continue; }
-    if (file.size > 8 * 1024 * 1024) { error = '그림은 장당 8MB까지 넣는다'; continue; }
-    if (attachments.length >= 4) { error = '그림은 4장까지 넣는다'; continue; }
+    if (!/\.(png|jpe?g|gif|webp)$/i.test(file.name)) { error = 'png · jpg · jpeg · gif · webp 그림만 넣을 수 있어요'; continue; }
+    if (file.size > 8 * 1024 * 1024) { error = '그림은 장당 8MB까지 넣을 수 있어요'; continue; }
+    if (attachments.length >= 4) { error = '그림은 4장까지 넣을 수 있어요'; continue; }
     attachments.push({file, url:URL.createObjectURL(file)});
   }
   message(error); showAttachments();
@@ -2390,7 +2390,7 @@ $('text').addEventListener('paste', event => {
   if (files.length) { event.preventDefault(); addFiles(files); }
 });
 function base64(file) {
-  return new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result.split(',', 2)[1]); reader.onerror = () => reject(new Error('그림을 읽지 못했다')); reader.readAsDataURL(file); });
+  return new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result.split(',', 2)[1]); reader.onerror = () => reject(new Error('그림을 읽지 못했어요')); reader.readAsDataURL(file); });
 }
 // 총괄에게는 say(그림도), 다른 역할에게는 send(글만)로 보낸다.
 $('composer').addEventListener('submit', async event => {
@@ -2404,7 +2404,7 @@ $('composer').addEventListener('submit', async event => {
     return;
   }
   if (!elsewhere) micCancel();                                  // 마지막 받아쓰기는 버린다 — 보낸 글이나 빈 입력칸을 뒤늦게 바꾸지 않는다
-  if (!text.trim() && !pictures.length) { message(role.lead ? '글이나 그림을 넣는다' : '글을 넣는다'); return; }
+  if (!text.trim() && !pictures.length) { message(role.lead ? '글이나 그림을 넣어 주세요' : '글을 넣어 주세요'); return; }
   const item = {name,text,pictures,lead:role.lead,after:talk.last,status:'sending'};
   outboxes.set(name,[...(outboxes.get(name) || []),item]);
   if (role.lead) { attachments = []; showAttachments(); }
@@ -2535,10 +2535,10 @@ function micUpdate() {
   }
 }
 function micShow(on) {
-  const mic = $('mic'), label = converting ? '글로 바꾸는 중' : on ? '듣는 중 — 누르면 멈춘다' : '음성 입력';
+  const mic = $('mic'), label = converting ? '글로 바꾸는 중' : on ? '듣는 중. 누르면 멈춰요' : '음성 입력';
   mic.classList.toggle('busy', !!converting); mic.setAttribute('aria-busy', converting ? 'true' : 'false');
   mic.classList.toggle('on', on); mic.setAttribute('aria-pressed', on ? 'true' : 'false'); mic.setAttribute('aria-label', label);
-  mic.title = converting || on ? label : '음성 입력 — 짧게 누르면 켜고 끈다 · 길게 누르면 누르는 동안 듣는다(Ctrl+D)';
+  mic.title = converting || on ? label : '음성 입력. 짧게 누르면 켜고 꺼요. 길게 누르면 누르는 동안 들어요(Ctrl+D)';
   micStatus(); micMeterFrame(); updateClock(); updateComposer();
 }
 function micCancel() {                                   // 명시적으로 녹음을 버리거나 브라우저 듣기를 끊는다
@@ -2576,7 +2576,7 @@ function micQuiet(capture) {
   const now = performance.now();
   if (capture.analyser) { capture.analyser.getByteTimeDomainData(capture.levels); if (capture.levels.some(level => Math.abs(level - 128) > 3)) capture.heardAt = now; }
   else capture.heardAt = now;                               // 소리를 재지 못하면 한도까지 듣는다
-  if (now - capture.heardAt >= 15000) { micFinish(true); return message('15초 동안 말이 없어 받아쓰기를 멈췄다 — 받아 적은 글은 그대로다'); }
+  if (now - capture.heardAt >= 15000) { micFinish(true); return message('15초 동안 말이 없어 받아쓰기를 멈췄어요. 받아쓴 글은 그대로예요'); }
   capture.quiet = setTimeout(() => micQuiet(capture), 500);
 }
 // 받아쓰는 동안 사람이 글을 치면: 받아쓴 자리 뒤에 친 글은 지키고 받아쓰기를 멈춘다 · 받아쓴 글 자체를 고쳤으면 화면의 글을 그대로 두고 그만둔다.
@@ -2657,14 +2657,14 @@ async function micRecord(warming, byKey) {
     micShow(true); message('');
     capture.timer = setTimeout(() => {
       if (recording !== capture) return;
-      const done = micFinish(true); message('받아쓰기 한도 3분에 닿아 멈췄다 — 받아 적은 글은 그대로다'); return done;
+      const done = micFinish(true); message('받아쓰기 한도 3분에 닿아 멈췄어요. 받아쓴 글은 그대로예요'); return done;
     }, 180000);
     capture.heardAt = capture.started; micQuiet(capture);
   } catch (_) {
     micRelease(capture);
     if (recording !== capture) return;
     recording = null; micShow(false);
-    message('마이크를 쓸 수 없다 — 브라우저에서 이 화면의 마이크를 허용한다');
+    message('마이크를 쓸 수 없어요. 브라우저에서 이 화면의 마이크를 허용해 주세요');
   }
 }
 function micWav(capture) {
@@ -2736,7 +2736,7 @@ async function micFinish(quiet = false) {
   recording = null; clearTimeout(capture.timer);
   if (!capture.heard && (capture.started === undefined || (performance.now() - capture.started) / 1000 < .3)) {
     micForget(capture); micRelease(capture); micShow(false); $('text').focus();
-    if (!quiet) message('소리가 너무 짧다');
+    if (!quiet) message('소리가 너무 짧아요');
     return;
   }
   converting = capture; if (capture.sid) capture.finalizing = true;      // 누른 순간부터 「글로 바꾸는 중」
@@ -2746,7 +2746,7 @@ async function micFinish(quiet = false) {
     if (capture.recorder) {
       await new Promise((resolve, reject) => {
         capture.stopped = resolve; capture.recorder.onstop = resolve;
-        capture.recorder.onerror = () => reject(new Error('소리를 글로 바꾸지 못했다'));
+        capture.recorder.onerror = () => reject(new Error('소리를 글로 바꾸지 못했어요'));
         capture.recorder.stop();
       });
       micRelease(capture);
@@ -2756,9 +2756,9 @@ async function micFinish(quiet = false) {
         const reply = await micSend(capture, true);
         if (capture.cancelled) return;
         if (!capture.broken) {
-          if (!reply?.ok) throw new Error(reply?.error || '소리를 글로 바꾸지 못했다');
+          if (!reply?.ok) throw new Error(reply?.error || '소리를 글로 바꾸지 못했어요');
           const heard = (reply.text || '').trim(); micDraw(capture, heard, true);
-          if (!heard && selected === capture.session) message('알아들은 말이 없다');
+          if (!heard && selected === capture.session) message('알아들은 말이 없어요');
           return;
         }
         // 연결을 잃은 녹음은 멈춘 뒤 전체 소리로 다시 받아쓴다.
@@ -2772,11 +2772,11 @@ async function micFinish(quiet = false) {
     if (capture.cancelled) return;
     const reply = await api('/api/dictate', {audio, language:'ko'});
     if (capture.cancelled) return;
-    if (!reply.ok) throw new Error(reply.error || '소리를 글로 바꾸지 못했다');
+    if (!reply.ok) throw new Error(reply.error || '소리를 글로 바꾸지 못했어요');
     const heard = (reply.text || '').trim();
     if (capture.sid) {
       micDraw(capture, heard, true);
-      if (!heard && selected === capture.session) message('알아들은 말이 없다');
+      if (!heard && selected === capture.session) message('알아들은 말이 없어요');
       return;
     }
     if (heard) {
@@ -2784,7 +2784,7 @@ async function micFinish(quiet = false) {
       else {
         const text = $('text'); text.value = micAppend(text.value, heard); grow(); text.dispatchEvent(new Event('input')); text.focus();
       }
-    } else if (selected === capture.session) message('알아들은 말이 없다');
+    } else if (selected === capture.session) message('알아들은 말이 없어요');
     if (selected === capture.session) capture.drawn = true;
   } catch (error) { if (!capture.cancelled && selected === capture.session) message(error.message); }
   finally {
@@ -2813,15 +2813,15 @@ function micStart(byKey = false) {
     text.value = before + heard.replace(/^\s+/, ''); grow();
   };
   recognition.onerror = event => {
-    const why = {'not-allowed':'마이크를 쓸 수 없다 — 브라우저에서 이 화면의 마이크를 허용한다', 'service-not-allowed':'이 브라우저에서는 음성 인식을 쓸 수 없다',
-      'audio-capture':'마이크를 찾지 못했다', 'network':'음성 인식 서버에 닿지 못했다', 'no-speech':'', 'aborted':''}[event.error];
-    message(why === undefined ? '음성 입력을 마치지 못했다: ' + event.error : why);
+    const why = {'not-allowed':'마이크를 쓸 수 없어요. 브라우저에서 이 화면의 마이크를 허용해 주세요', 'service-not-allowed':'이 브라우저에서는 음성 인식을 쓸 수 없어요',
+      'audio-capture':'마이크를 찾지 못했어요', 'network':'음성 인식 서버에 연결하지 못했어요', 'no-speech':'', 'aborted':''}[event.error];
+    message(why === undefined ? '음성 입력을 마치지 못했어요: ' + event.error : why);
   };
   recognition.onend = () => {
     if (listening !== recognition) return;
     listening = null; micRelease(recognition); micShow(false); text.dispatchEvent(new Event('input')); text.focus();
   };
-  try { recognition.start(); } catch (_) { message('음성 입력을 시작하지 못했다'); return; }
+  try { recognition.start(); } catch (_) { message('음성 입력을 시작하지 못했어요'); return; }
   listening = recognition; micShow(true); message('');
 }
 micUpdate();
@@ -2839,12 +2839,12 @@ $('pair').addEventListener('submit', async event => {
   try {
     const response = await fetch('/api/pair', {method:'POST', headers:{'Content-Type':'application/json'}, cache:'no-store', body:JSON.stringify({code:$('pair-code').value, name:deviceName()})});
     const result = await response.json();
-    if (!response.ok || result.ok === false) throw new Error(result.error || '등록하지 못했다');
+    if (!response.ok || result.ok === false) throw new Error(result.error || '등록하지 못했어요');
     location.reload();
-  } catch (error) { $('pair-message').textContent = error.message || '서버에 연결하지 못했다'; }
+  } catch (error) { $('pair-message').textContent = error.message || '서버에 연결하지 못했어요'; }
 });
 async function begin() {
-  if (!['127.0.0.1','localhost','[::1]'].includes(location.hostname)) $('no-key').textContent = 'PC의 「설정 → 원격 기기」에서 공개 길이 켜져 있는지 확인하고, 그 화면의 주소로 다시 연다';
+  if (!['127.0.0.1','localhost','[::1]'].includes(location.hostname)) $('no-key').textContent = 'PC의 「설정 → 원격 기기」에서 공개 길이 켜져 있는지 확인하고, 그 화면의 주소로 다시 열어 주세요';
   // 12-03 전수 조사 S12: 창 · 탭은 명령 줄 · 방문 기록에 남는 주소에 한 번 쓰는 표(t)만 받는다 — 접근 값으로 바꾸고 주소에서 지운다
   const ticket = new URLSearchParams(location.search).get('t');
   if (ticket) {

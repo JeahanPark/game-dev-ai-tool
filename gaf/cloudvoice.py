@@ -59,7 +59,7 @@ def key_source(env_key: str = "") -> str:
 def save_key(value: str) -> None:
     value = value.strip()
     if len(value) < 20 or re.search(r"\s", value):
-        raise CloudError("API 키의 꼴이 아니다 — OpenAI 에서 만든 키를 그대로 붙여 넣는다")
+        raise CloudError("API 키 꼴이 아니에요. OpenAI 에서 만든 키를 그대로 붙여 넣어 주세요")
     path = key_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     _atomic_text(path, value)
@@ -75,7 +75,7 @@ def clear_key() -> bool:
     except FileNotFoundError:
         return False
     except OSError:
-        raise CloudError("저장한 키 파일을 지우지 못했다 — 키는 아직 쓰인다. 잠시 뒤 다시 지운다") from None
+        raise CloudError("저장한 키 파일을 지우지 못했어요. 키는 아직 쓰여요. 잠시 뒤 다시 지워 주세요") from None
 
 
 def keywords(words) -> list[str]:
@@ -123,12 +123,12 @@ def _reason(error: Exception, key: str) -> str:
             detail = str(message or "")
             detail = (detail.replace(key, "<키>") if key else detail)[:200]
         if error.code == 401:
-            return "API 키가 맞지 않는다 — 설정의 음성 입력에서 키를 다시 넣는다"
+            return "API 키가 맞지 않아요. 설정의 음성 입력에서 다시 넣으세요"
         if error.code == 429:
-            return "API 크레딧 · 한도가 모자라다(429) — OpenAI 의 결제 화면에서 남은 크레딧을 본다"
-        text = f"OpenAI 가 거절했다({error.code})" + (f": {detail}" if detail else "")
+            return "API 크레딧이나 한도가 모자라요(429). OpenAI 결제 화면에서 남은 크레딧을 보세요"
+        text = f"OpenAI 가 거절했어요({error.code})" + (f": {detail}" if detail else "")
         return text.replace(key, "<키>") if key else text
-    return "OpenAI 에 연결하지 못했다 — 인터넷 연결을 본다"
+    return "OpenAI 에 연결하지 못했어요. 인터넷을 확인하세요"
 
 
 def _send(request, key: str, opener, timeout):
@@ -143,9 +143,9 @@ def transcribe(audio: bytes, *, key: str, language: str = "ko", words=(), prompt
                timeout: float = TIMEOUT) -> str:
     """녹음 하나를 글로 바꾼다 → 받아쓴 글. 안 되면 CloudError(까닭)."""
     if not key:
-        raise CloudError("GPT 받아쓰기의 키가 없다")
+        raise CloudError("GPT 받아쓰기 키가 없어요")
     if len(audio) > LIMIT:
-        raise CloudError("소리가 너무 크다 — GPT 받아쓰기는 25MB까지 받는다")
+        raise CloudError("소리가 너무 커요. GPT 받아쓰기는 25MB까지 받아요")
     data, content_type = body(audio, language=language, words=words, prompt=prompt)
     request = urllib.request.Request(URL, data=data, method="POST",
                                      headers={"Authorization": "Bearer " + key, "Content-Type": content_type})
@@ -155,7 +155,7 @@ def transcribe(audio: bytes, *, key: str, language: str = "ko", words=(), prompt
         if not isinstance(text, str):
             raise ValueError
     except (ValueError, KeyError, TypeError, UnicodeDecodeError):
-        raise CloudError("GPT 의 답을 읽지 못했다") from None
+        raise CloudError("GPT 답을 읽지 못했어요") from None
     return text.strip()
 
 

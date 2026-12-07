@@ -53,7 +53,7 @@ def _inside(path: Path, root: Path) -> Path:
 
 def _kind_name(kind) -> str:
     if not isinstance(kind, str) or kind not in KINDS:
-        raise LibraryError("없는 서랍 칸이다: " + str(kind))
+        raise LibraryError("없는 서랍 칸이에요: " + str(kind))
     return kind
 
 

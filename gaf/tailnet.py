@@ -13,7 +13,7 @@ import subprocess
 from pathlib import Path
 
 TIMEOUT = 20                                    # 명령 하나를 기다리는 시간(초)
-LATE = "Tailscale 이 시간 안에 끝나지 않았다 — 바뀌었는지 모른다"
+LATE = "Tailscale 이 시간 안에 끝나지 않았어요. 바뀌었는지는 몰라요"
 FUNNEL_PORTS = (443, 8443, 10000)
 WINDOWS_DEFAULT = Path("C:/Program Files/Tailscale/tailscale.exe")
 # 시험 손잡이(12-03 전수 조사 T1): 켜 두면 이 PC 에 Tailscale 이 없는 것처럼 찾지 않는다 — 시험과 시험이 띄운 자식 지휘자가 진짜
@@ -45,19 +45,19 @@ def info(exe: str, *, run=subprocess.run) -> tuple[dict | None, str]:
     """이 PC의 사설망 이름들과 로그인한 사람 → ({"name", "hosts", "user"}, "") 또는 (None, 까닭)."""
     done = _run(run, [exe, "status", "--json"])
     if done is None:
-        return None, "tailscale 을 돌리지 못했다"
+        return None, "tailscale 을 실행하지 못했어요"
     try:
         data = json.loads(done.stdout or "")
     except ValueError:
         data = None
     if done.returncode != 0 or not isinstance(data, dict):
-        return None, "tailscale 의 상태를 읽지 못했다"
+        return None, "tailscale 의 상태를 읽지 못했어요"
     if data.get("BackendState") != "Running":
-        return None, "Tailscale 이 꺼져 있거나 로그인되어 있지 않다 — Tailscale 을 켜고 로그인한 뒤 다시 한다"
+        return None, "Tailscale 이 꺼져 있거나 로그인되어 있지 않아요. Tailscale 을 켜고 로그인한 뒤 다시 해 주세요"
     me = data.get("Self") if isinstance(data.get("Self"), dict) else {}
     name = str(me.get("DNSName") or "").strip().rstrip(".").lower()
     if not name:
-        return None, "이 PC의 사설망 이름을 알 수 없다(MagicDNS 가 꺼져 있을 수 있다) — `gaf remote on --host <이름>` 으로 직접 적는다"
+        return None, "이 PC의 사설망 이름을 알 수 없어요(MagicDNS 가 꺼져 있을 수 있어요). `gaf remote on --host <이름>` 으로 직접 적어 주세요"
     hosts = [name, name.split(".", 1)[0]]
     hosts += [ip for ip in me.get("TailscaleIPs") or [] if isinstance(ip, str) and ip]
     users = data.get("User") if isinstance(data.get("User"), dict) else {}
@@ -70,12 +70,12 @@ def serve(exe: str, local_port, serve_port, *, https: bool = False, off: bool = 
           run=subprocess.run) -> tuple[bool, str]:
     """사설망의 포트 serve_port 를 127.0.0.1:local_port 로 넘기게 한다(off 면 그 넘김을 끈다) → (됐나, 명령이 한 말)."""
     if not all(type(port) is int and 0 < port <= 65535 for port in (local_port, serve_port)):
-        return False, "포트는 1~65535 사이의 정수여야 한다"
+        return False, "포트는 1~65535 사이의 정수여야 해요"
     listen = f"--{'https' if https else 'http'}={serve_port}"
     command = [exe, "serve", listen, "off"] if off else [exe, "serve", "--bg", listen, f"http://127.0.0.1:{local_port}"]
     done = _run(run, command)
     if done is None:
-        return False, "tailscale 을 돌리지 못했다"
+        return False, "tailscale 을 실행하지 못했어요"
     said = (done.stdout if done.returncode == 0 else (done.stderr or done.stdout) or "").strip()
     return done.returncode == 0, said
 
@@ -133,9 +133,9 @@ def funnel(exe, local_port, funnel_port, *, off=False, run=subprocess.run) -> tu
     그대로 돌려준다. 시간 초과는 None 이다 — 바깥 설정이 이미 바뀌었을 수 있다(12-03 확인 S6-1: 「안 됨」으로 보고 적어 둔 켜는 의도를
     지웠다). 못 띄웠으면(OSError) · 0 이 아닌 끝 코드면 False."""
     if type(funnel_port) is not int or funnel_port not in FUNNEL_PORTS:
-        return False, "공개 포트는 443 · 8443 · 10000 가운데 하나여야 한다"
+        return False, "공개 포트는 443 · 8443 · 10000 가운데 하나여야 해요"
     if type(local_port) is not int or not 0 < local_port <= 65535:
-        return False, "포트는 1~65535 사이의 정수여야 한다"
+        return False, "포트는 1~65535 사이의 정수여야 해요"
     listen = f"--https={funnel_port}"
     command = [exe, "funnel", listen, "off"] if off else [exe, "funnel", "--bg", listen, f"http://127.0.0.1:{local_port}"]
     try:
@@ -145,9 +145,9 @@ def funnel(exe, local_port, funnel_port, *, off=False, run=subprocess.run) -> tu
         parts = [part.decode("utf-8", errors="replace") if isinstance(part, bytes) else part or ""
                  for part in (error.stdout, error.stderr)]
         said = "\n".join(part.strip() for part in parts if part.strip())
-        return None, (said + "\n(Tailscale 이 승인을 기다린다 — 위 주소에서 승인한 뒤 다시 켠다)"
+        return None, (said + "\n(Tailscale 이 승인을 기다려요. 위 주소에서 승인한 뒤 다시 켜 주세요)"
                       if said and not off else said or LATE)
     except OSError:
-        return False, "tailscale 을 돌리지 못했다"
+        return False, "tailscale 을 실행하지 못했어요"
     said = (done.stdout if done.returncode == 0 else (done.stderr or done.stdout) or "").strip()
     return done.returncode == 0, said

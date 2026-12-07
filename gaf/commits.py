@@ -21,13 +21,13 @@ def _git(root, *args):
     try:
         return changes._git(Path(root), *args)
     except changes._Failed as exc:
-        raise CommitError("git 을 돌리지 못했다 — 저장소를 확인하고 다시 청한다") from exc
+        raise CommitError("git 을 실행하지 못했어요. 저장소를 확인하고 다시 청해 주세요") from exc
 
 
 def _read(root, *args):
     code, raw = _git(root, *args)
     if code:
-        raise CommitError("git 저장소를 읽지 못했다 — 저장소를 확인하고 다시 청한다")
+        raise CommitError("git 저장소를 읽지 못했어요. 저장소를 확인하고 다시 청해 주세요")
     return raw.decode("utf-8", "replace").strip()
 
 
@@ -38,21 +38,21 @@ def _digest(value):
 def clean_paths(root, paths) -> list[str]:
     """1~500개 경로를 뿌리 아래의 경로로 고르고 겹침을 뺀다."""
     if not isinstance(paths, list) or not 1 <= len(paths) <= 500:
-        raise CommitError("경로는 1~500개의 글 목록으로 적는다")
+        raise CommitError("경로는 1~500개의 글 목록으로 적어 주세요")
     found = []
     for path in paths:
         if not isinstance(path, str) or not path.strip() or "\0" in path:
-            raise CommitError("경로는 빈 글이 아닌 글로 적는다")
+            raise CommitError("경로는 빈 글이 아닌 글로 적어 주세요")
         try:
             inside, relative = scope.norm(path, root)
         except (OSError, ValueError, RuntimeError) as exc:
-            raise CommitError("경로를 읽지 못했다 — 파일 경로를 다시 본다") from exc
+            raise CommitError("경로를 읽지 못했어요. 파일 경로를 다시 확인해 주세요") from exc
         if not inside:
-            raise CommitError("뿌리 밖 경로는 커밋하지 않는다")
+            raise CommitError("뿌리 밖 경로는 커밋하지 않아요")
         if relative == ".":
-            raise CommitError("뿌리 전체는 고르지 못한다 — 파일 경로를 골라 적는다")
+            raise CommitError("뿌리 전체는 고를 수 없어요. 파일 경로를 골라 적어 주세요")
         if any(part.casefold() == ".git" for part in relative.split("/")):
-            raise CommitError(".git 아래는 커밋하지 않는다")
+            raise CommitError(".git 아래는 커밋하지 않아요")
         if relative not in found:
             found.append(relative)
     return found
@@ -61,7 +61,7 @@ def clean_paths(root, paths) -> list[str]:
 def _repository(root):
     code, raw = _git(root, "rev-parse", "--is-inside-work-tree")
     if code or raw.strip() != b"true":
-        raise CommitError("git 저장소가 아니다")
+        raise CommitError("git 저장소가 아니에요")
 
 
 def _prefix(root) -> str:
@@ -69,7 +69,7 @@ def _prefix(root) -> str:
     기준이라, 하위 폴더 뿌리에서 미리보기 · 지문 · 커밋 경로가 어긋났다 — 이것을 떼어 프로젝트 뿌리 기준으로 맞춘다."""
     code, raw = _git(root, "rev-parse", "--show-prefix")
     if code:
-        raise CommitError("git 저장소를 읽지 못했다 — 저장소를 확인하고 다시 청한다")
+        raise CommitError("git 저장소를 읽지 못했어요. 저장소를 확인하고 다시 청해 주세요")
     return raw.decode("utf-8", "surrogateescape").strip("\r\n")
 
 
@@ -89,7 +89,7 @@ def _batches(paths):
     for path in paths:
         if len(subprocess.list2cmdline([*changes._BASE, "status", "--porcelain=v1", "-z",
                                        "--untracked-files=all", "--", path])) > 20000:
-            raise CommitError("경로가 너무 길다 — 짧은 파일 경로로 다시 청한다")
+            raise CommitError("경로가 너무 길어요. 짧은 파일 경로로 다시 청해 주세요")
         if batch and len(subprocess.list2cmdline([*changes._BASE, "status", "--porcelain=v1", "-z",
                                                   "--untracked-files=all", "--", *batch, path])) > 20000:
             yield batch
@@ -107,14 +107,14 @@ def preview(root, paths) -> dict:
     git_dir = Path(_read(root, "rev-parse", "--absolute-git-dir"))
     if any((git_dir / marker).exists() for marker in
            ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply")):
-        raise CommitError("저장소가 병합 · 리베이스 중이다 — 사람이 끝낸 뒤 다시 청한다")
+        raise CommitError("저장소가 병합 · 리베이스 중이에요. 사람이 끝낸 뒤 다시 청해 주세요")
     head = _head(root)
     prefix = _prefix(root)
     rows, found = set(), {}
     for batch in _batches(paths):
         code, raw = _git(root, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", *batch)
         if code:
-            raise CommitError("git 상태를 읽지 못했다 — 경로를 다시 본다")
+            raise CommitError("git 상태를 읽지 못했어요. 경로를 다시 확인해 주세요")
         entries = iter(raw.decode("utf-8", "surrogateescape").split("\0"))
         for entry in entries:
             if len(entry) < 4:
@@ -132,9 +132,9 @@ def preview(root, paths) -> dict:
             if old and "R" in status:
                 found[old] = "deleted"
     if not found:
-        raise CommitError("커밋할 바뀜이 없다 — 경로를 다시 본다")
+        raise CommitError("커밋할 바뀜이 없어요. 경로를 다시 확인해 주세요")
     if len(found) > 5000:
-        raise CommitError(f"파일이 너무 많다({len(found)}개) — 나눠 청한다")
+        raise CommitError(f"파일이 너무 많아요({len(found)}개). 나눠서 청해 주세요")
     files, hashes = [], []
     counts = {"new": 0, "modified": 0, "deleted": 0}
     for path, kind in sorted(found.items()):
@@ -154,7 +154,7 @@ def preview(root, paths) -> dict:
         except FileNotFoundError:
             pass
         except OSError as exc:
-            raise CommitError(f"파일을 읽지 못했다: {path} — 다시 청한다") from exc
+            raise CommitError(f"파일을 읽지 못했어요: {path}. 다시 청해 주세요") from exc
     return {"head": head, "files": files, "counts": counts, "signature": _digest([head, sorted(rows), hashes])}
 
 
@@ -197,25 +197,25 @@ def _write_git(root, args, timeout, verb, *, staged=False, config=()):
         error = done.stdout.decode("utf-8", "replace")[-600:].strip()
     except subprocess.TimeoutExpired as exc:
         raw = exc.output or b""
-        error = "시간을 넘겼다: " + (raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw)[-600:].strip()
+        error = "시간을 넘겼어요: " + (raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw)[-600:].strip()
     except OSError as exc:
         error = type(exc).__name__
-    tail = " (고른 파일은 스테이징된 채로 남았다)" if staged else ""
-    raise CommitError(f"{verb}하지 못했다: {error}{tail}")
+    tail = " (고른 파일은 스테이징된 채로 남았어요)" if staged else ""
+    raise CommitError(f"{verb}하지 못했어요: {error}{tail}")
 
 
 def commit(root, paths, message, signature, *, scratch: Path) -> dict:
-    changed = "청한 뒤 파일이나 저장소가 바뀌었다 — 커밋하지 않았다. 바뀐 것을 보고 다시 청한다"
+    changed = "청한 뒤 파일이나 저장소가 바뀌어서 커밋하지 않았어요. 바뀐 것을 보고 다시 청해 주세요"
     try:
         view = preview(root, paths)
     except CommitError as exc:
-        if str(exc).startswith("커밋할 바뀜이 없다"):
+        if str(exc).startswith("커밋할 바뀜이 없어요"):
             raise CommitError(changed) from exc
         raise
     if view["signature"] != signature:
         raise CommitError(changed)
     if not isinstance(message, str) or not message.strip() or len(message) > 10000:
-        raise CommitError("커밋 글은 빈 글이 아닌 10,000자 안의 글로 적는다")
+        raise CommitError("커밋 글은 빈 글이 아닌 10,000자 안의 글로 적어 주세요")
     scratch = Path(scratch)
     scratch.mkdir(parents=True, exist_ok=True)
     temporary = []
@@ -226,7 +226,7 @@ def commit(root, paths, message, signature, *, scratch: Path) -> dict:
         for batch in _batches(missing):
             code, raw = _git(root, "ls-files", "--cached", "-z", "--", *batch)
             if code:
-                raise CommitError("커밋하지 못했다: 스테이징된 파일 목록을 읽지 못했다")
+                raise CommitError("커밋하지 못했어요: 스테이징된 파일 목록을 읽지 못했어요")
             tracked.update(os.fsdecode(path) for path in raw.split(b"\0") if path)
         # 이미 스테이징된 삭제는 색인에서도 사라져 add가 받지 않는다. 커밋 목록에는 그대로 둔다.
         add_paths = [path for path in selected if path not in missing or path in tracked]
@@ -257,24 +257,24 @@ def push_preview(root) -> dict:
     _repository(root)
     code, raw = _git(root, "symbolic-ref", "--short", "-q", "HEAD")
     if code or not raw.strip():
-        raise CommitError("가지 위가 아니다(떨어진 HEAD) — 사람이 가지를 정한 뒤 다시 청한다")
+        raise CommitError("가지 위가 아니에요(떨어진 HEAD). 사람이 가지를 정한 뒤 다시 청해 주세요")
     branch = raw.decode("utf-8", "replace").strip()
     values = []
     for key in ("remote", "merge"):
         code, raw = _git(root, "config", "--get", f"branch.{branch}.{key}")
         if code or not raw.strip():
-            raise CommitError("올릴 곳(upstream)이 없다 — 사람이 처음 한 번 `git push -u <원격> <가지>` 를 한다")
+            raise CommitError("올릴 곳(upstream)이 없어요. 사람이 처음 한 번 `git push -u <원격> <가지>` 를 해 주세요")
         values.append(raw.decode("utf-8", "replace").strip())
     remote, merge = values
     # 12-03 전수 조사 C1: `git push <원격>` 은 그 원격의 pushurl 모두로 간다 — 첫 주소만 보이고 서명하면, 사람이 본 뒤 늘어난 주소로도 올라갔다.
     # 모두를 보이고 서명에 넣는다(push 가 같은 서명을 다시 셈해 목록이 바뀌었으면 올리지 않는다).
     addresses = _pushurls(root, remote)
     if not addresses:
-        raise CommitError("올릴 곳의 주소를 읽지 못했다 — 사람이 원격 설정(git remote -v)을 확인한다")
+        raise CommitError("올릴 곳의 주소를 읽지 못했어요. 사람이 원격 설정(git remote -v)을 확인해 주세요")
     upstream = _read(root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
     count = int(_read(root, "rev-list", "--count", "@{u}..HEAD"))
     if not count:
-        raise CommitError("올릴 커밋이 없다")
+        raise CommitError("올릴 커밋이 없어요")
     rows = _read(root, "log", "--format=%h %s", "-n", "30", "@{u}..HEAD")
     head = _head(root)
     return {"branch": branch, "remote": remote, "upstream": upstream,
@@ -288,11 +288,11 @@ def push_preview(root) -> dict:
 
 
 def push(root, signature) -> dict:
-    changed = "청한 뒤 가지나 커밋이 바뀌었다 — 푸시하지 않았다. 다시 청한다"
+    changed = "청한 뒤 가지나 커밋이 바뀌어서 푸시하지 않았어요. 다시 청해 주세요"
     try:
         view = push_preview(root)
     except CommitError as exc:
-        if str(exc) == "올릴 커밋이 없다":
+        if str(exc) == "올릴 커밋이 없어요":
             raise CommitError(changed) from exc
         raise
     if view["signature"] != signature:
@@ -309,7 +309,7 @@ def push(root, signature) -> dict:
     # 이 git 이 비우기 · 환경변수 설정을 받는지 먼저 본다 — 끝의 표지 주소까지 그대로 나와야 승인한 주소로만 간다고 다짐할 수 있다
     probe = "gaf-pin-check://end"
     if _pushurls(root, remote, [*pinned, (setting, probe)]) != [*view["addresses"], probe]:
-        raise CommitError("이 PC 의 git 으로는 승인한 주소로만 올린다고 다짐할 수 없다(git 2.46 이상이 필요하다) — 푸시하지 않았다. "
-                          "git 을 올리거나 사람이 직접 올린다")
+        raise CommitError("이 PC 의 git 으로는 승인한 주소로만 올린다고 장담할 수 없어서(git 2.46 이상이 필요해요) 푸시하지 않았어요. "
+                          "git 을 새 판으로 올리거나 사람이 직접 올려 주세요")
     _write_git(root, ["push", "--", remote, f"{view['head']}:{view['merge']}"], 900, "푸시", config=pinned)
     return {key: view[key] for key in ("branch", "upstream", "count")}

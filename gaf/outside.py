@@ -31,22 +31,22 @@ from . import scope
 from .paths import _atomic_json, _read_json, file_lock, run_dir, user_dir
 
 FILE = "outside.json"
-UNAPPROVED = "이 PC 에서 승인하지 않은 프로젝트 밖 폴더다"
-SHARE = "공유 · 장치 경로는 프로젝트 밖 쓰기 폴더로 열 수 없다"
-GLOBBY = "이름에 글롭 글자(* ? [)가 든 폴더는 열 수 없다"
+UNAPPROVED = "이 PC 에서 승인하지 않은 프로젝트 밖 폴더예요"
+SHARE = "공유 · 장치 경로는 프로젝트 밖 쓰기 폴더로 열 수 없어요"
+GLOBBY = "이름에 글롭 글자(* ? [)가 든 폴더는 열 수 없어요"
 NAMES_FILE = "outside-names.json"      # 이름 → 이 PC 의 진짜 폴더(짝). 승인 목록(outside.json)과 따로 둔다 — 옛 판(1.13.0)이 제 파일을 그대로 읽게
-NAME_RULE = "이름은 한글 · 영문 · 숫자 · _ · - 로 1~30자다(첫 글자는 - 가 아니다)"
-BAD_NAME = "이름 참조를 잘못 적었다"
+NAME_RULE = "이름은 한글 · 영문 · 숫자 · _ · - 로 1~30자예요(첫 글자로 - 는 못 써요)"
+BAD_NAME = "이름 참조를 잘못 적었어요"
 _BAD_CHARS = '\\:"<>|[]'              # 이름 참조의 글롭에 못 쓰는 글자 — 구분자는 `/` 하나 · `[` 는 문과 쓰기 폴더 계산이 달리 읽는다
 _DEVICE = re.compile(r"(?i)(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?")      # Windows 의 장치 이름(확장자가 붙어도 장치다)
-UNDECLARED = "gaf.json 의 folders 에 없는 이름이다"
-UNPAIRED = "이 PC 에서 그 이름의 폴더를 아직 고르지 않았다"
-ESCAPED = "짝지은 폴더 밖을 가리킨다(그 안의 연결이 밖으로 나간다)"
-MOVED = "짝지은 폴더가 다른 곳을 가리키는 연결이 됐다 — 다시 고른다"
-MISSING = "짝지은 폴더가 지금 없다(드라이브가 빠졌거나 폴더를 옮겼다)"
-INWARD = "프로젝트 밖의 경로로 적었지만 연결을 따라가면 프로젝트 안이다 — 프로젝트 안은 상대 글롭으로 적는다"
+UNDECLARED = "gaf.json 의 folders 에 없는 이름이에요"
+UNPAIRED = "이 PC 에서 그 이름의 폴더를 아직 고르지 않았어요"
+ESCAPED = "짝지은 폴더 밖을 가리켜요(그 안의 연결이 밖으로 나가요)"
+MOVED = "짝지은 폴더가 다른 곳을 가리키는 연결이 됐어요. 다시 골라 주세요"
+MISSING = "짝지은 폴더가 지금 없어요(드라이브가 빠졌거나 폴더를 옮겼어요)"
+INWARD = "프로젝트 밖의 경로로 적었지만 연결을 따라가면 프로젝트 안이에요. 프로젝트 안은 상대 글롭으로 적어 주세요"
 # 12-03 전수 조사 S7 · S8(GPT 확인): 이 PC 의 프로젝트 목록을 모르면 다른 프로젝트와 겹치는지 모른다 — 앞서 연 폴더(keep) 밖은 열지 않는다
-OTHERS_UNKNOWN = "이 PC 의 프로젝트 목록을 확실히 읽지 못해 다른 프로젝트와 겹치는지 몰라 지금 열지 않았다(다시 읽히면 다시 본다)"
+OTHERS_UNKNOWN = "이 PC 의 프로젝트 목록을 확실히 읽지 못해 다른 프로젝트와 겹치는지 몰라 지금 안 열었어요(다시 읽히면 다시 봐요)"
 NAMES_MAX, ABOUT_MAX = 32, 200         # 프로젝트 하나의 이름 수 · 설명 길이
 _NAME = re.compile(r"[0-9A-Za-z가-힣_][0-9A-Za-z가-힣_-]{0,29}")      # 첫 글자는 `-` 가 아니다(명령줄의 옵션과 헷갈린다)
 _DRIVE = re.compile(r"[A-Za-z]:")
@@ -89,16 +89,16 @@ def ref_parts(ref) -> tuple[str, str]:
     드라이브와 ADS(`:`) · 집(`~`) · 제어 문자 · `"<>|` · 대괄호(문과 쓰기 폴더 계산이 달리 읽는다) · 끝이 점이나 공백인 마디 ·
     Windows 의 장치 이름은 받지 않는다. 와일드카드는 `*` · `?` · `**` 다."""
     if not isinstance(ref, dict) or not set(ref) <= {"folder", "glob"} or "folder" not in ref:
-        raise OutsideError(f'{BAD_NAME}: {shown(ref)} — {{"folder": "이름", "glob": "하위/**"}} 꼴로 적는다')
+        raise OutsideError(f'{BAD_NAME}: {shown(ref)} — {{"folder": "이름", "glob": "하위/**"}} 꼴로 적어 주세요')
     name, glob = ref["folder"], ref.get("glob", "**")
     if name_error(name):
         raise OutsideError(f"{BAD_NAME}: {shown(ref)} — {NAME_RULE}")
     if not isinstance(glob, str) or not glob:
-        raise OutsideError(f"{BAD_NAME}: {shown(ref)} — glob 은 그 폴더 아래의 상대 글롭이다(빼면 폴더 전체)")
+        raise OutsideError(f"{BAD_NAME}: {shown(ref)} — glob 은 그 폴더 아래의 상대 글롭이어야 해요(빼면 폴더 전체)")
     for part in glob.split("/"):
         if (not part or part in (".", "..") or part.startswith("~") or part.endswith((".", " ")) or _DEVICE.fullmatch(part)
                 or any(char in _BAD_CHARS or ord(char) < 32 or ord(char) == 127 for char in part)):
-            raise OutsideError(f"{BAD_NAME}: {shown(ref)} — glob 에는 그 폴더 아래의 상대 글롭만 적는다(`/` 로 나누고 * ? ** 만 쓴다)")
+            raise OutsideError(f"{BAD_NAME}: {shown(ref)} — glob 에는 그 폴더 아래의 상대 글롭만 적어 주세요(`/` 로 나누고 * ? ** 만 써요)")
     return unicodedata.normalize("NFC", name), glob
 
 
@@ -175,30 +175,30 @@ class Places:
 
     def __init__(self, root, others=()):
         self.run = _run_places()
-        self.rows: list[tuple[str, str, bool]] = [(scope._root(root).as_posix(), "이 프로젝트의 폴더를 품는 곳은 열 수 없다", False)]
+        self.rows: list[tuple[str, str, bool]] = [(scope._root(root).as_posix(), "이 프로젝트의 폴더를 품는 곳은 열 수 없어요", False)]
         self.rows += [(place, RUN, False) for place in self.run]
         try:
             home = _real(Path.home())
         except (OSError, RuntimeError):
             home = ""
         if home:
-            self.rows.append((home, "집 폴더와 그 위는 열 수 없다", True))
+            self.rows.append((home, "집 폴더와 그 위는 열 수 없어요", True))
             self.rows += [(f"{home}/{name}", ENGINE, False) for name in (".codex", ".claude")]
         for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR"):          # 엔진의 설정 폴더를 다른 곳으로 옮겨 쓰는 PC
             value = os.environ.get(name, "").strip()
             if value and not _share(_posix(value)):
                 self.rows.append((_real(value), ENGINE, False))
-        self.rows.append((_real(user_dir()), "이 도구의 사용자 설정 폴더와 겹치는 곳은 열 수 없다", False))
+        self.rows.append((_real(user_dir()), "이 도구의 사용자 설정 폴더와 겹치는 곳은 열 수 없어요", False))
         from .newproject import PROGRAM              # 꾸러미의 다른 모듈을 쓰는 모듈이라 여기서 늦게 가져온다
 
-        self.rows.append((_real(PROGRAM), "이 프로그램을 깐 폴더와 겹치는 곳은 열 수 없다(세션이 문의 코드를 고칠 수 있다)", False))
+        self.rows.append((_real(PROGRAM), "이 프로그램을 깐 폴더와 겹치는 곳은 열 수 없어요(세션이 문의 코드를 고칠 수 있어요)", False))
         for other in others:
             place = Path(str(other))
-            self.rows.append((_real(place), f"다른 프로젝트({place.name})와 겹치는 곳은 열 수 없다", False))
+            self.rows.append((_real(place), f"다른 프로젝트({place.name})와 겹치는 곳은 열 수 없어요", False))
 
 
-RUN = "접근 값 폴더(등록한 기기 · 믿음 · 승인을 두는 곳)와 겹치는 곳은 열 수 없다"
-ENGINE = "엔진의 설정 폴더와 겹치는 곳은 열 수 없다"
+RUN = "접근 값 폴더(등록한 기기 · 믿음 · 승인을 두는 곳)와 겹치는 곳은 열 수 없어요"
+ENGINE = "엔진의 설정 폴더와 겹치는 곳은 열 수 없어요"
 
 
 def refusal(folder, root, *, others=(), places: Places | None = None) -> str:
@@ -209,7 +209,7 @@ def refusal(folder, root, *, others=(), places: Places | None = None) -> str:
     text = text.rstrip("/")
     path = Path(text + "/") if (not text or _DRIVE.fullmatch(text)) else Path(text)
     if path.parent == path:
-        return "드라이브 뿌리는 열 수 없다"
+        return "드라이브 뿌리는 열 수 없어요"
     if any(char in text for char in _GLOB):        # 쓰기 폴더 계산(scope.sandbox_dirs)이 `[` 도 와일드카드로 읽어 윗폴더가 열린다
         return GLOBBY
     places = places if places is not None else Places(root, others)
@@ -357,7 +357,7 @@ def _change(root, *, add=(), drop=()) -> list[str]:
         for text, forms in drop:
             hit = {row for row in rows if _key(row) in forms}
             if not hit:
-                raise OutsideError(f"승인 목록에 없는 폴더다: {text}")
+                raise OutsideError(f"승인 목록에 없는 폴더예요: {text}")
             gone |= hit
         rows -= gone
         data = {name: value for name, value in data.items() if os.path.normcase(name) != key}
@@ -372,19 +372,19 @@ def _checked(root, folder, places: Places, *, verb="승인") -> str:
     base = scope._root(root)
     text = _posix(folder).strip() if isinstance(folder, (str, Path)) else ""
     if not text or not Path(text).is_absolute():
-        raise OutsideError(f"{verb}할 폴더는 절대 경로로 적는다")
+        raise OutsideError(f"{verb}할 폴더는 절대 경로로 적어 주세요")
     text = os.path.normpath(text).replace("\\", "/")
     for bad, why in ((_share(text), SHARE), (any(char in text for char in _GLOB), GLOBBY)):       # 디스크를 보기 전에 가린다
         if bad:
             raise OutsideError(f"{why}: {text}")
     real = scope._canon(text, base)
     if scope._under(real, base)[0]:
-        raise OutsideError(f"프로젝트 안의 폴더는 {verb}할 것이 없다: {real}")
+        raise OutsideError(f"프로젝트 안의 폴더는 {verb}할 것이 없어요: {real}")
     why = refusal(real, root, places=places)
     if why:
         raise OutsideError(f"{why}: {real}")
     if Path(real).is_file():
-        raise OutsideError(f"파일은 {verb}할 폴더가 아니다(그 윗폴더를 고른다): {real}")
+        raise OutsideError(f"파일은 {verb}할 폴더가 아니에요(그 윗폴더를 골라 주세요): {real}")
     return real
 
 
@@ -407,7 +407,7 @@ def revoke(root, folders) -> list[str]:
     for folder in folders:
         text = _posix(folder).strip() if isinstance(folder, (str, Path)) else ""
         if not text:
-            raise OutsideError("거둘 폴더를 적는다")
+            raise OutsideError("거둘 폴더를 적어 주세요")
         forms = {_key(text)}
         plain = os.path.normpath(text).replace("\\", "/")
         if Path(text).is_absolute() and not _share(plain) and not any(char in plain for char in _GLOB):
@@ -444,7 +444,7 @@ def _pair_change(root, *, put=None, drop=()) -> dict[str, str]:
         gone = {name_key(name) for name in drop}
         missing = [name for name in drop if name_key(name) not in {name_key(have) for have in rows}]
         if missing:
-            raise OutsideError(f"짝이 없는 이름이다: {', '.join(str(name) for name in missing)}")
+            raise OutsideError(f"짝이 없는 이름이에요: {', '.join(str(name) for name in missing)}")
         fresh = {name_key(name) for name in (put or {})}
         rows = {name: folder for name, folder in rows.items() if name_key(name) not in gone | fresh}
         rows.update(put or {})
@@ -461,7 +461,7 @@ def check_pair(root, name, folder, *, others=(), places: Places | None = None) -
         raise OutsideError(f"{NAME_RULE}: {name!r}")
     real = _checked(root, folder, places or Places(root, others), verb="짝지을")
     if not Path(real).is_dir():                      # 없는 곳을 짝지으면 엔진마다 다르게 군다(만들거나 · 못 쓰거나) — 만들지도 다른 곳으로 돌리지도 않는다
-        raise OutsideError(f"지금 있는 폴더만 짝지을 수 있다(없는 폴더다): {real}")
+        raise OutsideError(f"지금 있는 폴더만 짝지을 수 있어요(없는 폴더예요): {real}")
     return unicodedata.normalize("NFC", name), real
 
 
@@ -473,7 +473,7 @@ def pair_problem(folder, root, *, others=(), places: Places | None = None) -> tu
     if _share(text):
         return "refused", SHARE
     if not text or not Path(text).is_absolute():
-        return "refused", "짝지은 폴더가 절대 경로가 아니다"
+        return "refused", "짝지은 폴더가 절대 경로가 아니에요"
     why = refusal(text, root, others=others, places=places)
     if why:                                          # 짝지은 뒤에 못 여는 곳이 됐다(그 자리에 프로젝트가 생겼다 · 짝 파일을 손으로 고쳤다)
         return "refused", why
@@ -487,13 +487,13 @@ def pair_problem(folder, root, *, others=(), places: Places | None = None) -> tu
 def pair_all(root, mapping, *, others=()) -> dict[str, str]:
     """이름 여럿의 폴더를 한 번에 고른다 → 그 프로젝트의 짝 전부. 다 가려 본 뒤 한 번에 적는다 — 하나라도 틀리면 아무것도 바꾸지 않는다."""
     if not isinstance(mapping, dict) or not mapping:
-        raise OutsideError("짝지을 이름과 폴더를 적는다")
+        raise OutsideError("짝지을 이름과 폴더를 적어 주세요")
     places = Places(root, others)
     checked: dict[str, str] = {}
     for name, folder in mapping.items():
         name, real = check_pair(root, name, folder, places=places)
         if any(name_key(have) == name_key(name) for have in checked):
-            raise OutsideError(f"같은 이름을 두 번 적었다: {name}")
+            raise OutsideError(f"같은 이름을 두 번 적었어요: {name}")
         checked[name] = real
     return _pair_change(root, put=checked)
 
@@ -520,5 +520,5 @@ def unpair(root, names) -> dict[str, str]:
     """짝을 푼다 → 남은 짝. 짝이 없는 이름이 하나라도 있으면 아무것도 풀지 않는다(OutsideError)."""
     names = list(names)
     if not names or not all(isinstance(name, str) and name.strip() for name in names):
-        raise OutsideError("풀 이름을 적는다")
+        raise OutsideError("풀 이름을 적어 주세요")
     return _pair_change(root, drop=names)

@@ -235,17 +235,17 @@ def start(root, *, popen=subprocess.Popen, probe=probe, sleep=time.sleep, clock=
     if record is not None:
         if record.get("url"):
             return record, "", False
-        return None, f"떠 있는 지휘자(pid {record.get('pid')})의 접근 값 파일을 읽지 못했다 — 지휘자를 띄운 계정으로 한다", False
+        return None, f"떠 있는 지휘자(pid {record.get('pid')})의 접근 값 파일을 읽지 못했어요. 지휘자를 띄운 계정으로 해 주세요", False
     seen, raw = check_server(paths)
     if seen == "unknown":
         # 12-03 전수 조사 S1(GPT 재검토): 그 지휘자인지 가리지 못한 기록 — 살아 있는 지휘자일 수 있어 둘째를 띄우지 않는다
         return None, unknown_server_text(paths, raw), False
     if not paths.config.is_file():
-        return None, f"gaf 프로젝트가 아니다: {paths.root} — 먼저 python -m gaf init --root <폴더>", False
+        return None, f"gaf 프로젝트가 아니에요: {paths.root}. 먼저 python -m gaf init --root <폴더> 를 실행해 주세요", False
     try:
         process = spawn(paths.root, popen=popen)
     except OSError as error:
-        return None, f"지휘자를 띄우지 못했다 — {error}", False
+        return None, f"지휘자를 띄우지 못했어요: {error}", False
     deadline = clock() + timeout
     while True:
         record = read_server(paths)
@@ -254,9 +254,9 @@ def start(root, *, popen=subprocess.Popen, probe=probe, sleep=time.sleep, clock=
         code = process.poll()
         if code is not None and record is None:
             tail = _log_tail(paths)
-            return None, f"지휘자가 뜨지 못했다(종료 {code})" + (f" — {tail}" if tail else ""), False
+            return None, f"지휘자가 뜨지 못했어요(종료 {code})" + (f" — {tail}" if tail else ""), False
         if clock() >= deadline:
-            return None, f"{timeout:g}초 안에 뜨지 않았다 — 기록을 본다: {paths.state_dir / LOG}", True
+            return None, f"{timeout:g}초 안에 뜨지 않았어요. 기록을 확인해 주세요: {paths.state_dir / LOG}", True
         sleep(0.1)
 
 

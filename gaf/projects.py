@@ -15,8 +15,8 @@ from .paths import Paths, Unknown, _atomic_json, _known, _read_json, file_lock, 
 
 FILE = "projects.json"
 KEEP = 50                       # 적어 두는 프로젝트 수의 한도(오래 안 연 것부터 버린다)
-UNKNOWN = "이 PC 의 프로젝트 목록(projects.json)을 확실히 읽지 못했다"   # 모름(12-03 확인 S7) — 부른 쪽이 「잠시 뒤 다시」 등을 붙인다
-REMOTE_OPEN = ("원격 접속을 켜 둔 프로젝트다 — 목록에서 빼면 그 넘김을 끌 기록을 잃는다. 먼저 끈다: "
+UNKNOWN = "이 PC 의 프로젝트 목록(projects.json)을 확실히 읽지 못했어요"   # 모름(12-03 확인 S7) — 부른 쪽이 「잠시 뒤 다시」 등을 붙인다
+REMOTE_OPEN = ("원격 접속을 켜 둔 프로젝트예요. 목록에서 빼면 그 넘김을 끌 기록을 잃어요. 먼저 꺼 주세요: "
                "python -m gaf remote off --root \"{root}\"")
 
 
@@ -69,7 +69,7 @@ def known_entries() -> list[dict]:
     data = _known(_file())
     items = [] if data is None else data.get("projects")
     if not isinstance(items, list):
-        raise Unknown(f"{FILE} 의 목록이 깨졌다", broken=True)
+        raise Unknown(f"{FILE} 의 목록이 깨졌어요", broken=True)
     return [entry for entry in map(_entry, items) if entry is not None]
 
 

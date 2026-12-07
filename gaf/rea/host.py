@@ -725,14 +725,14 @@ class ReaHost:
         if pending["kind"] == "enable":
             from . import setup as rea_setup
 
-            lines = [f"역할 「{w.name}」이 맡은 일 {task} 에서 REA(게임 빌드를 뜯어보는 분석 도구)를 쓰려 한다.",
-                     *(["깔 것:", *("- " + line for line in need)] if need else ["깔 것: 없음(이미 깔려 있다)"]),
-                     "승인하면 이 PC 에 깔고 켠다 — 다음부터는 묻지 않는다(게임마다 묻지 않는다 · 끄기: gaf rea off).", *rea_setup.NOTICE]
+            lines = [f"역할 「{w.name}」이 맡은 일 {task} 에서 REA(게임 빌드를 뜯어보는 분석 도구)를 쓰려고 해요.",
+                     *(["깔 것:", *("- " + line for line in need)] if need else ["깔 것: 없음(이미 깔려 있어요)"]),
+                     "승인하면 이 PC 에 깔고 켜요. 다음부터는 묻지 않아요(게임마다 묻지 않아요 · 끄기: gaf rea off).", *rea_setup.NOTICE]
             title = "REA 켜기 청"
         else:
-            lines = [f"역할 「{w.name}」이 맡은 일 {task} 에서 REA 도구 {pending['name']} 을 부르려 한다.",
+            lines = [f"역할 「{w.name}」이 맡은 일 {task} 에서 REA 도구 {pending['name']} 을 부르려고 해요.",
                      "이 도구는: " + " · ".join(pending["words"]), "받는 값: " + pending["arguments"],
-                     "승인하면 이 받는 값 그대로의 부름을 이 일이 끝날 때까지 받는다 — 값이 달라지면 다시 묻는다."]
+                     "승인하면 이 일이 끝날 때까지 이 받는 값 그대로의 부름을 받아요. 값이 달라지면 다시 물어요."]
             title = f"REA 도구 청 — {pending['name']}"
         question = _clip("\n".join(lines), 1900)
         return self._request_action(w.name, question, {"kind": "rea" if pending["kind"] == "enable" else "rea_tool", "count": 1,
@@ -749,10 +749,10 @@ class ReaHost:
             return out
         state.asked += 1
         task = record["id"]
-        w.now = "REA 승인을 기다린다"
-        w.wait_reason = "REA — 사람의 승인을 기다린다"      # 화면의 그 역할 줄에 보이는 칸(검토를 기다릴 때와 같다 — now · live 글은 턴 중에만 실린다)
-        self._begin_live(w, "check", "REA — 사람의 승인을 기다린다")
-        self._talk(w, "system", text="지휘자: REA 를 쓰려면 사람의 승인이 있어야 한다 — 승인을 기다린다")
+        w.now = "REA 승인을 기다려요"
+        w.wait_reason = "REA — 사람의 승인을 기다려요"      # 화면의 그 역할 줄에 보이는 칸(검토를 기다릴 때와 같다 — now · live 글은 턴 중에만 실린다)
+        self._begin_live(w, "check", "REA — 사람의 승인을 기다려요")
+        self._talk(w, "system", text="지휘자: REA 를 쓰려면 사람의 승인이 있어야 해서 승인을 기다려요")
         self._touch()
         self._running.discard(w.name)            # 기다리는 동안 자리를 내놓는다(조사 · 검토를 기다릴 때와 같다)
         self._poke()
@@ -764,7 +764,7 @@ class ReaHost:
                 try:
                     need = list(await asyncio.to_thread(rea_setup.install_plan))
                 except Exception:  # noqa: BLE001 — 못 알아내도 카드는 올린다
-                    need = ["(무엇을 받을지 알아내지 못했다 — 승인하면 필요한 것을 받는다)"]
+                    need = ["(무엇을 받을지 알아내지 못했어요. 승인하면 필요한 것을 받아요)"]
             asked = self._rea_card(w, task, pending, need)
             if not asked.get("ok"):
                 note = f"{HEAD}REA 의 승인을 사람에게 청하지 못했다({asked.get('error')}).{TAIL}"
@@ -788,7 +788,7 @@ class ReaHost:
             w.stop_requested = True
         if note is None or w.stop_requested:
             return out
-        self._talk(w, "system", text="지휘자: REA 승인의 답을 주고 같은 일을 이어서 하라고 했다")
+        self._talk(w, "system", text="지휘자: REA 승인의 답을 주고 같은 일을 이어서 하라고 했어요")
         w.research_open = True                   # 이어 부른 턴에서 다시 청할 수 있다
         second = await self._turn(w, letter, note, [], joinable=True)
         second.absorb(out)
@@ -822,9 +822,9 @@ class ReaHost:
         result = await asyncio.to_thread(rea_setup.install)
         if not result.get("ok"):
             # 까닭의 글(npm 의 끝 출력)에는 집 폴더의 경로가 들어 있을 수 있다 — 계정 이름이 대화 · 기록에 남지 않게 가린다.
-            raise ReaSetupError("REA 를 깔지 못했다: " + _brief(_no_home(str(result.get("error") or "까닭 모름")), 400))
+            raise ReaSetupError("REA 를 깔지 못했어요: " + _brief(_no_home(str(result.get("error") or "까닭 모름")), 400))
         await asyncio.to_thread(rea_state.enable)
-        return "이 PC 에 REA 를 깔고 켰다(다음부터는 묻지 않는다 · 끄기: gaf rea off)."
+        return "이 PC 에 REA 를 깔고 켰어요(다음부터는 묻지 않아요 · 끄기: gaf rea off)."
 
 
 class ReaSetupError(Exception):

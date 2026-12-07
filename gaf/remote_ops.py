@@ -22,16 +22,16 @@ from .config import load_config
 from .paths import Unknown, _atomic_json, _known, _read_json, file_lock, run_dir
 
 FIXED_PORTS = range(8765, 8965)
-MIXED_ROUTES = "사설망 길과 공개 길은 같이 쓰지 않는다 — 먼저 python -m gaf remote off"
+MIXED_ROUTES = "사설망 길과 공개 길은 같이 쓸 수 없어요. 먼저 python -m gaf remote off 로 꺼 주세요"
 ROUTE = "public-route"                          # 접근 값 폴더의 public-route.json(설정 차례 · 못 지운 바깥 넘김) · public-route.lock
 ROUTE_WAIT = 2 * tailnet.TIMEOUT + 5            # 사람의 켜기 · 끄기가 잠금을 기다리는 초(다른 곳의 Tailscale 명령 두 번 남짓)
 UNDO_RETRY = 60.0                               # 못 지운 바깥 넘김을 다시 지우는 간격(초)
 UNDO_WAIT = 5.0                                 # 문지기 · 화면의 자동 되돌림이 잠금을 기다리는 초 — 못 쥐면 다음 문지기가 다시 한다
-BUSY = "다른 곳에서 공개 길을 켜거나 끄는 중이다 — 잠시 뒤 다시 한다"
-UNDO_LEFT = ("공개 길(gaf 의 문)은 닫았다 — Tailscale 의 바깥 넘김은 아직 못 지웠다(켜져 있는 지휘자가 1분마다 다시 지운다 · "
-             "python -m gaf remote off 로 지금 다시 해 본다)")
-STOPPED = "지금 Tailscale 설정이 gaf 가 건 넘김과 달라 자동으로 지우지 않는다"
-UNSURE = ("공개 길 기록 · 목록을 확실히 읽거나 쓰지 못했다 — 끝났는지 몰라 지우지도 거두지도 않았다(켜져 있는 지휘자가 쥐고 다시 한다 · "
+BUSY = "다른 곳에서 공개 길을 켜거나 끄는 중이에요. 잠시 뒤 다시 해 주세요"
+UNDO_LEFT = ("공개 길(gaf 의 문)은 닫았어요. 다만 Tailscale 의 바깥 넘김은 아직 못 지웠어요(켜져 있는 지휘자가 1분마다 다시 지워요 · "
+             "python -m gaf remote off 로 지금 다시 해 볼 수 있어요)")
+STOPPED = "지금 Tailscale 설정이 gaf 가 건 넘김과 달라 자동으로 지우지 않아요"
+UNSURE = ("공개 길 기록 · 목록을 확실히 읽거나 쓰지 못했어요. 끝났는지 몰라서 지우지도 거두지도 않았어요(켜져 있는 지휘자가 쥐고 다시 해요 · "
           "확인: tailscale funnel status · 지금 다시: python -m gaf remote off)")
 _now = time.time                                # 다시 지울 때(시험이 바꾼다)
 _CHANGED = object()                             # 지금 Tailscale 의 그 넘김이 gaf 가 건 것과 다르다(못 풀어도) — 끄지 않는다
@@ -67,10 +67,10 @@ def observe() -> dict:
         return {"gen": {}, "undo": []}
     gen, undo = data.get("gen"), data.get("undo")
     if not (isinstance(gen, dict) and isinstance(undo, list) and all(type(value) is int and value >= 0 for value in gen.values())):
-        raise Unknown("public-route.json 의 세대 칸이 깨졌다", broken=True)
+        raise Unknown("public-route.json 의 세대 칸이 깨졌어요", broken=True)
     gen = {str(key): value for key, value in gen.items()}
     if not all(_item(item) and item["gen"] <= gen.get(str(item["https"]), 0) for item in undo):
-        raise Unknown("public-route.json 의 대기 줄이 깨졌다", broken=True)
+        raise Unknown("public-route.json 의 대기 줄이 깨졌어요", broken=True)
     return {"gen": gen, "undo": [dict(item) for item in undo]}
 
 
@@ -126,18 +126,18 @@ def _remove(exe, https, target, run, was=()):
     앞문 was)으로 건 것과 같을 때만 끈다 → ""(지웠다 · 이미 없다) · _CHANGED(다르다 — 그친다) · 실패 글(못 읽었다 · 꼴을 못 푼다 ·
     못 껐다 — 지우지도 거두지도 않고 다음에 다시. 꼴을 모르는 것은 「다르다」가 아니다 · 12-03 확인 S6)."""
     if exe is None:
-        return "Tailscale 을 찾지 못했다"
+        return "Tailscale 을 찾지 못했어요"
     current = tailnet.funnel_state(exe, https, run=run)
     if current is None:
-        return "Tailscale 의 지금 설정을 읽지 못했다"
+        return "Tailscale 의 지금 설정을 읽지 못했어요"
     if current.get("unknown"):
-        return "Tailscale 의 지금 설정을 풀지 못했다(꼴을 모른다)"
+        return "Tailscale 의 지금 설정을 풀지 못했어요(모르는 꼴이에요)"
     if current == {}:
         return ""
     if current not in [tailnet.gaf_forward(port) for port in (target, *was)]:
         return _CHANGED
     ok, said = tailnet.funnel(exe, target, https, off=True, run=run)
-    return "" if ok else (said or "Tailscale 의 넘김을 끄지 못했다")
+    return "" if ok else (said or "Tailscale 의 넘김을 끄지 못했어요")
 
 
 def _due(item, now) -> bool:
@@ -157,24 +157,24 @@ def _retry_locked(state, exe, run, now, *, due_only: bool, ports=None, rows=()) 
             kept.append(item)
             continue
         if state["gen"].get(str(https), 0) != item["gen"]:
-            lines.append(f"공개 길을 gaf 로 다시 켰다 — 옛 넘김({https} → {target})은 지우지 않는다")
+            lines.append(f"공개 길을 gaf 로 다시 켰어요. 옛 넘김({https} → {target})은 지우지 않아요")
             continue
         if item.get("on") and any(row["serve"] == https and row["public_port"] == target for row in rows):
             continue                                     # 켜기가 끝났다(공개 줄이 있다) — 켜는 의도만 거둔다
         failed = _remove(exe, https, target, run, item.get("was", ()))
         if failed is _CHANGED:
             if item.get("stopped") or not due_only:
-                lines.append(f"지금 Tailscale 의 {https} 설정은 gaf 가 건 넘김이 아니다 — 건드리지 않고 기록만 거뒀다"
+                lines.append(f"지금 Tailscale 의 {https} 설정은 gaf 가 건 넘김이 아니에요. 건드리지 않고 기록만 거뒀어요"
                              f"(확인: tailscale funnel status)")
                 continue
             kept.append({**item, "stopped": STOPPED})
-            lines.append(f"{STOPPED}({https} → {target}) — 확인: tailscale funnel status")
+            lines.append(f"{STOPPED}({https} → {target}). 확인: tailscale funnel status")
             continue
         if failed:
             kept.append({**item, "next_at": now + UNDO_RETRY, "tries": int(item.get("tries") or 0) + 1, "why": failed[:200]})
             failures.append(failed)
             continue
-        lines.append(f"남아 있던 바깥 넘김({https} → 127.0.0.1:{target})을 지웠다")
+        lines.append(f"남아 있던 바깥 넘김({https} → 127.0.0.1:{target})을 지웠어요")
     state["undo"] = kept
     return lines, failures
 
@@ -255,7 +255,7 @@ def public_on(paths, *, funnel_port=None, find=None, run=subprocess.run, wait: f
     때 그 넘김에만 묶는다(12-03 전수 조사 S4 · GPT 재검토)."""
     if not paths.config.is_file():
         return {"ok": False, "address": "", "public_port": projects.public_port_of(paths.root),
-                "lines": [f"gaf 프로젝트가 아니다: {paths.root} — 먼저 python -m gaf init --root <폴더>"]}
+                "lines": [f"gaf 프로젝트가 아니에요: {paths.root}. 먼저 python -m gaf init --root <폴더> 를 실행해 주세요"]}
     try:
         with route_lock(wait):
             return _on_locked(paths, funnel_port, find or tailnet.find, run)       # 부를 때 찾는다(시험이 바꾼 손을 따른다)
@@ -264,12 +264,12 @@ def public_on(paths, *, funnel_port=None, find=None, run=subprocess.run, wait: f
     except Unknown as error:
         # 12-03 확인 S6: 모른다 — 바깥에 하기 전이면 아무것도 하지 않았다. 한 뒤면(결과를 모른다) 적어 둔 켜는 의도를 그대로 둔다:
         # 문지기가 지금 설정을 보고, 공개 줄이 없으니 gaf 가 건 넘김이면 지운다(PC 화면에 알린다)
-        first = str(error) if error.intents else f"공개 길 기록 · 목록을 확실히 읽지 못해 켜지 않았다 — {error}(확인: tailscale funnel status)"
+        first = str(error) if error.intents else f"공개 길 기록 · 목록을 확실히 읽지 못해서 켜지 않았어요. {error}(확인: tailscale funnel status)"
         return {"ok": False, "address": "", "public_port": projects.public_port_of(paths.root),
                 "lines": [first, *[by_hand(item["https"]) for item in error.intents]]}
     except OSError:                                      # 목록 · 기록을 못 읽거나 못 썼다(12-03 마지막 확인 S4-7)
         return {"ok": False, "address": "", "public_port": projects.public_port_of(paths.root),
-                "lines": ["공개 길 목록 · 기록을 읽거나 쓰지 못했다 — 잠시 뒤 다시 켠다"]}
+                "lines": ["공개 길 목록 · 기록을 읽거나 쓰지 못했어요. 잠시 뒤 다시 켜 주세요"]}
 
 
 def _on_locked(paths, funnel_port, find, run) -> dict:
@@ -283,7 +283,7 @@ def _on_locked(paths, funnel_port, find, run) -> dict:
     if door is not None:
         # 공개 길은 PC 하나에 문 하나다 — 다른 프로젝트에서 켜 두었어도 새 주소를 만들지 않는다.
         if funnel_port is not None and funnel_port != door["serve"]:
-            return failed(f"공개 길이 이미 {door['serve']}번 포트로 켜져 있다 — 포트를 바꾸려면 먼저 끈다: python -m gaf remote off")
+            return failed(f"공개 길이 이미 {door['serve']}번 포트로 켜져 있어요. 포트를 바꾸려면 먼저 꺼 주세요: python -m gaf remote off")
         address = address_of(paths, rows)
         # 1.28.2(12-03 사고): 공개 줄만 보고 「이미 켜져 있다」로 끝내지 않는다 — 지금 Tailscale 설정을 읽어(읽기만) 비었으면 다시 걸고,
         # 다르면 건드리지 않고 알린다. 12-03 07:2x 시험 사고로 Tailscale 의 넘김만 지워졌는데 켜기가 공개 줄을 보고 그냥 끝났다.
@@ -292,21 +292,21 @@ def _on_locked(paths, funnel_port, find, run) -> dict:
             return _reapply(paths, door, address, check["exe"], run, failed)
         if check["state"] == "changed":
             return failed(f"공개 길 기록은 켜져 있는데 Tailscale 의 {door['serve']} 설정이 gaf 가 건 넘김(→ 127.0.0.1:"
-                          f"{door['public_port']})과 다르다 — 건드리지 않았다(확인: tailscale funnel status · 다시 걸려면 "
+                          f"{door['public_port']})과 달라서 건드리지 않았어요(확인: tailscale funnel status · 다시 걸려면 "
                           "python -m gaf remote off 뒤 on)")
         try:
             gen = gen_of(door["serve"], strict=True)
         except OSError:
             gen = None                                   # 세대를 모른다 — 되돌릴 일이 생기면 스스로 지우지 않는다(원칙 ②)
-        lines = ["공개 길이 이미 켜져 있다 — 주소: " + address,
-                 "이 PC 에 켜져 있는 프로젝트는 모두 이 주소 하나로 연다(화면의 프로젝트 목록에서 고른다)"]
+        lines = ["공개 길이 이미 켜져 있어요. 주소: " + address,
+                 "이 PC 에 켜져 있는 프로젝트는 모두 이 주소 하나로 열어요(화면의 프로젝트 목록에서 골라요)"]
         if check["state"] == "unknown":
-            lines.append("Tailscale 의 지금 설정은 확인하지 못했다(확인: tailscale funnel status)")
+            lines.append("Tailscale 의 지금 설정은 확인하지 못했어요(확인: tailscale funnel status)")
         return {"ok": True, "address": address, "public_port": door["public_port"], "funnel_port": door["serve"], "gen": gen,
                 "route": check["state"], "lines": lines}
     exe = find()
     if exe is None:
-        return failed("Tailscale 을 찾지 못했다 — 이 PC에 Tailscale 을 깔고 로그인한 뒤 다시 한다")
+        return failed("Tailscale 을 찾지 못했어요. 이 PC에 Tailscale 을 깔고 로그인한 뒤 다시 해 주세요")
     info, error = tailnet.info(exe, run=run)
     if info is None:
         return failed(error)
@@ -317,7 +317,7 @@ def _on_locked(paths, funnel_port, find, run) -> dict:
     rows = projects.known_entries()                      # 적은 뒤 다시 확실히 본다(모르면 Unknown)
     row = projects.row_of(paths.root, rows)
     if row is None:
-        return failed("이 PC 의 프로젝트 목록에 적지 못했다 — 공개 길을 켜지 않았다(잠시 뒤 다시 켠다)")
+        return failed("이 PC 의 프로젝트 목록에 적지 못해서 공개 길을 켜지 않았어요(잠시 뒤 다시 켜 주세요)")
     public_port = row["public_port"]
     if public_port and not doors.port_free(public_port) and not doors.front_held(public_port):
         # 12-03 전수 조사 S4: 끌 때 적어 둔 포트는 지우지 않는다 — 그 사이 다른 프로그램이 쥐었으면 Funnel 이 그 프로그램을
@@ -331,7 +331,7 @@ def _on_locked(paths, funnel_port, find, run) -> dict:
     if funnel_port is None:
         funnel_port = tailnet.FUNNEL_PORTS[0]
     if type(funnel_port) is not int or funnel_port not in tailnet.FUNNEL_PORTS:
-        return failed("공개 포트는 443 · 8443 · 10000 가운데 하나여야 한다")
+        return failed("공개 포트는 443 · 8443 · 10000 가운데 하나여야 해요")
     # 12-03 확인 S5(총괄 원칙): 바깥에 하기 전에 의도를 먼저 적는다 — 그 포트의 새 세대를 매기고, 그 포트의 옛 대기는 지우며(새 넘김이
     # 옛 것을 바꾼다 · 못 지우면 켜지 않는다 — ③ S5-1), 켜는 의도(on)를 적는다. 못 읽거나(모름 — Unknown) 못 쓰면 OSError —
     # Tailscale 을 부르지 않는다.
@@ -346,13 +346,13 @@ def _on_locked(paths, funnel_port, find, run) -> dict:
     if ok is None:
         # 12-03 확인 S6-1: 결과를 모른다(시간 초과 — 바깥 설정이 이미 바뀌었을 수 있다). 「안 됨」으로 보고 적은 의도를 지우지 않는다 —
         # 켜는 의도가 대기로 남아, 문지기가 지금 설정을 보고 공개 줄이 없으니 gaf 가 건 넘김이면 지운다
-        raise Unknown("\n".join(part for part in (said, "Tailscale 이 켜기를 끝냈는지 모른다 — 공개 줄은 만들지 않았다(문지기가 지금 "
-                                                        "설정을 보고 gaf 가 건 넘김이면 지운다)") if part),
+        raise Unknown("\n".join(part for part in (said, "Tailscale 이 켜기를 끝냈는지 몰라요. 공개 줄은 만들지 않았어요(문지기가 지금 "
+                                                        "설정을 보고 gaf 가 건 넘김이면 지워요)") if part),
                       [{"https": funnel_port, "target": public_port, "gen": state["gen"][str(funnel_port)]}])
     if not ok:
         with contextlib.suppress(OSError):               # 켜지 못했다(확실함) — 적은 것을 되돌린다(옛 대기 · 세대가 그대로 산다)
             _save(before)
-        return failed(said or "공개 길을 켜지 못했다")
+        return failed(said or "공개 길을 켜지 못했어요")
     try:
         projects.set_serve(paths.root, funnel_port, True, tailscale=True, public=True)
     except Exception:
@@ -363,13 +363,13 @@ def _on_locked(paths, funnel_port, find, run) -> dict:
             with contextlib.suppress(OSError):
                 _forget(state, funnel_port, on=True)
                 _save(state)
-            return failed("공개 줄을 만들지 못해 방금 켠 넘김을 되돌렸다 — 잠시 뒤 다시 켠다")
+            return failed("공개 줄을 만들지 못해서 방금 켠 넘김을 되돌렸어요. 잠시 뒤 다시 켜 주세요")
         with contextlib.suppress(OSError):
             for item in state["undo"]:
                 if item["https"] == funnel_port and item.get("on"):
                     item.update(on=False, why="켠 뒤 공개 줄을 만들지 못했고 되돌리지도 못했다")
             _save(state)
-        result = failed("공개 줄을 만들지 못했고 방금 켠 넘김도 되돌리지 못했다 — 아직 못 지운 공개 넘김이다(문지기가 다시 지운다)")
+        result = failed("공개 줄을 만들지 못했고 방금 켠 넘김도 되돌리지 못했어요. 아직 못 지운 공개 넘김이에요(문지기가 다시 지워요)")
         result["lines"].append(by_hand(funnel_port))
         return result
     with contextlib.suppress(OSError):                   # 켜기가 끝났다 — 켜는 의도를 거둔다(못 거둬도 공개 줄을 보고 문지기가 거둔다)
@@ -382,10 +382,10 @@ def _on_locked(paths, funnel_port, find, run) -> dict:
         address = ""                                     # 켰다 — 주소만 지금 못 본다(목록을 못 읽었다 · 켠 것을 실패로 알리지 않는다)
     return {"ok": True, "address": address, "public_port": public_port, "funnel_port": funnel_port,
             "gen": state["gen"][str(funnel_port)], "lines": [
-        "공개 길을 켰다 — 주소: " + address,
-        "이 주소는 인터넷 어디서나 열린다. 들어오는 것은 등록한 기기뿐이다 — 등록한 기기는 이 PC 에 켜져 있는 프로젝트를 모두 연다",
-        "이 PC 의 Tailscale 기기 이름이 공개 인증서 기록에 남는다(지울 수 없다)",
-        "다음: 폰 · 다른 컴퓨터에서 주소를 열고, PC 화면의 「설정 → 기기 등록」 이 보여 주는 코드를 넣는다"]}
+        "공개 길을 켰어요. 주소: " + address,
+        "이 주소는 인터넷 어디서나 열려요. 들어올 수 있는 건 등록한 기기뿐이고, 등록한 기기는 이 PC 에 켜져 있는 프로젝트를 모두 열 수 있어요",
+        "이 PC 의 Tailscale 기기 이름이 공개 인증서 기록에 남아요(지울 수 없어요)",
+        "다음으로 폰이나 다른 컴퓨터에서 주소를 열고, PC 화면의 「설정 → 기기 등록」이 보여 주는 코드를 넣어 주세요"]}
 
 
 def public_check(door=None, *, find=None, run=subprocess.run, rows=None) -> dict:
@@ -414,8 +414,8 @@ def _reapply(paths, door, address, exe, run, failed) -> dict:
     앞문을 다른 프로그램이 쥐었으면 걸지 않는다 → 의도 · 새 세대를 먼저 적는다 → 건다 → 결과를 모르면 의도를 남긴다(12-03 확인 S5 · S6)."""
     https, target = door["serve"], door["public_port"]
     if not doors.port_free(target) and not doors.front_held(target):
-        return failed(f"공개 길 기록은 켜져 있는데 Tailscale 에 넘김이 없다 — 앞문 포트 {target} 을 다른 프로그램이 쓰고 있어 다시 걸지 "
-                      "않았다(그 프로그램이 인터넷에 열린다 · 먼저 끈다: python -m gaf remote off 뒤 다시 켠다)")
+        return failed(f"공개 길 기록은 켜져 있는데 Tailscale 에 넘김이 없어요. 앞문 포트 {target} 을 다른 프로그램이 쓰고 있어서 다시 걸지 "
+                      "않았어요(걸면 그 프로그램이 인터넷에 열려요 · python -m gaf remote off 로 먼저 끈 뒤 다시 켜 주세요)")
     before = observe()
     state = {"gen": dict(before["gen"]), "undo": list(before["undo"])}
     state["gen"][str(https)] = state["gen"].get(str(https), 0) + 1
@@ -424,19 +424,19 @@ def _reapply(paths, door, address, exe, run, failed) -> dict:
     _save(state)
     ok, said = tailnet.funnel(exe, target, https, run=run)
     if ok is None:
-        raise Unknown("\n".join(part for part in (said, "Tailscale 이 다시 걸기를 끝냈는지 모른다(확인: tailscale funnel status)") if part),
+        raise Unknown("\n".join(part for part in (said, "Tailscale 이 다시 걸기를 끝냈는지 몰라요(확인: tailscale funnel status)") if part),
                       [{"https": https, "target": target, "gen": state["gen"][str(https)]}])
     if not ok:
         with contextlib.suppress(OSError):               # 걸지 못했다(확실함) — 적은 것을 되돌린다
             _save(before)
-        return failed(said or "공개 길을 다시 걸지 못했다")
+        return failed(said or "공개 길을 다시 걸지 못했어요")
     with contextlib.suppress(OSError):                   # 다시 걸었다 — 켜는 의도를 거둔다(공개 줄이 있으니 못 거둬도 문지기가 거둔다)
         _forget(state, https, on=True)
         _save(state)
     return {"ok": True, "address": address, "public_port": target, "funnel_port": https, "gen": state["gen"][str(https)],
             "route": "reapplied", "lines": [
-        "공개 길 기록은 켜져 있는데 Tailscale 에 넘김이 없어 다시 걸었다 — 주소: " + address,
-        "이 PC 에 켜져 있는 프로젝트는 모두 이 주소 하나로 연다(화면의 프로젝트 목록에서 고른다)"]}
+        "공개 길 기록은 켜져 있는데 Tailscale 에 넘김이 없어서 다시 걸었어요. 주소: " + address,
+        "이 PC 에 켜져 있는 프로젝트는 모두 이 주소 하나로 열어요(화면의 프로젝트 목록에서 골라요)"]}
 
 
 def public_off(paths, *, find=None, run=subprocess.run, expect=None, wait: float = ROUTE_WAIT, last=()) -> dict:
@@ -473,7 +473,7 @@ def _off_locked(find, run, expect, last=()) -> dict:
         # 12-03 세 번째 검토 S4-6: 자동 되돌림은 그렇게 하기로 한 넘김의 줄만 본다 — 다른 공개 줄(옛 판이 남긴 정상 문)은 둔다
         if type(expect.get("gen")) is not int:
             # 확인 S5 원칙 ②: 그 넘김의 세대를 모른다 — 스스로 지우지 않는다(부른 쪽이 의도를 쥐고 알린 뒤 세대를 다시 본다)
-            return {"ok": False, "busy": True, "lines": ["공개 넘김의 세대를 몰라 지우지 않았다 — 아직 못 지운 공개 넘김이다"], "warn": ""}
+            return {"ok": False, "busy": True, "lines": ["공개 넘김의 세대를 몰라 지우지 않았어요. 아직 못 지운 공개 넘김이에요"], "warn": ""}
         rows = [row for row in rows if row["serve"] == expect.get("https") and row["public_port"] == expect.get("target")]
     held = [{"https": row["serve"], "target": row["public_port"], "gen": None} for row in rows if row["tailscale"]]
     try:
@@ -487,7 +487,7 @@ def _off_locked(find, run, expect, last=()) -> dict:
     if expect is not None and (not rows or state["gen"].get(str(expect.get("https")), 0) != expect.get("gen")):
         return {"ok": True, "skipped": True, "lines": ["공개 길이 그 사이 바뀌었다 — 되돌리지 않았다"], "warn": ""}
     if not rows and not state["undo"]:
-        return {"ok": True, "lines": ["공개 길은 꺼져 있다"], "warn": ""}
+        return {"ok": True, "lines": ["공개 길은 꺼져 있어요"], "warn": ""}
     try:
         return _off_rows(state, rows, find, run, expect)
     except OSError as error:                             # 못 적었다 · 목록을 모른다 — 끝났는지 모른다(미처리로 쥔다)
@@ -510,7 +510,7 @@ def _off_rows(state, rows, find, run, expect) -> dict:
         if row["tailscale"]:
             if expect is None:                                                # 사람의 끄기 — 그 포트를 끈다
                 ok, said = tailnet.funnel(exe, target, https, off=True, run=run) if exe is not None else (False, "")
-                failed = "" if ok else (said or ("Tailscale 의 넘김을 끄지 못했다" if exe is not None else "Tailscale 을 찾지 못했다"))
+                failed = "" if ok else (said or ("Tailscale 의 넘김을 끄지 못했어요" if exe is not None else "Tailscale 을 찾지 못했어요"))
             else:                                                             # 자동 되돌림 — 지금 넘김 전체가 gaf 가 건 것일 때만
                 failed = _remove(exe, https, target, run)
                 if failed is _CHANGED:
@@ -519,7 +519,7 @@ def _off_rows(state, rows, find, run, expect) -> dict:
                 for item in state["undo"]:
                     if item["https"] == https:
                         item.update(tries=1, why=failed[:200], stopped=stopped, next_at=now + UNDO_RETRY)
-                failures += [failed + (" — 확인: tailscale funnel status" if stopped else ""), by_hand(https)]
+                failures += [failed + (". 확인: tailscale funnel status" if stopped else ""), by_hand(https)]
             else:
                 _forget(state, https)                                         # 지웠다 — 그 의도를 거둔다
             _save(state)                                                      # 결과를 적은 뒤에 문을 닫는다(못 적으면 닫지 않고 미처리)
@@ -544,4 +544,4 @@ def _off_rows(state, rows, find, run, expect) -> dict:
         left = [by_hand(item["https"]) for item in state["undo"] if by_hand(item["https"]) not in failures]
         out = [*failures, *lines, *left, UNDO_LEFT]
         return {"ok": False, "lines": out, "warn": "\n".join(out[:-1]), "pending": len(state["undo"])}
-    return {"ok": True, "lines": [*lines, "공개 길을 껐다(등록한 기기 목록은 남는다)"], "warn": "\n".join(lines)}
+    return {"ok": True, "lines": [*lines, "공개 길을 껐어요(등록한 기기 목록은 남아요)"], "warn": "\n".join(lines)}

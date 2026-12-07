@@ -13,7 +13,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-TITLE = "게임 프로젝트 폴더를 고른다"
+TITLE = "게임 프로젝트 폴더를 골라 주세요"
 WAIT_SECONDS = 600          # 창을 띄워 둔 채 기다리는 시간
 
 
@@ -66,11 +66,11 @@ async def choose(start: str = "", *, spawn=None) -> str:
         process = await (spawn or asyncio.create_subprocess_exec)(
             sys.executable, "-X", "utf8", "-m", "gaf.pickfolder", begin, **options)
     except (OSError, NotImplementedError):
-        raise PickError("폴더 선택 창을 띄우지 못했다 — 경로를 직접 적는다") from None
+        raise PickError("폴더 선택 창을 띄우지 못했어요. 경로를 직접 적어 주세요") from None
     try:
         out, _ = await asyncio.wait_for(process.communicate(), WAIT_SECONDS)
     except asyncio.TimeoutError:
-        raise PickError("폴더를 고르지 않았다 — 다시 누르거나 경로를 적는다") from None
+        raise PickError("폴더를 고르지 않았어요. 다시 누르거나 경로를 적어 주세요") from None
     finally:
         if process.returncode is None:
             with contextlib.suppress(OSError):
@@ -78,11 +78,11 @@ async def choose(start: str = "", *, spawn=None) -> str:
             with contextlib.suppress(BaseException):          # 그만두는 중에도 끝난 것을 잠깐 거둔다(밖으로 나가던 예외는 그대로 나간다)
                 await asyncio.wait_for(asyncio.shield(process.wait()), 2)
     if process.returncode != 0:
-        raise PickError("폴더 선택 창을 띄우지 못했다 — 경로를 직접 적는다")
+        raise PickError("폴더 선택 창을 띄우지 못했어요. 경로를 직접 적어 주세요")
     try:
         return out.decode("utf-8").strip()
     except UnicodeDecodeError:
-        raise PickError("고른 폴더를 읽지 못했다 — 경로를 직접 적는다") from None
+        raise PickError("고른 폴더를 읽지 못했어요. 경로를 직접 적어 주세요") from None
 
 
 if __name__ == "__main__":

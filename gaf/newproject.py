@@ -39,18 +39,18 @@ def _same_place(first: Path, second: Path) -> bool:
 def folder_error(project: Path) -> str:
     """프로젝트로 쓸 수 없는 폴더면 까닭을, 되면 빈 글을 준다."""
     if project == Path(project.anchor):
-        return "드라이브 뿌리는 프로젝트로 쓰지 않는다 — 게임 폴더를 고른다"
+        return "드라이브 뿌리는 프로젝트로 쓸 수 없어요. 게임 폴더를 골라 주세요"
     try:
         home = Path.home().resolve()
     except (OSError, RuntimeError):
         home = None
     if home is not None:
         if project == home or _same_place(project, home):
-            return "사용자 집 폴더는 프로젝트로 쓰지 않는다 — 그 안의 게임 폴더를 고른다"
+            return "사용자 집 폴더는 프로젝트로 쓸 수 없어요. 그 안의 게임 폴더를 골라 주세요"
         if project in home.parents:
-            return "사용자 집 폴더를 품은 폴더는 프로젝트로 쓰지 않는다 — 게임 폴더를 고른다"
+            return "사용자 집 폴더를 품은 폴더는 프로젝트로 쓸 수 없어요. 게임 폴더를 골라 주세요"
     if not project.is_dir():
-        return "없는 폴더이거나 폴더가 아니다 — 이미 있는 게임 폴더를 고른다"
+        return "없는 폴더이거나 폴더가 아니에요. 이미 있는 게임 폴더를 골라 주세요"
     return ""
 
 
@@ -86,21 +86,21 @@ def overlap_error(project: Path, listed=None) -> str:
     """새 프로젝트의 파일을 만들면 다른 프로젝트 · 이 프로그램과 겹치는 자리면 까닭을, 아니면 빈 글을 준다."""
     outer = outer_project(project)
     if outer is not None:
-        return f"이 폴더는 이미 있는 프로젝트({outer})의 안쪽이다 — 그 프로젝트를 연다"
+        return f"이 폴더는 이미 있는 프로젝트({outer})의 안쪽이에요. 그 프로젝트를 열어 주세요"
     # 프로그램을 깐 폴더(와 그 안)에 게임 프로젝트의 파일을 만들지 않는다 — 새 판을 덮어 풀 때 섞인다. 그 폴더가 이미 프로젝트면
     # (이 프레임워크를 만드는 저장소처럼 gaf.json 을 둔 곳) 위의 「안쪽」 검사가 본다.
     if (project == PROGRAM or PROGRAM in project.parents) and not (PROGRAM / "gaf.json").is_file():
-        return "프로그램을 깐 폴더 안은 프로젝트로 쓰지 않는다 — 게임 폴더를 고른다"
+        return "프로그램을 깐 폴더 안은 프로젝트로 쓸 수 없어요. 게임 폴더를 골라 주세요"
     if project in PROGRAM.parents:
-        return "프로그램을 깐 폴더가 이 안에 있다 — 그 폴더 말고 게임 폴더를 고른다"
+        return "프로그램을 깐 폴더가 이 안에 있어요. 그 폴더 말고 게임 폴더를 골라 주세요"
     if listed is None:
         rows = projects.read_entries()
         if rows is None:                             # 12-03 전수 조사 S7 뒤: 목록을 모르면 이 안의 다른 프로젝트를 다 보지 못한다 — 만들지 않는다
-            return projects.UNKNOWN + " — 이 폴더 안에 다른 프로젝트가 있는지 다 보지 못해 만들지 않았다(잠시 뒤 다시 고른다)"
+            return projects.UNKNOWN + ". 이 폴더 안에 다른 프로젝트가 있는지 다 보지 못해서 만들지 않았어요(잠시 뒤 다시 골라 주세요)"
         listed = [row["root"] for row in rows]
     inner = inner_project(project, listed)
     if inner is not None:
-        return f"이 폴더 안에 이미 프로젝트({inner})가 있다 — 그 프로젝트를 열거나 게임 폴더를 고른다"
+        return f"이 폴더 안에 이미 프로젝트({inner})가 있어요. 그 프로젝트를 열거나 게임 폴더를 골라 주세요"
     return ""
 
 
@@ -124,25 +124,25 @@ def _absolute(text: str, empty: str) -> Path:
         text = text[len(_LONG):]
     path = Path(text).expanduser()
     if not path.is_absolute():
-        raise ProjectError("폴더의 전체 경로를 적는다(예: C:\\Games\\내게임)")
+        raise ProjectError("폴더의 전체 경로를 적어 주세요(예: C:\\Games\\내게임)")
     try:
         return path.resolve()
     except (OSError, RuntimeError, ValueError):
-        raise ProjectError("폴더 경로를 읽지 못했다 — 다시 고른다") from None
+        raise ProjectError("폴더 경로를 읽지 못했어요. 다시 골라 주세요") from None
 
 
 def _name(name: str) -> str:
     name = name.strip()
     if not name:
-        raise ProjectError("프로젝트 이름을 적는다")
+        raise ProjectError("프로젝트 이름을 적어 주세요")
     if _BAD.search(name):
-        raise ProjectError('이름에 쓸 수 없는 글자가 있다(\\ / : * ? " < > |)')
+        raise ProjectError('이름에 쓸 수 없는 글자가 있어요(\\ / : * ? " < > |)')
     if name.endswith((".", " ")) or set(name) <= {"."}:
-        raise ProjectError("이름은 점이나 빈칸으로 끝날 수 없다")
+        raise ProjectError("이름은 점이나 빈칸으로 끝날 수 없어요")
     if len(name) > NAME_LIMIT:
-        raise ProjectError(f"이름은 {NAME_LIMIT}자까지다")
+        raise ProjectError(f"이름은 {NAME_LIMIT}자까지 쓸 수 있어요")
     if _RESERVED.fullmatch(name):
-        raise ProjectError(f"Windows 가 따로 쓰는 이름이다: {name}")
+        raise ProjectError(f"Windows 가 따로 쓰는 이름이에요: {name}")
     return name
 
 
@@ -166,16 +166,16 @@ def add(folder: str = "", parent: str = "", name: str = "", *, engine=None, plan
     """
     fresh = bool(parent.strip() or name.strip())
     if fresh:
-        place = _absolute(parent, "만들 위치를 고르거나 적는다")
+        place = _absolute(parent, "만들 위치를 고르거나 적어 주세요")
         name = _name(name)
         if not place.is_dir():
-            raise ProjectError("만들 위치가 없는 폴더다 — 이미 있는 폴더를 고른다")
+            raise ProjectError("만들 위치가 없는 폴더예요. 이미 있는 폴더를 골라 주세요")
         project = place / name
         if project.exists():
-            raise ProjectError(f"이미 있는 폴더다: {project} — 「이미 있는 게임 폴더」로 고른다")
+            raise ProjectError(f"이미 있는 폴더예요: {project}. 「이미 있는 게임 폴더」로 골라 주세요")
         problem = overlap_error(project, listed)
     else:
-        project = _absolute(folder, "게임 폴더를 고르거나 적는다")
+        project = _absolute(folder, "게임 폴더를 고르거나 적어 주세요")
         problem = place_error(project, listed)
     if problem:
         raise ProjectError(problem)
@@ -183,7 +183,7 @@ def add(folder: str = "", parent: str = "", name: str = "", *, engine=None, plan
         try:
             project.mkdir()
         except OSError:
-            raise ProjectError("폴더를 만들지 못했다 — 그 위치에 쓸 수 있는지 확인한다") from None
+            raise ProjectError("폴더를 만들지 못했어요. 그 위치에 쓸 수 있는지 확인해 주세요") from None
     paths = Paths(project)
     made = not paths.config.exists()
     if made:
@@ -222,12 +222,12 @@ def add(folder: str = "", parent: str = "", name: str = "", *, engine=None, plan
                         else:
                             with contextlib.suppress(OSError):
                                 created.unlink()
-            raise ProjectError("프로젝트의 첫 파일을 만들지 못했다 — 폴더에 쓸 수 있는지 확인한다")
+            raise ProjectError("프로젝트의 첫 파일을 만들지 못했어요. 폴더에 쓸 수 있는지 확인해 주세요")
     try:
         from .config import load_config
 
         title = load_config(paths).project
     except (OSError, ValueError):
-        raise ProjectError("gaf.json 을 읽지 못했다 — 파일을 고친 뒤 다시 한다") from None
+        raise ProjectError("gaf.json 을 읽지 못했어요. 파일을 고친 뒤 다시 해 주세요") from None
     projects.remember(project, title)
     return project, made

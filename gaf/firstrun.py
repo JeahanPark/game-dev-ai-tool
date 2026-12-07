@@ -397,7 +397,7 @@ def setup(root=None, *, engine=None, non_interactive=False, no_login=False,
         if root is None and projects.read_entries() is None:
             # 12-03 전수 조사 S7 뒤: 목록을 모른다 — 「마지막 프로젝트 없음」으로 보고 게임 폴더를 다시 묻지 않는다
             summary["프로젝트"] = "실패(프로젝트 목록 읽기)"
-            print(projects.UNKNOWN + " — 게임 폴더를 묻지 않았다(잠시 뒤 설치.cmd 를 다시 연다)")
+            print(projects.UNKNOWN + " — 게임 폴더를 묻지 않았어요(잠시 뒤 설치.cmd 를 다시 열어 주세요)")
             return 1
         folder = root if root is not None else projects.last()
         if folder is None and interactive:

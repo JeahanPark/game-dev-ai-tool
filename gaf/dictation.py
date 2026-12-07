@@ -75,25 +75,25 @@ def status() -> dict:
 
 def check_wav(data: bytes) -> tuple[float, str]:
     if not isinstance(data, bytes):
-        return 0.0, "소리를 읽지 못했다"
+        return 0.0, "소리를 읽지 못했어요"
     if len(data) > WAV_MAX_BYTES:
-        return 0.0, "소리가 너무 크다 — 10MB까지 받는다"
+        return 0.0, "소리가 너무 커요. 10MB까지 받아요"
     try:
         with wave.open(io.BytesIO(data), "rb") as source:
             if (source.getcomptype() != "NONE" or source.getnchannels() != 1
                     or source.getsampwidth() != 2 or source.getframerate() != RATE):
-                return 0.0, "소리 꼴이 맞지 않는다 — 압축하지 않은 모노 · 16비트 · 16000Hz WAV가 필요하다"
+                return 0.0, "소리 꼴이 맞지 않아요. 압축하지 않은 모노 · 16비트 · 16000Hz WAV가 필요해요"
             frames = source.getnframes()
             seconds = frames / RATE
             if seconds < MIN_SECONDS:
-                return 0.0, "소리가 너무 짧다"
+                return 0.0, "소리가 너무 짧아요"
             if seconds > MAX_SECONDS:
-                return 0.0, "소리가 너무 길다 — 5분까지 받는다"
+                return 0.0, "소리가 너무 길어요. 5분까지 받아요"
             if len(source.readframes(frames)) != frames * 2:
-                return 0.0, "소리가 중간에 끊겼다"
+                return 0.0, "소리가 중간에 끊겼어요"
             return seconds, ""
     except (wave.Error, EOFError, OSError, ValueError, struct.error):
-        return 0.0, "소리를 읽지 못했다"
+        return 0.0, "소리를 읽지 못했어요"
 
 
 def sniff(data: bytes) -> str:
@@ -110,16 +110,16 @@ def sniff(data: bytes) -> str:
 
 def check_audio(data: bytes) -> tuple[float, str]:
     if not isinstance(data, bytes):
-        return 0.0, "소리를 읽지 못했다"
+        return 0.0, "소리를 읽지 못했어요"
     if len(data) > WAV_MAX_BYTES:
-        return 0.0, "소리가 너무 크다 — 10MB까지 받는다"
+        return 0.0, "소리가 너무 커요. 10MB까지 받아요"
     kind = sniff(data)
     if kind == "wav":
         return check_wav(data)
     if len(data) < 200:
-        return 0.0, "소리가 너무 짧다"
+        return 0.0, "소리가 너무 짧아요"
     if not kind:
-        return 0.0, "소리 꼴이 맞지 않는다"
+        return 0.0, "소리 꼴이 맞지 않아요"
     return 0.0, ""
 
 
@@ -149,7 +149,7 @@ def _decode(data: bytes, *, partial=False):
                     chunk = frame.to_ndarray().reshape(-1)
                     total += len(chunk)
                     if total > limit:
-                        raise _AudioError("소리가 너무 길다 — 5분까지 받는다")
+                        raise _AudioError("소리가 너무 길어요. 5분까지 받아요")
                     chunks.append(chunk)
 
             for frame in container.decode(stream):
@@ -159,7 +159,7 @@ def _decode(data: bytes, *, partial=False):
         if not partial:
             raise
         if not chunks:
-            raise _AudioError("소리를 읽지 못했다") from None
+            raise _AudioError("소리를 읽지 못했어요") from None
     if not chunks:
         return np.zeros(0, dtype="float32")
     return np.concatenate(chunks).astype("float32") / 32768.0
@@ -225,7 +225,7 @@ def worker_main(stdin, stdout, *, load=None, device=None, decode=None) -> int:
                 continue
             data = b"" if warm else base64.b64decode(request.get("audio"), validate=True)
             seconds, error = (0.5, "") if warm else check_audio(data)
-            if partial and error == "소리가 너무 짧다":
+            if partial and error == "소리가 너무 짧아요":
                 error = ""
             if error:
                 raise _AudioError(error)
@@ -242,9 +242,9 @@ def worker_main(stdin, stdout, *, load=None, device=None, decode=None) -> int:
                 samples = decode(data, partial=True) if partial else decode(data)
                 seconds = len(samples) / RATE
                 if seconds < MIN_SECONDS and not partial:
-                    raise _AudioError("소리가 너무 짧다")
+                    raise _AudioError("소리가 너무 짧아요")
                 if seconds > MAX_SECONDS:
-                    raise _AudioError("소리가 너무 길다 — 5분까지 받는다")
+                    raise _AudioError("소리가 너무 길어요. 5분까지 받아요")
             if partial and sniff(data) == "wav":
                 seconds = len(samples) / RATE
             offset = request.get("offset", 0)
@@ -283,7 +283,7 @@ def worker_main(stdin, stdout, *, load=None, device=None, decode=None) -> int:
             reply["error"] = str(error)
         except Exception:
             # 모델 예외 원문에는 입력 정보가 섞일 수 있다. 소리와 받아쓴 글은 기록하지 않는다.
-            reply["error"] = "소리를 글로 바꾸지 못했다 — 음성 인식 설치와 소리 파일을 확인한다"
+            reply["error"] = "소리를 글로 바꾸지 못했어요. 음성 인식 설치와 소리 파일을 확인해 주세요"
         stdout.write(json.dumps(reply, ensure_ascii=False) + "\n")
         stdout.flush()
     return 0
@@ -403,7 +403,7 @@ class Dictation:
         if not self.local_ready():
             if self.cloud_key():
                 return {"ok": True, "warm": True, "device": "gpt"}          # 데울 것이 없다 — 마칠 때 GPT 로 받아쓴다
-            return {"ok": False, "error": "이 PC에 음성 인식이 깔려 있지 않다"}
+            return {"ok": False, "error": "이 PC에 음성 인식이 깔려 있지 않아요"}
         return await self._request({"warm": True})
 
     async def stream(self, sid, at, chunk, *, final=False, cancel=False, language="ko") -> dict:
@@ -413,7 +413,7 @@ class Dictation:
             if now - value["touched"] > STREAM_IDLE_SECONDS:
                 self._streams.pop(key, None)
         if not isinstance(sid, str) or not STREAM_ID.fullmatch(sid):
-            return {"ok": False, "lost": True, "error": "stream 꼴이 맞지 않는다"}
+            return {"ok": False, "lost": True, "error": "stream 꼴이 맞지 않아요"}
         if cancel:
             self._streams.pop(sid, None)
             async with self._lock:
@@ -427,25 +427,25 @@ class Dictation:
 
             try:
                 if type(at) is not int or at < 0 or not isinstance(chunk, bytes):
-                    return lost("덩이의 자리나 소리 꼴이 맞지 않는다")
+                    return lost("덩이의 자리나 소리 꼴이 맞지 않아요")
                 state = self._streams.get(sid)
                 if state is None:
                     if at != 0:
-                        return lost("앞 덩이가 없다")
+                        return lost("앞 덩이가 없어요")
                     if sniff(chunk) not in ("webm", "ogg", "mp4"):
-                        return lost("이어 받을 소리 꼴이 맞지 않는다")
+                        return lost("이어 받을 소리 꼴이 맞지 않아요")
                     if len(self._streams) >= STREAM_LIMIT:
                         oldest = min(self._streams, key=lambda key: self._streams[key]["touched"])
                         self._streams.pop(oldest)
                     state = self._streams[sid] = dict(audio=bytearray(), until=0, committed="", touched=now, seconds=0)
                 audio = state["audio"]
                 if at > len(audio):
-                    return lost("덩이 사이가 비었다")
+                    return lost("덩이 사이가 비었어요")
                 overlap = min(len(chunk), len(audio) - at)
                 if audio[at:at + overlap] != chunk[:overlap]:
-                    return lost("다시 보낸 덩이가 다르다")
+                    return lost("다시 보낸 덩이가 달라요")
                 if len(audio) + len(chunk) - overlap > WAV_MAX_BYTES:
-                    return lost("소리가 너무 크다 — 10MB까지 받는다")
+                    return lost("소리가 너무 커요. 10MB까지 받아요")
                 audio.extend(chunk[overlap:])
                 state["touched"] = self.clock()
                 # 키만 있고 이 PC 의 음성 인식은 없다 — 미리 보기 없이 마칠 때 GPT 로 받아쓴다(키가 없으면 전과 같이 일꾼에게 간다).
@@ -457,7 +457,7 @@ class Dictation:
                     if whole is not None:
                         return {"ok": True, "text": whole, "seconds": state["seconds"], "final": True, "engine": "gpt"}
                     if gpt_only:
-                        return {"ok": False, "error": note or "GPT 로 받아쓰지 못했다"}
+                        return {"ok": False, "error": note or "GPT 로 받아쓰지 못했어요"}
                 elif gpt_only:
                     return {"ok": True, "text": "", "seconds": 0, "final": False}
                 reply = await self._request_locked({"audio": base64.b64encode(audio).decode("ascii"),
@@ -499,16 +499,16 @@ class Dictation:
                 if "partial" in payload:
                     result["segments"] = reply.get("segments", [])
                 return result
-            return {"ok": False, "error": str(reply.get("error") or "소리를 글로 바꾸지 못했다")}
+            return {"ok": False, "error": str(reply.get("error") or "소리를 글로 바꾸지 못했어요")}
         except asyncio.CancelledError:
             await self._stop(force=True)
             raise
         except TimeoutError:
             await self._stop(force=True)
-            return {"ok": False, "error": "소리를 글로 바꾸는 시간이 지났다 — 다시 누른다"}
+            return {"ok": False, "error": "소리를 글로 바꾸는 시간이 지났어요. 다시 눌러 주세요"}
         except (OSError, ValueError, RecursionError):
             await self._stop(force=True)
-            return {"ok": False, "error": "음성 인식 일꾼이 멈췄다 — 다시 누른다"}
+            return {"ok": False, "error": "음성 인식 일꾼이 멈췄어요. 다시 눌러 주세요"}
         finally:
             self._arm_idle()
 

@@ -32,7 +32,7 @@ DIFF_BYTES = 300_000        # 파일 하나의 차이 글 한도(넘으면 줄 �
 COUNT_BYTES = 1_000_000     # 새 파일의 줄 수는 이 크기까지만 센다
 TIMEOUT = 15.0              # git 명령 하나를 기다리는 시간(초)
 HIDDEN = (".gaf", ".git")   # 보이지 않는 폴더(상태 폴더 · 저장소 속)
-FAILED = "git 을 돌리지 못했다"
+FAILED = "git 을 실행하지 못했어요"
 
 _BASE = ["git", "--no-pager", "--literal-pathspecs", "-c", "core.quotepath=off", "-c", "core.fsmonitor=false",
          "-c", "diff.autoRefreshIndex=false"]
