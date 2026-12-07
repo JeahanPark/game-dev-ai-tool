@@ -496,9 +496,9 @@ def extra_overrides(hooks: Any, skills: Any, config: Any, hook: str | None) -> t
         if not isinstance(key, str) or not key:
             continue
         if is_gate(row, hook) and isinstance(digest, str) and digest:
-            state.append(json.dumps(key, ensure_ascii=False) + "={trusted_hash=" + json.dumps(digest) + "}")
+            state.append(toml_text(key) + "={trusted_hash=" + toml_text(digest) + "}")
         else:
-            state.append(json.dumps(key, ensure_ascii=False) + "={enabled=false}")
+            state.append(toml_text(key) + "={enabled=false}")
     if state:
         out.append("hooks.state={" + ", ".join(state) + "}")
     off = []
@@ -506,13 +506,25 @@ def extra_overrides(hooks: Any, skills: Any, config: Any, hook: str | None) -> t
         for skill in (entry.get("skills") if isinstance(entry, dict) else None) or []:
             path = skill.get("path") if isinstance(skill, dict) else None
             if isinstance(path, str) and path:
-                off.append("{path=" + json.dumps(path, ensure_ascii=False) + ", enabled=false}")
+                off.append("{path=" + toml_text(path) + ", enabled=false}")
     if off:
         out.append("skills.config=[" + ", ".join(off) + "]")
+    # 1.30.2(12-08 다른 PC): Codex 의 `--config` 키 길은 점으로만 자르고 TOML 따옴표를 모른다 — `mcp_servers."이름".enabled=false` 는
+    # 따옴표까지 이름인 새 서버(transport 없음)를 만들어 Codex 가 「invalid transport」로 꺼졌다(MCP 서버가 하나라도 있는 PC 의 GPT 세션 모두).
+    # 끄는 서버는 키 길 `mcp_servers` 하나에 인라인 표 값으로 넘긴다 — Codex 가 설정의 표에 합친다(command · url 은 그대로).
+    # command 도 url 도 없는 항목은 끄지 않는다: 없는 서버를 끄면 같은 고장이다.
     servers = ((config.get("config") if isinstance(config, dict) else None) or {}).get("mcp_servers") or {}
-    for name in sorted(servers) if isinstance(servers, dict) else []:
-        out.append("mcp_servers." + json.dumps(str(name), ensure_ascii=False) + ".enabled=false")
+    servers = [toml_text(str(name)) + "={enabled=false}" for name, entry in sorted(servers.items())
+               if isinstance(entry, dict) and (entry.get("command") is not None or entry.get("url") is not None)
+               ] if isinstance(servers, dict) else []
+    if servers:
+        out.append("mcp_servers={" + ", ".join(servers) + "}")
     return tuple(out)
+
+
+def toml_text(text: str) -> str:
+    """TOML 기본 문자열(큰따옴표). JSON 이스케이프가 날로 두는 것 가운데 TOML 이 못 받는 DEL(U+007F)만 더 막는다."""
+    return json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
 def gate_problem(hooks: Any, hook: str | None) -> str:

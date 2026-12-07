@@ -63,6 +63,8 @@ from .store import Store
 
 HUMAN = "사용자"                        # 사람이 보낸 글의 보낸 이
 WAIT_SLOT = "자리가 나기를 기다림 — 동시 자리가 다 찼다"
+# 1.30.2: 사람이 멈춘 총괄의 기다림(사람의 다음 말까지 줄의 글로 새 턴을 열지 않는다 — _halt)
+LEAD_HELD = "멈췄어요. 말을 보내면 이어서 해요"
 WAIT_RESUME = "자리가 나면 이어 간다 — 동시 자리가 다 찼다"
 TASK_ONLY_GATES = frozenset({"names", "hold", "overlap"})   # 12-03 전수 조사 Q2: 일 · 검토에만 거는 문(글 · 답 · 사람 말은 받는다)
 EXPECT_UNCHANGED = "이미 맞아서 고칠 것이 없으면 고치지 말고 마지막 답에 「바꿀 것 없음: <파일> — <까닭>」 줄을 쓴다."
@@ -5296,6 +5298,11 @@ class Conductor(rea_host.ReaHost):
                 while w.queue:
                     dropped.append(w.queue.popleft())
                 dropped.extend(self._team_queues.pop(w.name, ()))
+        elif hold and by is None:
+            # 1.30.2(12-08 다른 PC): 사람이 멈춘 총괄도 같은 붙잡기를 건다 — 사람의 다음 말까지 줄의 글로 새 턴을 열지 않는다(_gate).
+            # 걸지 않았을 때는 되돌린 글을 곧 다시 꺼내 멈춤 표시를 지우고 세션을 또 열었다(여는 중 멈추면 멈추지 않았다). 다른 역할과
+            # 달리 글 · 일은 받아 줄에 둔다(_held_reason) — 총괄에게 오는 결과 글을 거절하면 사람이 이어 갈 것이 없어진다.
+            w.held, w.held_by = self._human_no, None
         kept = [] if w.role.lead else [*w.queue, *self._team_queues.get(w.name, ())]
         for letter in dropped:
             self._drop_letter(w, letter, "시작 전에 멈췄다", by)
@@ -6508,7 +6515,7 @@ class Conductor(rea_host.ReaHost):
         사람이 멈춘 역할은 사람의 새 말(say · 사람의 send · assign · 정할 것의 답)이 있기 전에는 어느 에이전트의 것도 받지 않는다 —
         총괄의 것도 안 받는다(멈춘 것을 총괄이 스스로 다시 돌리지 않게). 총괄이 멈춘 역할은 총괄의 새 글 · 일로도 풀린다.
         """
-        if not self._is_held(w):
+        if not self._is_held(w) or w.role.lead:       # 멈춘 총괄은 글 · 일을 받아 줄에 두고 사람의 말을 기다린다(1.30.2 · _halt)
             return ""
         if w.held_by is not None and sender == w.held_by:
             self._unhold(w)
@@ -7829,6 +7836,8 @@ class Conductor(rea_host.ReaHost):
         """그 글을 지금 시작하지 못하는 까닭과 문의 종류("" = 시작한다). 12-03 전수 조사 Q2: 종류로 일에만 거는 문을 가른다.
         ticket 이면 자리 · 겹침만 기다리는 차례를 적는다(_admit 만 · Q8 · Q9). evict 가 False 면 쉬는 세션을 내리지 않는다(Q11 — 판정만)."""
         if self._is_held(w):
+            if w.role.lead:
+                return LEAD_HELD, "held"
             # 복구된 옛 글은 사람의 새 말이나 멈춘 이의 새 송신이 아니다 — 멈춤을 풀지 않는다.
             return (f"멈춘 역할이다: {w.name} — 사람의 새 말"
                     + (f"이나 {w.held_by}의 새 글 · 일" if w.held_by is not None else "") + "을 기다림"), "held"
@@ -12866,7 +12875,9 @@ class Conductor(rea_host.ReaHost):
             status = "blocked"
         else:
             status = "idle"
-        if status in ("idle", "blocked") and w.held is not None and self._human_no <= w.held:
+        if status in ("idle", "blocked") and w.held is not None and self._human_no <= w.held and w.role.lead:
+            reason = LEAD_HELD
+        elif status in ("idle", "blocked") and w.held is not None and self._human_no <= w.held:
             reason = (f"멈춤 — 멈춘 이: {w.held_by or '사람'} · "
                       + ("사람의 새 말이 있기 전에는 다른 세션의 글 · 일을 받지 않아요" if w.held_by is None
                          else f"{w.held_by}의 새 글 · 일이나 사람의 새 말이 있기 전에는 다른 역할의 글을 받지 않아요"))
