@@ -75,11 +75,26 @@ def has_key() -> bool:
     return found
 
 
+# 1.31.1(12-08 사용자 — Console 이 「Linked account」로 사람에 묶은 키는 sk-ant-usr… 로 시작해 막혔다): 공식 문서
+# (platform.claude.com/docs/en/manage-claude/api-keys)는 접두어를 말하지 않는다 — sk-ant- 로 시작하고 빈칸이 없으면 받고 맞는지는 묻는다
+# (check_key). 묶인 CLI 2.1.321 은 sk-ant-oat 만 OAuth 토큰으로 보고 나머지는 API 키로 보낸다 — 구독 로그인 토큰 · 관리 키는 여기서 막는다
+NOT_CONSOLE_KEYS = {"sk-ant-oat": "구독 로그인 토큰(sk-ant-oat · sk-ant-ort)은 넣지 않아요",
+                    "sk-ant-ort": "구독 로그인 토큰(sk-ant-oat · sk-ant-ort)은 넣지 않아요",
+                    "sk-ant-admin": "관리 키(sk-ant-admin)는 Claude 를 부르지 못해요"}
+SHAPE_ERROR = "Claude API 키 꼴이 아니에요. Claude Console 에서 만든 키(sk-ant-…)를 그대로 붙여 넣어 주세요"
+ORG_SCOPED = "이 키는 조직(Organization) 범위예요. Console 에서 키를 만들 때 Scope 를 작업 공간(Default 등)으로 골라 다시 만들어 주세요"
+NO_PERMISSION = ("이 키에 묶인 계정에 권한이 없어요. Console 에서 작업 공간의 역할(Developer 등)을 확인하거나 권한이 있는 작업 공간에서 키를 "
+                 "다시 만들어 주세요")
+
+
 def check_shape(value: str) -> str:
-    """키 꼴만 본다 → 다듬은 키. Console 의 API 키는 `sk-ant-api…` 로 시작한다(Claude CLI 도 그 꼴로 API 키를 가린다)."""
+    """키 꼴만 본다 → 다듬은 키. sk-ant- 로 시작하고 빈칸이 없으면 받는다 — 구독 로그인 토큰 · 관리 키는 막는다."""
     value = value.strip() if isinstance(value, str) else ""
-    if len(value) < 20 or re.search(r"\s", value) or not value.startswith("sk-ant-api"):
-        raise ClaudeKeyError("Claude API 키 꼴이 아니에요. Claude Console 에서 만든 키(sk-ant-api…)를 그대로 붙여 넣어 주세요")
+    if len(value) < 20 or re.search(r"\s", value) or not value.startswith("sk-ant-"):
+        raise ClaudeKeyError(SHAPE_ERROR)
+    for head, why in NOT_CONSOLE_KEYS.items():
+        if value.startswith(head):
+            raise ClaudeKeyError(f"Claude Console 의 API 키가 아니에요 — {why}. Console 의 API keys 에서 만든 키를 넣어 주세요")
     return value
 
 
@@ -90,11 +105,18 @@ def check_key(key: str, *, opener=None, timeout: float = TIMEOUT) -> None:
         with (opener or urllib.request.urlopen)(request, timeout=timeout) as response:
             response.read()
     except urllib.error.HTTPError as error:
-        detail = ""
+        detail, kind = "", ""
         with contextlib.suppress(Exception):
             payload = json.loads(error.read().decode("utf-8", "replace"))
-            detail = str((payload.get("error") or {}).get("message") or "") if isinstance(payload, dict) else ""
-            detail = detail.replace(key, "<키>")[:200]
+            body = (payload.get("error") or {}) if isinstance(payload, dict) else {}
+            detail = str(body.get("message") or "").replace(key, "<키>")[:300]
+            kind = str(body.get("type") or "")
+        # 1.31.1: 공식 문서의 오류 꼴(api-keys 「Select a workspace」) — 조직 범위 키는 anthropic-workspace-id 머리 없이 부르면 400 ·
+        # 키 주인의 작업 공간 역할이 허락하지 않으면 403 permission_error. Claude CLI 는 그 머리를 보내지 않으니 조직 범위 키는 못 쓴다
+        if error.code == 400 and "anthropic-workspace-id" in detail and "not scoped to a workspace" in detail:
+            raise ClaudeKeyError(ORG_SCOPED) from None
+        if error.code == 403 and kind == "permission_error":
+            raise ClaudeKeyError(NO_PERMISSION) from None
         if error.code in (401, 403):
             raise ClaudeKeyError("Claude API 키가 맞지 않아요. Claude Console 에서 키를 다시 확인해 주세요") from None
         raise ClaudeKeyError(f"Anthropic 이 거절했어요({error.code})" + (f": {detail}" if detail else "")) from None
