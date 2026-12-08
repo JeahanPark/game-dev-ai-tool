@@ -258,8 +258,13 @@ def overview(entry: dict, *, alive: Callable[[int], bool] | None = None) -> dict
     decisions = state.get("decisions")
     roles = state.get("roles")
     decisions = len(decisions) if isinstance(decisions, list) else 0
-    statuses = [role.get("status") for role in roles if isinstance(role, dict)] if isinstance(roles, list) else []
-    working = sum(1 for status in statuses if status in ("working", "waiting"))
+    rows = [role for role in roles if isinstance(role, dict)] if isinstance(roles, list) else []
+    statuses = [role.get("status") for role in rows]
+    # 1.30.2 다른 눈 검토: 멈춘 역할(held — 사람의 새 말을 기다림)의 기다림은 일하는 중이 아니다. 줄에 글이 쌓인 멈춘 총괄이
+    # 「일하는 중」으로 보였다 — 멈춘 역할만 남으면 「멈춤」이다(도는 턴을 끝내는 중이면 working 그대로 일하는 중으로 센다).
+    held = sum(1 for role in rows if role.get("held") is True)
+    working = sum(1 for role in rows if role.get("status") == "working"
+                  or role.get("status") == "waiting" and role.get("held") is not True)
     blocked = sum(1 for status in statuses if status == "blocked")
     title = state.get("project")
     name = title if isinstance(title, str) and title else entry.get("name", "")
@@ -273,6 +278,8 @@ def overview(entry: dict, *, alive: Callable[[int], bool] | None = None) -> dict
         status = "blocked"
     elif working:
         status = "working"
+    elif held:
+        status = "held"
     else:
         status = "idle"
     return {"name": name, "root": root, "port": entry.get("port", 0), "serve": entry.get("serve", 0),
@@ -286,7 +293,7 @@ def listing(*, alive: Callable[[int], bool] | None = None) -> list[dict]:
 
 
 _WORDS = {"missing": "폴더 없음", "off": "꺼짐", "needs_input": "내 확인 필요", "blocked": "막힘",
-          "working": "일하는 중", "idle": "쉼"}
+          "working": "일하는 중", "held": "멈춤", "idle": "쉼"}
 
 
 def table(rows: list[dict]) -> str:

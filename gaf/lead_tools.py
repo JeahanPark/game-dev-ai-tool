@@ -33,7 +33,8 @@ STATUS_WORDS = {"idle": "비어 있음(맡길 수 있다)", "working": "일하�
                 "blocked": "앞 일이 막힘 · 문제(다시 맡길 수 있다)", "off": "꺼짐(맡길 수 없다)"}
 # 역할이 다른 역할을 볼 때의 말(맡기는 것이 아니라 글을 보낼 곳을 고르는 것이다)
 PEER_WORDS = {"idle": "쉬는 중", "working": "일하는 중", "waiting": "기다림", "blocked": "앞 일이 막힘", "off": "꺼짐(보낼 수 없다)"}
-SEND_WORDS = {"working": "일하는 중이라 다음 도구 차례에 읽는다", "queued": "하던 것이 끝나면 읽는다", "idle": "쉬는 중이라 이 글로 깨어난다"}
+SEND_WORDS = {"working": "일하는 중이라 다음 도구 차례에 읽는다", "queued": "하던 것이 끝나면 읽는다", "idle": "쉬는 중이라 이 글로 깨어난다",
+              "held": "총괄이 멈춰 있어 사람의 다음 말 뒤에 읽는다"}     # 1.30.2: 사람이 멈춘 총괄은 글을 받아 두기만 한다
 TASK_WORDS = {"queued": "줄에 있음", "running": "하는 중", "done": "끝", "problem": "문제 있음", "blocked": "막힘",
               "stopped": "멈춤", "interrupted": "중단"}
 
@@ -919,6 +920,11 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
         if not outcome.get("ok"):
             return _fail(outcome)
         dropped, kept = outcome.get("dropped") or [], outcome.get("kept") or []
+        if role == conductor.config.lead_role and outcome.get("held_by"):
+            # 1.30.2: 총괄을 붙잡는 것은 사람의 멈춤뿐이다(`gaf stop 총괄` · 보낸 이 없음). 멈춘 총괄은 글 · 일을 줄에 받아 두고(drop 도 치우지
+            # 않는다) 사람의 다음 말까지 새 턴을 열지 않는다 — 다른 역할처럼 「받지 않는다」고 답하면 틀린다(다른 눈 검토).
+            return ("총괄을 멈췄어요" if outcome.get("stopped") else "총괄은 하던 일이 없었어요") + \
+                ". 사람의 다음 말이 올 때까지 새 턴을 열지 않아요(오는 글 · 일은 줄에 받아 둬요)"
         # 멈춤은 남는다(11-13): 총괄이 멈춘 역할은 총괄이 글이나 일을 다시 보내기 전에는 다른 역할의 글을 받지 않는다.
         # 사람이 먼저 멈춰 둔 역할이면 사람의 멈춤이 그대로 남는다(총괄의 글 · 일도 받지 않는다).
         held = {None: "", "사람": " — 사람이 멈춰 둔 역할이다: 사람의 새 말이 있기 전에는 네 글 · 일도 받지 않는다"}.get(

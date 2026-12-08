@@ -1,4 +1,4 @@
-"""엔진과 읽기 전용 캐시에서 한도 관찰을 고른다 · 한도 모드(끝까지 쓰기 · 아껴 쓰기 — 사람이 이 PC 에 정한다)를 읽고 쓴다."""
+"""엔진과 읽기 전용 캐시에서 한도 관찰을 고른다 · 한도 모드(아껴 쓰기 · 끝까지 쓰기 · 크레딧까지 쓰기 — 사람이 이 PC 에 정한다)를 읽고 쓴다."""
 from __future__ import annotations
 
 import datetime
@@ -21,12 +21,34 @@ class Limit:
     observed_at: float | None
     source: str
     raw_status: str | None = None
+    # 계정 크레딧(1.31.0 · 크레딧까지 쓰기 — GPT 만): 엔진이 알린 그대로 적는다. usable = 한도 뒤 크레딧으로 이어 갈 수 있다 · using = 지금
+    # 크레딧으로 쓰는 중 · out = 크레딧이 떨어졌다(또는 쓸 수 없다) · None = 신호가 없다(모름 — 쓸 수 없는 것으로 본다)
+    credits: str | None = None
+    credit_balance: str | None = None          # 엔진이 준 잔액 글 그대로(Codex 는 문자열 · 없으면 None)
+    credit_reason: str | None = None           # out 의 까닭(workspace_*_credits_depleted · spend_control · no_credits)
+
+
+CREDIT_STATES = ("usable", "using", "out")
 
 
 def _number(value) -> float | None:
     if type(value) not in (int, float):
         return None
     return float(value) if math.isfinite(value) else None
+
+
+def amount(balance) -> float | None:
+    """잔액 글 → 수(못 읽으면 None). Codex 는 잔액을 문자열로 준다(「12.50」 꼴 — 앞뒤의 통화 기호 · 쉼표는 걷는다)."""
+    if isinstance(balance, (int, float)) and not isinstance(balance, bool):
+        return _number(balance)
+    if not isinstance(balance, str):
+        return None
+    text = balance.strip().replace(",", "").lstrip("$").strip()
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    return value if math.isfinite(value) else None
 
 
 def from_event(data: dict, now: float, engine: str = "claude") -> Limit:
@@ -44,7 +66,11 @@ def from_event(data: dict, now: float, engine: str = "claude") -> Limit:
         resets_at = detail.get("resets_at")
     resets_at = int(resets_at) if _number(resets_at) is not None else None
     status = "stop" if raw_status == "rejected" else "ok" if pct is not None else "unknown"
-    return Limit(engine, window, pct, status, resets_at, now, "rate_event", raw_status)
+    credits = data.get("credits") if data.get("credits") in CREDIT_STATES else None
+    balance = data.get("credit_balance") if isinstance(data.get("credit_balance"), str) else None
+    reason = data.get("credit_reason") if isinstance(data.get("credit_reason"), str) and credits == "out" else None
+    return Limit(engine, window, pct, status, resets_at, now, "rate_event", raw_status,
+                 credits, balance if credits is not None else None, reason)
 
 
 def pick(a: Limit | None, b: Limit | None, now: float, stale: float = 900) -> Limit:
@@ -121,8 +147,18 @@ def gates(limit: Limit, model: str | None) -> bool:
 # 엔진마다 하나 · 이 PC 의 모든 프로젝트에 걸린다(한도는 계정 하나를 같이 쓴다) — 그래서 프로젝트의 gaf.json 이 아니라 접근 값 폴더
 # (paths.run_dir — 세션이 읽지도 쓰지도 못한다)의 limits.json 에 적는다. 바꾸는 것은 사람이다(PC 화면의 설정 · 사람의 터미널): 계정에
 # 사용 크레딧이 켜져 있으면 끝까지 쓰기에서 100% 를 넘는 순간 돈이 들 수 있다 — 이 틀은 크레딧을 켜고 끄지 않는다.
-MODES = ("save", "full")
+# credits(크레딧까지 쓰기 · 1.31.0 — 12-08 사용자 「구독사용료가 다소비되면 크레딧을 사용할수있게바꿔줘 gpt, 클로드 둘다 아물론 결제는
+# 막아주고」): 엔진마다 넘어가는 길이 다르다(CREDIT_PATHS).
+#   codex(account) — 100% 까지는 full 과 같고, 멈춤 기준 · 거절 뒤에도 Codex 가 「계정 크레딧을 쓸 수 있다」고 알리는 동안은 새 일을
+#     시작한다(Codex 가 한도 뒤 저절로 크레딧을 쓴다). 떨어졌다 · 모른다는 full 의 멈춤과 같다. 잔액이 늘면(자동 충전일 수 있다) 지휘자가
+#     full 로 내린다(lower_mode — 내리기만 한다).
+#   claude(api) — 보류 기준(아껴 쓰기의 95%)에 닿거나 멈춤 · 거절이면 새 Claude 세션을 구독 로그인 대신 사람이 넣은 API 키(Claude Console
+#     크레딧 — gaf/claudekey.py)로 띄운다(나머지 구독은 사람의 Claude Code 몫). 키가 없거나 잔액이 떨어지면 아껴 쓰기처럼 보류한다.
+#     12-08 사용자가 받은 메일: Console 의 API 크레딧은 claude.ai 의 사용 크레딧(overage) 길로는 못 쓴다 — 그래서 overage 신호는 보지 않는다.
+# 프로그램은 어느 쪽이든 크레딧을 사지 않는다(사는 길이 없다).
+MODES = ("save", "full", "credits")
 MODE_ENGINES = ("claude", "codex")
+CREDIT_PATHS = {"claude": "api", "codex": "account"}
 MODE_FILE = "limits.json"
 _mode_seen: tuple | None = None          # (파일 경로, 파일의 표, 읽은 모드) — 표가 그대로면 다시 읽지 않는다
 
@@ -174,15 +210,32 @@ def set_mode(engine: str, value: str) -> dict[str, str]:
     if not isinstance(engine, str) or engine not in MODE_ENGINES:
         raise ValueError(f"모르는 엔진이에요: {engine!r}(쓸 수 있는 것: {' · '.join(MODE_ENGINES)})")
     if not isinstance(value, str) or value not in MODES:
-        raise ValueError(f"모르는 모드예요: {value!r}(쓸 수 있는 것: save(아껴 쓰기) · full(끝까지 쓰기))")
+        raise ValueError(f"모르는 모드예요: {value!r}(쓸 수 있는 것: save(아껴 쓰기) · full(끝까지 쓰기) · credits(크레딧까지 쓰기))")
+    return _write_mode(engine, value)[0]
+
+
+def _write_mode(engine: str, value: str, *, only_from: str | None = None) -> tuple[dict[str, str], bool]:
+    """(바꾼 뒤의 모드들, 적었는가). only_from 을 주면 잠근 채 읽은 값이 그것일 때만 적는다."""
     global _mode_seen
     target = run_dir() / MODE_FILE
     with file_lock(target):
         rows = _mode_rows(_read_json(target))
+        if only_from is not None and rows[engine] != only_from:
+            return rows, False
         rows[engine] = value
         _atomic_json(target, {"mode": rows, "at": datetime.datetime.now().astimezone().isoformat(timespec="seconds")})
     _mode_seen = None
-    return rows
+    return rows, True
+
+
+def lower_mode(engine: str) -> bool:
+    """크레딧까지 쓰기(credits)를 끝까지 쓰기(full)로 내린다 → 내렸으면 True(1.31.0 결제 막기).
+
+    올리는 것은 사람만이다(set_mode) — 이 함수는 내리기만 해서 지휘자 프로세스가 부른다(GPT 크레딧 잔액이 늘면 — 자동 충전일 수 있다).
+    잠근 채 다시 읽어 지금도 credits 일 때만 바꾼다(그 사이 사람이 바꾼 값을 덮지 않는다)."""
+    if engine not in MODE_ENGINES or mode(engine) != "credits":
+        return False
+    return _write_mode(engine, "full", only_from="credits")[1]
 
 
 def free_ram_mb() -> int | None:

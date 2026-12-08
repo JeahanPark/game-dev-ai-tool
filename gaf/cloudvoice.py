@@ -6,6 +6,7 @@ ChatGPT Pro 구독에는 달마다 API 크레딧이 들어 있다(help.openai.co
 
 키는 접근 값 폴더(프로젝트 밖 — 세션(AI 역할)이 읽지 못한다)의 파일 하나에 둔다. 키 값은 답 · 기록 · 까닭 글 어디에도 싣지 않는다.
 이 길을 쓰면 녹음한 소리가 OpenAI 로 간다 — 키를 넣는 사람이 정하는 일이다.
+1.31.0: 사람이 GPT · 이 PC 가운데 고를 수 있다(고른 것은 키 파일 옆 `voice-use.json`) — 「이 PC」면 키가 있어도 소리를 보내지 않는다.
 """
 from __future__ import annotations
 
@@ -16,13 +17,15 @@ import secrets
 import urllib.error
 import urllib.request
 
-from .paths import _atomic_text, run_dir
+from .paths import _atomic_json, _atomic_text, _read_json, run_dir
 
 URL = "https://api.openai.com/v1/audio/transcriptions"
 CHECK_URL = "https://api.openai.com/v1/models"          # 키가 맞는지만 본다(읽기 — 돈이 들지 않는다)
 MODEL = "gpt-transcribe"
 ENV = "OPENAI_API_KEY"
 KEY_FILE = "voice-key"
+USE_FILE = "voice-use.json"       # 사람이 고른 받아쓰기(1.31.0) — 키 파일 옆 · 이 PC 의 모든 프로젝트가 같이 쓴다
+USES = ("gpt", "local")           # GPT · 이 PC
 LIMIT = 25 * 1024 * 1024          # API 가 받는 파일 크기
 TIMEOUT = 60
 WORDS_MAX, WORD_CHARS = 30, 60
@@ -76,6 +79,27 @@ def clear_key() -> bool:
         return False
     except OSError:
         raise CloudError("저장한 키 파일을 지우지 못했어요. 키는 아직 쓰여요. 잠시 뒤 다시 지워 주세요") from None
+
+
+def use_path():
+    return run_dir() / USE_FILE
+
+
+def read_use() -> str:
+    """사람이 고른 받아쓰기 — 「gpt」 · 「local」(이 PC). 고른 적이 없거나 파일이 깨졌으면 빈 글(전과 같이: 키가 있으면 GPT)."""
+    data = _read_json(use_path())
+    value = data.get("use") if data else None
+    return value if isinstance(value, str) and value in USES else ""
+
+
+def save_use(value) -> None:
+    """받아쓰기를 고른다(PC 화면에서만 — 서버의 LOCAL_ONLY). 모르는 값이면 ValueError · 못 적으면 CloudError."""
+    if not isinstance(value, str) or value not in USES:
+        raise ValueError("use 는 gpt 또는 local 이어야 해요")
+    try:
+        _atomic_json(use_path(), {"use": value})
+    except OSError:
+        raise CloudError("고른 것을 저장하지 못했어요. 잠시 뒤 다시 골라 주세요") from None
 
 
 def keywords(words) -> list[str]:

@@ -20,10 +20,11 @@ from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__, changes, cloudvoice, desktop, doors, launch, library, newproject, pickfolder, projects, remote_ops, tailnet
+from . import claudekey
 from . import limits as limits_mod
 from . import preferences
 from .app import read_server, server_state
-from .dictation import Dictation, WAV_MAX_BYTES, STREAM_ID
+from .dictation import Dictation, NO_KEY_NOTE, WAV_MAX_BYTES, STREAM_ID
 from .paths import Paths, _read_json
 from .remote import Remote, remote_file, read_settings
 
@@ -127,6 +128,26 @@ class RequestError(Exception):
         self.status, self.message, self.extra = status, message, extra      # extra = 오류 답에 덧붙일 칸
 
 
+async def _claude_key(c, data) -> dict:
+    """Claude API 키를 넣거나 지운다(1.31.0 크레딧까지 쓰기 — `/api/limits` 의 PC 에서만 길). 키 값은 답 · 기록에 싣지 않는다.
+    넣을 때는 맞는 키인지 한 번 본다(모델 목록 읽기 — 돈이 들지 않는다). 세션이 띄운 프로세스면 PermissionError → 403."""
+    try:
+        if set(data) == {"claude_key_clear"} and data["claude_key_clear"] is True:
+            await asyncio.to_thread(claudekey.clear_key)
+        elif set(data) == {"claude_key"} and isinstance(data["claude_key"], str):
+            await asyncio.to_thread(claudekey.save_key, data["claude_key"])
+        else:
+            raise RequestError(400, "claude_key(글) 또는 claude_key_clear: true 가운데 하나를 적어 주세요")
+    except claudekey.ClaudeKeyError as error:
+        raise RequestError(400, str(error)) from None
+    except PermissionError as error:
+        raise RequestError(403, str(error)) from None
+    except OSError as error:
+        raise RequestError(500, f"적지 못했어요: {type(error).__name__}") from None
+    c.api_key_changed()
+    return {"ok": True, "api_key": claudekey.has_key()}
+
+
 def _json(data) -> bytes:
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
 
@@ -177,6 +198,7 @@ class Server:
         self._voice_available = None
         self._voice_checked_at = 0
         self._voice_gpt = None                       # GPT 받아쓰기의 키가 어디서 왔나(쥐고 있는 값 — 상태를 줄 때마다 파일을 읽지 않는다)
+        self._voice_use = None                       # 사람이 고른 받아쓰기(「gpt」 · 「local」 · 빈 글 — 1.31.0 · 위와 같이 쥐고 있는다)
         self._remote_stamp = ()
         self._remote_cached = {}
         self.url = ""
@@ -1257,6 +1279,7 @@ class Server:
             self._voice_available = self.dictation.ready()
             self._voice_checked_at = now
             self._voice_source(refresh=True)         # 받아 적을 때 · 준비를 다시 볼 때 키 파일도 같이 본다
+            self._voice_choice(refresh=True)         # 고른 것도(다른 프로젝트의 화면에서 바꿨을 수 있다)
         return self._voice_available
 
     def _voice_source(self, *, refresh=False) -> str:
@@ -1264,6 +1287,12 @@ class Server:
         if refresh or self._voice_gpt is None:
             self._voice_gpt = cloudvoice.key_source(getattr(self.dictation, "env_key", ""))
         return self._voice_gpt
+
+    def _voice_choice(self, *, refresh=False) -> str:
+        """사람이 고른 받아쓰기(「gpt」 · 「local」 · 고른 적이 없으면 빈 글 — 1.31.0). `/api/state` 에서 파일을 읽지 않게 쥐고 있다."""
+        if refresh or self._voice_use is None:
+            self._voice_use = cloudvoice.read_use()
+        return self._voice_use
 
     async def _dictate(self, data):
         try:
@@ -1312,17 +1341,30 @@ class Server:
             raise
 
     def _voice_note(self, result):
-        """GPT 로 받아쓰지 못해 이 PC 의 것으로 받아쓴 답이면 까닭을 화면 알림으로 올린다(답에서는 뺀다)."""
+        """GPT 로 받아쓰지 못해 이 PC 의 것으로 받아쓴 답이면 까닭을 화면 알림으로 올린다(답에서는 뺀다).
+        GPT 를 골랐는데 키가 없었으면(1.31.0) 그 한 줄을 그대로 올린다."""
         if isinstance(result, dict) and result.get("note"):
             result = dict(result)
+            note = str(result.pop("note"))
             self.app.conductor._notice("voice-gpt", "warn",
-                                       "GPT 받아쓰기가 안 돼서 이 PC 음성 인식으로 받아썼어요: " + str(result.pop("note")))
+                                       note if note == NO_KEY_NOTE else "GPT 받아쓰기가 안 돼서 이 PC 음성 인식으로 받아썼어요: " + note)
         return result
 
     async def _voice_key(self, data) -> dict:
         """GPT 받아쓰기의 API 키를 넣거나 지운다(PC에서만 — LOCAL_ONLY). 키 값은 답 · 이벤트 · 기록에 싣지 않는다.
 
-        넣을 때는 저장하기 전에 맞는 키인지 한 번 본다(모델 목록 읽기 — 돈이 들지 않는다): 틀린 키를 넣고 모르는 일이 없게."""
+        넣을 때는 저장하기 전에 맞는 키인지 한 번 본다(모델 목록 읽기 — 돈이 들지 않는다): 틀린 키를 넣고 모르는 일이 없게.
+        `{"use": "gpt" | "local"}` 은 받아쓰기를 고른다(1.31.0 — 이 PC 의 설정 · 키 파일 옆)."""
+        if set(data) == {"use"}:
+            if not isinstance(data["use"], str) or data["use"] not in cloudvoice.USES:
+                raise RequestError(400, "use 는 gpt 또는 local 이어야 해요")
+            try:
+                await asyncio.to_thread(cloudvoice.save_use, data["use"])
+            except cloudvoice.CloudError as error:
+                raise RequestError(500, str(error)) from None
+            self.app.conductor._clear_notice("voice-gpt")          # 앞서 고른 것으로 받아쓴 알림은 거둔다
+            self._voice_ready(refresh=True)
+            return {"ok": True, "gpt": self._voice_source(), "use": self._voice_choice()}
         if set(data) == {"clear"} and data["clear"] is True:
             try:
                 await asyncio.to_thread(cloudvoice.clear_key)
@@ -1340,7 +1382,7 @@ class Server:
                 raise RequestError(400, str(error)) from None
             self.app.conductor._clear_notice("voice-gpt")
         else:
-            raise RequestError(400, "key(글) 또는 clear: true 가운데 하나를 적어 주세요")
+            raise RequestError(400, "key(글) · clear: true · use(gpt 또는 local) 가운데 하나를 적어 주세요")
         self._voice_ready(refresh=True)
         return {"ok": True, "gpt": self._voice_source()}
 
@@ -1420,7 +1462,9 @@ class Server:
                     # 공개 문으로 온 화면에는 이 프로젝트의 표를 준다 — 화면이 주소 · 요청에 붙여(p) 이 프로젝트에 머문다(1.12.0)
                     **({"project_id": self.ident} if peer["public"] else {}),
                     # GPT 받아쓰기의 키가 어디서 왔나(「화면」 · 「환경변수」 · 없으면 빈 글 — 값은 싣지 않는다 · 1.9.0)
-                    "voice_gpt": self._voice_source()}
+                    "voice_gpt": self._voice_source(),
+                    # 사람이 고른 받아쓰기(「gpt」 · 「local」 · 고른 적이 없으면 빈 글 — 1.31.0 · 바꾸기는 PC 에서만)
+                    "voice_use": self._voice_choice()}
         if path == "/api/dictate":
             return await self._dictate(data)
         if path == "/api/tools":
@@ -1777,9 +1821,14 @@ class Server:
 
         PC에서만(LOCAL_ONLY): 끝까지 쓰기는 계정에 사용 크레딧이 켜져 있으면 돈이 들 수 있다 — 프로젝트 밖 폴더의 승인 · 원격 켜기와
         같은 줄에 둔다(원격 기기는 상태의 모드를 보기만 한다). 세션은 접근 값이 없어 이 길을 못 부르고 총괄 명령에도 없다 — 하는 쪽
-        (limits.set_mode)도 세션이 띄운 프로세스면 거절한다. 이 지휘자는 바로 따르고, 다른 프로젝트의 지휘자는 다음 점검(1분 안)에 따른다."""
+        (limits.set_mode)도 세션이 띄운 프로세스면 거절한다. 이 지휘자는 바로 따르고, 다른 프로젝트의 지휘자는 다음 점검(1분 안)에 따른다.
+
+        1.31.0: mode 에 credits(크레딧까지 쓰기)도 받는다 · 같은 길로 Claude API 키를 넣고 지운다 — {"claude_key": "<키>"} ·
+        {"claude_key_clear": true}(gaf/claudekey.py — 키 값은 답 · 기록에 싣지 않는다 · 넣기 전에 맞는 키인지 한 번 본다)."""
+        if set(data) == {"claude_key"} or set(data) == {"claude_key_clear"}:
+            return await _claude_key(c, data)
         if set(data) != {"engine", "mode"} or not all(isinstance(value, str) for value in data.values()):
-            raise RequestError(400, "engine(claude · codex)과 mode(save · full) 둘만 적어 주세요")
+            raise RequestError(400, "engine(claude · codex)과 mode(save · full · credits) 둘만 적어 주세요")
         try:
             rows = await asyncio.to_thread(limits_mod.set_mode, data["engine"], data["mode"])
         except ValueError as exc:

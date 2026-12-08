@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from . import __version__, commits, default_review, hooks, outside, outside_run, external_tools, model_names, release_notes
+from . import claudekey
 from . import limits as limits_mod
 from . import machine
 from . import roles as roles_mod
@@ -109,6 +110,17 @@ MODE_NOTICE = "limit-mode:"             # 알림의 열쇠 앞머리 + 엔진 �
 ENGINE_RESTART_NOTICE = "engines:restart"  # 12-03 전수 조사 새-2: 켤 때 쓴 엔진 값과 지금이 다르다 — 다시 켤 때까지 선다
 FULL_MONEY = "계정에 사용 크레딧이 켜졌으면 100% 뒤 돈이 들 수 있어요"
 FULL_OFF = "끄기: 설정 「사용량」"
+# 크레딧까지 쓰기(1.31.0) — 크레딧으로 이어 가는 동안의 띠 · 못 넘어갈 때의 알림 · GPT 잔액이 늘어 모드를 내렸을 때의 알림
+API_OUT_NOTICE = "api-out:claude"
+API_OUT_WORDS = {"nokey": "Claude API 키가 없어요 — 구독이 풀릴 때까지 보류해요 · 키는 설정 「사용량」에서 넣어요",
+                 "credits": "Claude API 크레딧이 떨어졌어요 — 구독이 풀릴 때까지 보류해요",
+                 "auth": "Claude API 키가 맞지 않아요 — 구독이 풀릴 때까지 보류해요 · 설정 「사용량」에서 다시 넣어 주세요",
+                 "unused": "Claude 세션이 API 키로 열리지 않았어요 — 구독이 풀릴 때까지 보류해요"}
+CREDIT_RAISED_NOTICE = "credit-raised:"
+CREDIT_RAISED = ("GPT 크레딧 잔액이 늘었어요(자동 충전일 수 있어요) — 크레딧까지 쓰기를 끄고 끝까지 쓰기로 바꿨어요 · "
+                 "직접 사신 거면 설정 「사용량」에서 다시 켜 주세요")
+CREDIT_RAISED_FAILED = ("GPT 크레딧 잔액이 늘었어요(자동 충전일 수 있어요) — 모드를 못 바꿨어요 · 이 지휘자는 크레딧을 더 쓰지 않아요 · "
+                        "설정 「사용량」에서 직접 꺼 주세요")
 CODEX_ACCOUNT_INTERVAL = 30 * 60        # 모델 없이 계정을 다시 읽는 평소 간격(초)
 CODEX_ACCOUNT_BLOCKED_INTERVAL = 5 * 60  # 보류 · 멈춤이면 초기화권 등으로 풀렸는지 더 자주 읽는다
 MODELS_REFRESH_SECONDS = 15 * 60        # 모델이 빈 Claude 역할이 계정 기본 모델의 창에 막혔을 때 모델 목록을 다시 읽는 간격(12-03 전수 조사 N5)
@@ -285,7 +297,7 @@ _WIKI_CODE = re.compile(r"<!--.*?-->|```.*?```|~~~.*?~~~|`[^`\n]*`", re.S)  # 12
 _WIKI_PATH_TOKEN = re.compile(r"[\w.\-/\\]*?\.[A-Za-z0-9]{1,8}(?![A-Za-z0-9]|\.[A-Za-z0-9])")
 _MODEL_NAME = re.compile(r"[A-Za-z0-9._\-\[\]:/]{1,80}")
 _COMMENT = re.compile(r"<!--.*?-->", re.S)
-_RANK = {"unknown": 0, "ok": 1, "hold": 2, "stop": 3}
+_RANK = {"unknown": 0, "ok": 1, "credit": 2, "hold": 3, "stop": 4}
 # 12-03 전수 조사 W19: 이 맡김 · 글을 위해 만든 위키관리자(_ensure_wiki_recipient) — 거절되면 되돌린다(_settles_wiki_recipient)
 _WIKI_MADE: contextvars.ContextVar = contextvars.ContextVar("gaf_wiki_made", default=None)
 
@@ -1050,6 +1062,7 @@ class _Outcome:
     review_cycle: bool = False                 # 서로 검토하며 기다리는 길은 다시 묻지 않고 끝낸다.
     tool_used: bool = False                    # 12-03 전수 조사 Q1: 이 턴에서 도구를 하나라도 불렀다(거절 문장의 말과 가른다)
     limit_refused: bool = False                # 12-03 전수 조사 Q1: 이 턴 안에 한도 거절(rejected) 사건이 왔다
+    api_refused: bool = False                  # 1.31.0: API 키로 연 세션을 API 가 거절했거나(api_refused 사건) 키로 열리지 않았다
     compacted: bool = False                    # 이 턴 안에서 엔진이 대화를 압축했다(12-03 전수 조사 L2)
 
     def absorb(self, other: "_Outcome") -> None:
@@ -1073,6 +1086,8 @@ class _Worker:
     switch_reason: str = ""
     session_engine: str | None = None       # 마지막으로 연 세션의 엔진 — 닫은 뒤에도 전환을 알아본다.
     session_primary: str | None = None      # 그 세션을 연 때 역할 글의 엔진 — 다르면 한도 대체였다(12-03 전수 조사 L14)
+    session_api: bool = False               # 마지막으로 연 Claude 세션을 API 키로 열었나(1.31.0 크레딧까지 쓰기) — 닫은 뒤에도 전환을 알아본다
+    key_file: Path | None = None            # 열린 API 키 세션의 키 파일(접근 값 폴더 · 도우미가 읽는다) — 세션을 닫으면 지운다
     opening: tuple = ()                     # _spec 이 실은 지시문의 (표, 지문, 부분 지문) — 열린 뒤 이것을 적는다(12-03 전수 조사 L5)
     rolling: bool = False                   # 압축 전 인계 턴이 도는 중이다 — 그 사이 엔진의 압축은 일 끝 압축으로 센다(12-03 전수 조사 L2 · L3)
     queue: deque = field(default_factory=deque)
@@ -1222,6 +1237,14 @@ class Conductor(rea_host.ReaHost):
         self._limits: dict[str, dict[str, limits_mod.Limit]] = {}      # 엔진 → 창 → 관찰
         self._limit_shown: dict[str, tuple] = {}
         self._limit_gates: dict[str, tuple] = {}       # 엔진 → 창마다의 판정(모델마다의 창이 풀리면 보기가 그대로여도 깨운다)
+        # 1.31.0 크레딧까지 쓰기(Claude): API 로 못 넘어가는 까닭(API_OUT_WORDS 의 열쇠 — 잔액 부족 · 키가 틀림 · 키로 안 열림 · 키를
+        # 못 읽음) — 구독 창이 풀리거나 사람이 키를 다시 넣을 때까지 API 로 넘어가지 않는다(키 파일이 없는 것은 claudekey.has_key 로 본다)
+        self._api_out = ""
+        self._key_tag = claudekey.project_tag(self.paths.root)     # 이 프로젝트의 세션 키 파일 이름(접근 값 폴더 · 닫을 때 지운다)
+        # 1.31.0 크레딧까지 쓰기(GPT · 검토 3): 엔진마다 마지막으로 안 크레딧 잔액 — 잔액이 빠진 읽기가 기준을 지우지 않는다
+        self._credit_seen: dict[str, float] = {}
+        # 잔액이 늘었는데 모드를 못 내린 엔진 — 이 지휘자는 그 엔진의 크레딧을 더 쓰지 않는다(사람이 설정을 만지면 푼다)
+        self._credit_blocked: set[str] = set()
         self._accounts: dict[str, dict[str, str | None]] = {}
         self._account_read: set[str] = set()         # 세션에서 구독은 엔진마다 한 번만 읽는다.
         self._account_locks: dict[str, asyncio.Lock] = {}
@@ -1343,6 +1366,9 @@ class Conductor(rea_host.ReaHost):
         self._accounts.clear()
         self._account_read.clear()
         self._account_locks.clear()
+        # 1.31.0: 이 프로젝트의 앞 지휘자가 남긴 세션 키 파일을 치운다(그 세션들은 같이 끝났다 · 남은 CLI 가 있어도 키를 못 얻게)
+        with contextlib.suppress(OSError):
+            claudekey.sweep_session_keys(self._key_tag)
         self._started_at = self.clock()
         # 꺼져 있던 시간은 넉넉함의 연속 관찰로 세지 않는다(같은 객체로 다시 켜도).
         self._cpu_samples.clear()
@@ -2977,17 +3003,34 @@ class Conductor(rea_host.ReaHost):
         return {name for name, role in self.roles.items() if not role.off}
 
     def _effective(self, role: Role) -> tuple[Role, str]:
-        """처음 엔진이 보류 · 멈춤일 때만 쓸 수 있는 대체 엔진을 고른다. 모름이면 처음 값을 쓴다."""
+        """처음 엔진이 보류 · 멈춤일 때만 쓸 수 있는 대체 엔진을 고른다. 모름이면 처음 값을 쓴다.
+
+        1.31.0 크레딧까지 쓰기(검토 4 — 「구독사용료가 다소비되면 크레딧」 · 「결제는 막아주고」): 구독이 남은 동안은 크레딧을 쓰지 않는다.
+        차례: 처음 엔진의 구독 → 대체 엔진의 구독 → 처음 엔진의 크레딧(Claude 는 API 키 「api」 · GPT 는 계정 크레딧 「credit」) →
+        대체 엔진의 크레딧."""
+        if role.api:
+            role = replace(role, api=False)          # 고른 결과(w.role)가 다시 들어와도 판정은 역할 글의 값에서 한다
         fallback = role.fallback
         status, _ = self._limit_gate(role.engine, role.model)   # 모델마다의 창은 그 역할의 모델로 본다(2026-11-30)
-        if not fallback or status not in ("hold", "stop"):
+        status = self._api_usable(status, role.engine, role.model)
+        if status not in ("hold", "stop", "api", "credit"):
             return role, ""
-        name = fallback["engine"]
-        engine = self.engines.get(name)
-        model = fallback.get("model", roles_mod.default_model(self.config, name))
-        if engine is None or not engine.available()[0] or self._limit_gate(name, model)[0] in ("hold", "stop"):
-            return role, ""                           # 대체 쪽은 대체 쪽의 모델로 본다
-        effective = replace(role, engine=name, model=model,
+        engine = other = None
+        if fallback:
+            name = fallback["engine"]
+            engine = self.engines.get(name)
+            model = fallback.get("model", roles_mod.default_model(self.config, name))
+            other = self._api_usable(self._limit_gate(name, model)[0], name, model)     # 대체 쪽은 대체 쪽의 모델로 본다
+            if engine is None or not engine.available()[0]:
+                engine = other = None
+        if other is not None and other not in ("hold", "stop", "api", "credit"):
+            pass                                      # 대체 엔진의 구독이 남았다 — 크레딧보다 먼저
+        elif status == "api":
+            # 구독 창이 보류 기준에 닿았고 대체 엔진도 쓸 수 없다 — 같은 엔진 · 모델을 사람이 넣은 API 키로 연다
+            return replace(role, api=True), self._api_reason(role)
+        elif status == "credit" or other not in ("api", "credit"):
+            return role, ""                           # GPT 는 계정 크레딧으로 잇는다 · 그 밖은 막힌 채로(대체도 막혔다)
+        effective = replace(role, engine=name, model=model, api=other == "api",
                             effort=fallback.get("effort", role.effort if role.effort in engine.efforts else None))
         view = self._limit_view(role.engine, role.model)
         original = ENGINE_NAMES.get(role.engine, role.engine)
@@ -3000,6 +3043,14 @@ class Conductor(rea_host.ReaHost):
                 reset += "(" + datetime.fromtimestamp(moment).strftime("%m-%d %H:%M") + ")"
         return effective, (f"{original} {window} {pct}% — {self._engine_label(effective)}로 바꿨다 · "
                            f"{reset}되면 {original}로 돌아온다")
+
+    def _api_usable(self, status: str, engine: str, model: str | None) -> str:
+        """「api」(API 키로 넘어갈 수 있다)를 키 파일을 지금 읽을 수 있을 때만 남긴다(1.31.0 검토 2) — 못 읽으면 「키 없음」으로 적고
+        구독 창의 판정(보류 · 멈춤)으로 돌린다: 키 없이 연 세션을 API 세션으로 치지 않는다(닫힌 쪽으로)."""
+        if status != "api" or claudekey.read_key():
+            return status
+        self._api_spent("nokey")
+        return self._limit_gate(engine, model)[0]
 
     @staticmethod
     def _engine_label(role: Role) -> str:
@@ -5219,7 +5270,9 @@ class Conductor(rea_host.ReaHost):
             return {"ok": False, "error": self._too_many_hops(sender, name)}
         except PostError as exc:
             return {"ok": False, "error": str(exc)}
-        state = "working" if w.turning and w.joinable else "queued" if w.busy or w.queue else "idle"
+        # 1.30.2 다른 눈 검토: 사람이 멈춘 총괄(줄에 받아 두는 멈춤)은 쉬는 것도 하던 것을 끝내는 것도 아니다 — 사람의 다음 말 뒤에 읽는다
+        state = ("held" if self._is_held(w) else "working" if w.turning and w.joinable
+                 else "queued" if w.busy or w.queue else "idle")
         if mine is not None and mine.busy:
             mine.sent_to.add(name)
         self._enqueue(w, letter)
@@ -5253,10 +5306,11 @@ class Conductor(rea_host.ReaHost):
 
     async def stop_role(self, role, *, by: str | None = None, hold: bool = True, drop: bool = False,
                         tell: bool = True) -> dict:
-        """도는 턴을 멈춘다. 총괄이 아닌 역할에는 멈춤 표시를 남긴다. by 가 None 이면 사람이 멈춘 것이다.
+        """도는 턴을 멈춘다. 역할에는 멈춤 표시를 남긴다 — 총괄에게는 사람이 멈출 때만(1.30.2). by 가 None 이면 사람이 멈춘 것이다.
 
         멈춤은 한 순간이 아니라 상태다(11-13 QA 결함-30): 멈춘 역할은 사람의 새 말이 있기 전에는 에이전트의 글 · 일을 받지 않는다
-        (_held_reason). 표시는 기다림(await) 전에 건다 — 멈추는 사이에 다른 세션이 보낸 글이 멈춘 역할을 다시 깨우지 않게.
+        (_held_reason). 멈춘 총괄은 다르다 — 글 · 일은 줄에 받아 두고, 사람의 다음 말까지 그 글로 새 턴을 열지 않는다(_gate · 1.30.2).
+        drop 은 총괄의 줄을 치우지 않는다. 표시는 기다림(await) 전에 건다 — 멈추는 사이에 다른 세션이 보낸 글이 멈춘 역할을 다시 깨우지 않게.
         12-03 전수 조사 Q7: 줄에 선 글 · 일은 남는다(멈춤이 풀리면 이어 간다) — CTC 12-02 에 올림을 위한 stop 이 줄에 선 일 · 글
         14개를 치웠다. drop 을 줄 때만 줄을 치우고, tell 이면 치운 글 · 일을 보낸 이에게 알린다(끄기의 멈춤은 tell=False).
         """
@@ -6128,8 +6182,9 @@ class Conductor(rea_host.ReaHost):
         if w.stop_requested:
             return out, False
         role, _ = self._effective(w.role_file or w.role)
-        if w.session is None or (w.session_engine or w.role.engine) != role.engine:
-            # 한도로 닫은 세션을 다시 열거나 대체 엔진으로 바꾼다(12-03 GPT 검토 Q1 — 다음 일의 _admit 과 같은 판단)
+        if w.session is None or (w.session_engine or w.role.engine) != role.engine or w.session_api != role.api:
+            # 한도로 닫은 세션을 다시 열거나 대체 엔진으로 바꾼다(12-03 GPT 검토 Q1 — 다음 일의 _admit 과 같은 판단) · 1.31.0 검토 6:
+            # 구독 ↔ API 키 전환도 같다(기다리는 사이 구독이 풀렸으면 API 세션을 닫고 구독으로 연다)
             error = await self._ensure_session(w, letter)
             if error or w.stop_requested or self._closing:
                 out.error = out.error or error
@@ -7767,7 +7822,8 @@ class Conductor(rea_host.ReaHost):
             return None
         if not w.turning:
             role, reason = self._effective(w.role_file or w.role)
-            if w.session is not None and (w.session_engine or w.role.engine) != role.engine:
+            if w.session is not None and ((w.session_engine or w.role.engine) != role.engine or w.session_api != role.api):
+                # 1.31.0: 구독 ↔ API 키(크레딧까지 쓰기)도 세션 경계에서 바꾼다 — 같은 대화를 다른 인증으로 이어 연다
                 await self._close_session(w, "engine-switch")
                 if self._closing or not w.queue:
                     return None
@@ -8393,9 +8449,11 @@ class Conductor(rea_host.ReaHost):
             return False
         if out.stop == "limit" and not out.got_event:
             return True
+        if out.api_refused and not out.tool_used and not (out.got_result and out.ok):
+            return True                       # 1.31.0: API 키 세션이 잔액 부족으로 거절됐다 — 글은 구독이 풀리거나 키가 바뀌기를 기다린다
         if not out.limit_refused or out.tool_used or any(out.usage.values()) or (out.got_result and out.ok):
             return False
-        status, _ = self._limit_gate(w.session_engine or w.role.engine, self._session_model(w))   # 12-03 전수 조사 N1
+        status, _ = self._session_gate(w)   # 12-03 전수 조사 N1
         return status == "stop"
 
     async def _requeue_refused(self, w: _Worker, letter: Letter, record: dict | None, compacted: bool) -> None:
@@ -8473,7 +8531,7 @@ class Conductor(rea_host.ReaHost):
                 self._talk(w, "system", text="지휘자: 인계를 적는 사이 엔진이 대화를 압축했어요. 다음 글에서 인계를 읽고 이어 가요")
                 return
         if (not w.stop_requested and w.session is not None
-                and self._limit_gate(w.session_engine or w.role.engine, self._session_model(w))[0] == "stop"):
+                and self._session_gate(w)[0] == "stop"):
             # 12-03 전수 조사 N7(GPT 확인 L3): 압축도 모델을 부른다 — 인계 턴 사이에 그 세션의 창이 찼으면(멈춤 · 인계 턴의 끝 사유는
             # 성공이어도) 압축하지 않고 닫는다. 다음 글은 방금 적은 인계를 읽는 새 대화로 잇는다
             self._talk(w, "system", text="지휘자: 한도가 차서 대화를 압축하지 않고 닫았어요. 다음 글에서 인계를 읽고 이어 가요")
@@ -8482,7 +8540,7 @@ class Conductor(rea_host.ReaHost):
         if w.stop_requested or not await self._compact_session(w):
             # 12-03 전수 조사 N10: 압축 명령을 보내기 전에 한도가 차 압축하지 않았으면 그 까닭(limit)으로 닫는다
             limited = (not w.stop_requested and w.session is not None
-                       and self._limit_gate(w.session_engine or w.role.engine, self._session_model(w))[0] == "stop")
+                       and self._session_gate(w)[0] == "stop")
             await self._close_session(w, "limit" if limited else "context")
 
     def _handoff_note(self, w: _Worker) -> str:
@@ -8510,8 +8568,9 @@ class Conductor(rea_host.ReaHost):
         def on_limit(data: dict) -> bool:
             # 12-03 전수 조사 N10(GPT 확인 L5): 엔진이 압축 명령을 보내기 전에 밀린 한도 사건을 내준다 — 관찰에 넣고(그 앞에는 버렸다),
             # 열린 세션의 창이 멈춤이면 보내지 않게 한다
-            self._on_limit(w.session_engine or w.role.engine, data)
-            status, reason = self._limit_gate(w.session_engine or w.role.engine, self._session_model(w))
+            if not w.session_api:                  # 1.31.0: API 키 세션의 한도(API 요율)는 구독 창에 섞지 않는다
+                self._on_limit(w.session_engine or w.role.engine, data)
+            status, reason = self._session_gate(w)
             if status == "stop":
                 limited.append(reason)
             return status == "stop"
@@ -9269,7 +9328,8 @@ class Conductor(rea_host.ReaHost):
             except RoleError:
                 w.role_file = self._rescope(w.role_file or w.role)
             role, _ = self._effective(w.role_file or w.role)
-            switched = (w.session_engine or w.role.engine) != role.engine
+            # 1.31.0 검토 6: 구독 ↔ API 키 전환도 엔진 전환처럼 닫고 다시 연다(_admit 과 같은 판단)
+            switched = (w.session_engine or w.role.engine) != role.engine or w.session_api != role.api
             policy_changed = w.outside_open != self._needs_outside(w, role) or w.session_effort != self._session_effort(role)
             # 12-03 전수 조사 N5: 모델이 빈 역할의 계정 기본이 바뀌면(목록을 다시 읽었다) 같은 대화를 새 모델로 다시 연다 — 옛 기본으로
             # 넘겨 연 프로세스를 그대로 쓰면 글의 문은 새 기본으로 지나고 이어 부름의 문은 옛 기본에 막힌다(역할 글의 모델이 바뀐 것은
@@ -9319,10 +9379,30 @@ class Conductor(rea_host.ReaHost):
             w.role_file = self._rescope(w.role_file or w.role)
         primary = w.role_file or w.role
         await self._fresh_models(primary)            # 12-03 전수 조사 N8: 낡은 목록이면 새 세션 전에 다시 읽는다(넘길 기본 모델 · 대체 판정)
+        previous_api = w.session_api                 # 1.31.0: 앞 세션을 API 키로 열었나(구독 ↔ API 전환을 알린다)
         role, reason = self._effective(primary)
+        key_file = None
+        if role.api:
+            # 1.31.0 크레딧까지 쓰기(검토 1 · 2): 이 세션의 키 파일을 쓴다(도우미가 읽는다 · 닫을 때 지운다). 못 쓰면 API 로 열지 않는다 —
+            # 「키 없음」으로 적고 다시 고른다(구독 창의 보류 · 멈춤 · 대체 엔진)
+            close_old = w.key_file
+            w.key_file = None
+            claudekey.close_session_key(close_old)
+            key_file = claudekey.open_session_key(self._key_tag, secrets.token_hex(8))
+            if key_file is None:
+                self._api_spent("nokey")
+                role, reason = self._effective(primary)
         w.role = self.roles[w.name] = role
         w.switch_reason = reason
         engine = self.engines.get(role.engine)
+        try:
+            return await self._open_with(w, primary, role, reason, engine, previous_api, fresh, write_revision, key_file)
+        finally:
+            if key_file is not None and w.key_file != key_file:
+                claudekey.close_session_key(key_file)          # 열지 못했다 — 그 키 파일을 남기지 않는다
+
+    async def _open_with(self, w: _Worker, primary: Role, role: Role, reason: str, engine, previous_api: bool, fresh: bool,
+                         write_revision, key_file) -> tuple[str, bool]:
         if engine is None:
             return f"엔진이 없다: {role.engine}", True
         ok, why = engine.available()
@@ -9352,7 +9432,7 @@ class Conductor(rea_host.ReaHost):
         error = ""
         for candidate in ((resume, None) if resume else (None,)):
             token = secrets.token_urlsafe(18)    # 세션마다 새 표 — 닫을 때 지운다
-            spec = self._spec(w, role, candidate, token)
+            spec = self._spec(w, role, candidate, token, key_file)
             session = engine.session(spec)
             try:
                 await session.open()
@@ -9407,9 +9487,23 @@ class Conductor(rea_host.ReaHost):
                 self._talk(w, "system", text=f"지휘자: {why}. 새 대화로 열고 인계를 읽어 이어 가요")
                 self.store.emit("role.switched", role=w.name, data={"from": previous_engine, "to": role.engine,
                                 "model": role.model, "effort": role.effort, "reason": why})
+            elif role.api != previous_api and role.engine == "claude":
+                # 1.31.0 크레딧까지 쓰기: 같은 엔진 · 모델에서 인증만 바꿨다 — 앞 대화를 그대로 잇는다(이어 열기는 이 PC 의 대화 기록을 쓴다)
+                how = "같은 대화를 이어 가요" if candidate else "새 대화로 열고 인계를 읽어 이어 가요"
+                why = reason if role.api else "Claude 구독이 풀려 API 키 대신 구독으로 돌아왔어요"
+                self._talk(w, "system", text=f"지휘자: {why}. {how}")
+                self.store.emit("role.switched", role=w.name, data={"from": "claude-api" if previous_api else "claude",
+                                "to": "claude-api" if role.api else "claude", "model": role.model, "effort": role.effort,
+                                "reason": why})
             elif reasons and not candidate:
                 self._talk(w, "system", text=f"지휘자: 앞 대화를 잇지 않고 새 대화로 열어요. 까닭: {' · '.join(reasons)}")
             w.session_engine, w.session_primary = role.engine, primary.engine
+            w.session_api = role.api
+            w.key_file = key_file
+            if role.api and session.key_source != "apiKeyHelper":
+                # 1.31.0 두 번째 검토 1: 연 때의 계정 정보가 도우미 키가 아니다(밖의 인증 · 구독) — 첫 글을 보내기 전에 API 길을 막는다:
+                # 이 세션의 문(_session_gate)이 멈춤이 되어 _turn 이 엔진을 부르지 않고 글을 되돌린다(세션을 닫는다 · 구독이 풀릴 때까지 보류)
+                self._api_spent("unused")
             w.outside_open = spec.outside_open
             w.session_dirs = tuple(spec.write_dirs)
             w.session_write = tuple(role.write)
@@ -9692,7 +9786,7 @@ class Conductor(rea_host.ReaHost):
         order = getattr(self.engines.get(role.engine), "efforts", EFFORTS)
         return next((level for level in reversed(order) if level in accepted), role.effort)
 
-    def _spec(self, w: _Worker, role: Role, resume: str | None, token: str = "") -> SessionSpec:
+    def _spec(self, w: _Worker, role: Role, resume: str | None, token: str = "", key_file: Path | None = None) -> SessionSpec:
         write = tuple(role.write)                # 세션을 연 때의 범위(뒤에 역할 글을 고쳐도 이 세션의 문은 넓어지지 않는다)
         deny = self._deny_tools(role)
         tools = self.session_tools(role.name)
@@ -9736,7 +9830,7 @@ class Conductor(rea_host.ReaHost):
             if token and token in self._issued and w.token != token:
                 return False                         # 닫힌 세션이다 — 보내지 않는다
             self._refresh_shared_limits()
-            status, reason = self._limit_gate(role.engine, self._session_model(w))
+            status, reason = self._limit_gate(role.engine, self._session_model(w), api=role.api)
             if status == "stop":
                 w.send_refused = reason
                 return False
@@ -9745,6 +9839,9 @@ class Conductor(rea_host.ReaHost):
         env = {**self.session_env, "GAF_ROLE": role.name, "GAF_FOLDERS": self._folders_env(role.name)}
         if token:
             env["GAF_SESSION"] = token
+        # 1.31.0 크레딧까지 쓰기(검토 1): API 키는 환경에 넣지 않는다 — 환경의 키는 CLI 가 자식 프로세스(Bash · 스크립트 · `claude -p`)에
+        # 그대로 물려줘 문 밖에서 청구되고 대화 기록에 남는다. 그 세션의 키 파일을 읽는 도우미 명령만 설정(apiKeyHelper)으로 넘긴다
+        helper = claudekey.helper_command(key_file) if role.api and role.engine == "claude" and key_file else None
         try:
             folders, write_dirs = self._write_paths(role, announce=True)
             for folder, path in zip(folders, write_dirs):
@@ -9802,7 +9899,8 @@ class Conductor(rea_host.ReaHost):
             # 두 엔진 모두 우리 명령을 도구로 붙인다(Claude는 프로세스 안 MCP · Codex는 클라이언트 도구).
             # 그 밖의 엔진의 세션은 셸 명령(`gaf …` · `SendMessage …`)을 친다. 남의 스킬 · MCP 는 어느 엔진도 싣지 않는다.
             tools=tools, skills=[], env=env,
-            accept_peers=bool(role.peers and role.lead), deny_tools=deny, write_dirs=write_dirs, send_gate=send_gate)
+            accept_peers=bool(role.peers and role.lead), deny_tools=deny, write_dirs=write_dirs, send_gate=send_gate,
+            api_key_helper=helper)
 
     async def _quiet_close(self, session: EngineSession) -> None:
         try:
@@ -9813,6 +9911,8 @@ class Conductor(rea_host.ReaHost):
     async def _close_session(self, w: _Worker, reason: str) -> None:
         session, w.session = w.session, None
         w.evict = False
+        key_file, w.key_file = w.key_file, None      # 1.31.0: API 키 세션의 키 파일 — 닫으면 도우미가 더는 키를 내지 않는다
+        claudekey.close_session_key(key_file)
         if w.token:                              # 닫힌 세션의 표로는 명령을 못 친다
             self._tokens.pop(w.token, None)
             w.token = ""
@@ -9903,7 +10003,7 @@ class Conductor(rea_host.ReaHost):
             # 12-03 전수 조사 N6(GPT 확인 L3): 도는 턴에 넣는 글도 새 입력이다(턴 끝에 걸리면 새 턴이 된다) — 열린 세션의 엔진 · 모델
             # 창이 멈춤이면 넣지 않고 받음 확인 없이 줄에 둔다(보류는 이미 시작한 일이라 전처럼 넣는다 · 역할의 지금 설정이 아니라
             # 열린 세션의 값으로 본다)
-            if self._limit_gate(w.session_engine or w.role.engine, self._session_model(w))[0] == "stop":
+            if self._session_gate(w)[0] == "stop":
                 return
             w.feeding = letter.id             # 넣는 동안은 사람이 거두지 못한다(unsend)
             try:
@@ -9947,7 +10047,7 @@ class Conductor(rea_host.ReaHost):
         # 같은 일의 이어 부름도 실제 열린 세션의 한도를 본다. hold는 끝까지 진행한다.
         # _blocked_reason을 다시 쓰면 올림 대기 중 필요한 후속 턴까지 막혀 묶음이 끝나지 않는다.
         # 12-03 전수 조사 N1: 모델 없이 연 세션의 첫 턴은 계정 기본으로 본다(이어 연 세션의 옛 기록 모델로 보지 않는다)
-        status, reason = self._limit_gate(w.session_engine or w.role.engine, self._session_model(w))
+        status, reason = self._session_gate(w)
         if status == "stop":
             out.error, out.stop = reason, "limit"
             if not requeue:
@@ -10056,9 +10156,11 @@ class Conductor(rea_host.ReaHost):
                             self.store.emit("post.joined", role=w.name, task=w.task_id,
                                             data={"id": item.id, "from": item.sender, "gathered": True})
                 self._on_event(w, event, out)
+                if out.stop == "api":
+                    break                                               # API 키로 열리지 않은 세션 — 더 받지 않는다(위 session 사건)
                 if (event.kind == "limit" and not (out.worked or out.got_result or any(out.usage.values()))
                         and self._unsent(session)):
-                    status, reason = self._limit_gate(w.session_engine or w.role.engine, self._session_model(w))
+                    status, reason = self._session_gate(w)
                     if status == "stop":
                         # 12-03 전수 조사 N9(GPT 확인 L4): 엔진은 글을 보내기 전에 밀린 사건(끼어든 턴 뒤의 한도 · 앞 턴의 한도)을 먼저
                         # 내준다 — 그것으로 열린 세션의 창이 멈춤이 됐으면 더 받지 않고 끊는다(엔진이 그 yield 에 멈춰 있어 이 글은 나가지
@@ -10090,6 +10192,12 @@ class Conductor(rea_host.ReaHost):
                 # 12-03 전수 조사 N1 · N4: 세션이 알린 모델은 그 세션의 문에만 쓴다(_session_model) — 다른 역할 · 새 대화의 판정에는
                 # 쓰지 않는다(그 앞에는 마지막 보고 하나가 목록과의 어긋남을 지워 문을 다시 열었다)
                 w.session_model_live = True
+            if w.session_api and data.get("key_source") != "apiKeyHelper":
+                # 1.31.0 크레딧까지 쓰기(검토 1): API 키로 열었는데 CLI 가 도우미 키를 쓰지 않는다(밖의 키 · 구독 로그인) — 이 턴을 멈추고
+                # 글을 되돌린다(_refused_before_work → 세션을 닫는다) · 구독이 풀릴 때까지 API 로 넘어가지 않는다(닫힌 쪽으로)
+                out.api_refused, out.stop = True, "api"
+                out.error = out.error or API_OUT_WORDS["unused"]
+                self._api_spent("unused")
             if session_id and w.announced != session_id:      # 턴마다 다시 오므로 세션마다 한 번만 적는다
                 w.announced = session_id
                 self.store.emit("session.opened", role=w.name, engine=w.role.engine, model=w.session_model,
@@ -10142,9 +10250,16 @@ class Conductor(rea_host.ReaHost):
                 out.said.add(out.last_text)
                 self._talk(w, "text", text=said, sub=True if data.get("sub") else None)
         elif kind == "limit":
+            if w.session_api:
+                return                            # 1.31.0: API 키 세션의 한도(API 요율)는 구독 창 기록 · 공유 파일에 섞지 않는다
             if data.get("status") == "rejected":
                 out.limit_refused = True
             self._on_limit(w.role.engine, data)
+        elif kind == "api_refused":
+            # 1.31.0: API 키 세션을 API 가 거절했다(잔액 부족 · 키가 틀림 · 막힘) — 구독 세션의 같은 오류는 한도 사건 · 오류가 맡는다
+            if w.session_api:
+                out.api_refused = True
+                self._api_spent("auth" if data.get("why") == "auth" else "credits")
         elif kind in ("compact", "peer_hold", "note"):
             self.store.emit(kind, role=w.name, task=w.task_id, data=dict(data))
             if kind == "compact":
@@ -12280,7 +12395,7 @@ class Conductor(rea_host.ReaHost):
         last_read = None
         while self._turned_on:
             now = self.clock()
-            interval = (CODEX_ACCOUNT_BLOCKED_INTERVAL if self._limit_view("codex")["status"] in ("hold", "stop")
+            interval = (CODEX_ACCOUNT_BLOCKED_INTERVAL if self._limit_view("codex")["status"] in ("hold", "stop", "credit")
                         else CODEX_ACCOUNT_INTERVAL)
             reset_due = last_read is not None and any(
                 reset is not None and last_read < reset <= now
@@ -12444,9 +12559,12 @@ class Conductor(rea_host.ReaHost):
         if row.get("window") != window or row.get("engine", engine) != engine:
             return None
         try:
+            credits = row.get("credits") if row.get("credits") in limits_mod.CREDIT_STATES else None    # 1.31.0 계정 크레딧(GPT)
             limit = limits_mod.Limit(engine=engine, **{key: row[key] for key in
                 ("window", "pct", "status", "resets_at", "observed_at", "source")},
-                raw_status=row.get("raw_status"))
+                raw_status=row.get("raw_status"), credits=credits,
+                credit_balance=row.get("credit_balance") if credits and isinstance(row.get("credit_balance"), str) else None,
+                credit_reason=row.get("credit_reason") if credits == "out" and isinstance(row.get("credit_reason"), str) else None)
         except (KeyError, TypeError):
             return None
         if (limit.status not in ("ok", "unknown", "hold", "stop")
@@ -12540,8 +12658,10 @@ class Conductor(rea_host.ReaHost):
 
     def _on_limit(self, engine: str, data: dict[str, Any]) -> None:
         now = self.clock()
+        before = self._credit(engine)
         main = limits_mod.from_event(data, now, engine)
-        self._observe(main)
+        if self._observe(main):
+            self._credit_raised(engine, before, main)
         windows = data.get("windows")
         if isinstance(windows, dict):
             for name, detail in windows.items():
@@ -12565,13 +12685,63 @@ class Conductor(rea_host.ReaHost):
         return (float(marks.get(f"{engine}_hold_pct", marks["claude_hold_pct"])),
                 float(marks.get(f"{engine}_stop_pct", marks["claude_stop_pct"])))
 
+    def _credit(self, engine: str) -> limits_mod.Limit | None:
+        """그 엔진의 계정 크레딧을 알린 가장 새 관찰(1.31.0 — 크레딧 칸은 큰 창 관찰에만 실린다). 없으면 None(모름)."""
+        rows = [limit for limit in self._limits.get(engine, {}).values() if limit.credits is not None]
+        return max(rows, key=lambda limit: limit.observed_at or 0.0) if rows else None
+
+    def _credit_carries(self, limit: limits_mod.Limit) -> bool:
+        """크레딧까지 쓰기(계정 크레딧 길 — GPT)에서 이 창의 멈춤을 크레딧이 잇는가. 신호가 없으면(모름) 잇지 않는다(full 처럼 멈춘다)."""
+        if (limits_mod.CREDIT_PATHS.get(limit.engine) != "account" or limits_mod.mode(limit.engine) != "credits"
+                or limit.window == "overage" or limit.engine in self._credit_blocked):
+            return False
+        credit = self._credit(limit.engine)
+        return credit is not None and credit.credits in ("usable", "using")
+
+    def _credit_raised(self, engine: str, before: limits_mod.Limit | None, now: limits_mod.Limit) -> None:
+        """1.31.0 결제 막기: 크레딧까지 쓰기인데 GPT 크레딧 잔액이 앞서 본 값보다 늘었다(자동 충전일 수 있다) — 끝까지 쓰기로 내리고 알린다.
+        올리는 것은 여전히 사람만이다(limits.lower_mode 는 내리기만 한다)."""
+        if limits_mod.CREDIT_PATHS.get(engine) != "account":
+            return
+        new = limits_mod.amount(now.credit_balance) if now.credit_balance is not None else None
+        if new is None:
+            return                                    # 잔액을 못 읽은 관찰(null · 칸 없음)은 기준을 지우지 않는다(검토 3)
+        # 앞 잔액은 마지막으로 안 값 — 이 지휘자가 본 것이 없으면 켤 때 이은 관찰(앞 지휘자 · 공유 파일)의 것
+        old = self._credit_seen.get(engine)
+        if old is None and before is not None and before.credit_balance is not None:
+            old = limits_mod.amount(before.credit_balance)
+        self._credit_seen[engine] = new
+        if old is None or new <= old or limits_mod.mode(engine) != "credits":
+            return
+        try:
+            lowered: bool | None = limits_mod.lower_mode(engine)
+        except OSError:
+            lowered = None
+        if lowered:
+            self._notice(f"{CREDIT_RAISED_NOTICE}{engine}", "warn", CREDIT_RAISED)
+            self.store.emit("limit.mode", engine=engine, data={"from": "credits", "to": "full", "why": "credit-raised"})
+        elif lowered is None:
+            # 모드 파일을 못 바꿨다(검토 3) — 그래도 알리고, 이 지휘자는 그 엔진의 크레딧을 더 쓰지 않는다(끝까지 쓰기처럼 멈춘다).
+            # 사람이 설정을 만지면(limit_mode_changed) 푼다
+            self._credit_blocked.add(engine)
+            self._notice(f"{CREDIT_RAISED_NOTICE}{engine}", "warn", CREDIT_RAISED_FAILED)
+            self.store.emit("limit.mode", engine=engine, data={"from": "credits", "to": "credits", "why": "credit-raised-unsaved"})
+            self._limit_changed(engine)
+
     def _judge(self, limit: limits_mod.Limit, now: float, *, stale: bool = True) -> str:
+        """창 하나의 판정. 크레딧까지 쓰기(계정 크레딧 길)에서 크레딧이 잇는 멈춤은 「credit」(새 일을 막지 않는다 · 1.31.0)."""
+        status = self._judge_window(limit, now, stale=stale)
+        return "credit" if status == "stop" and self._credit_carries(limit) else status
+
+    def _judge_window(self, limit: limits_mod.Limit, now: float, *, stale: bool = True) -> str:
         """stale=False 면 낡음(STALE_SECONDS)을 보지 않는다 — 판정이 낡음만으로 바뀌었는지 가릴 때(12-03 전수 조사 L10)."""
         resets = self._reset_time(limit.resets_at)
         if resets is not None and now >= resets:
             return "unknown"                              # 창이 새로 시작됐다 — 옛 값은 버린다
         hold, stop = self._marks(limit.engine)
-        full = limits_mod.mode(limit.engine) == "full"
+        mode = limits_mod.mode(limit.engine)
+        # 크레딧까지 쓰기: GPT(계정 크레딧)는 100% 까지 끝까지 쓰기와 같다 · Claude(API 키)는 아껴 쓰기의 기준(보류 기준에서 API 로 넘어간다)
+        full = mode == "full" or (mode == "credits" and limits_mod.CREDIT_PATHS.get(limit.engine) == "account")
         # 끝까지 쓰기(1.18.0 — 이 PC 에 사람이 정한다): 보류가 없다 · 멈춤 기준 · 거절에서 멈춘다
         base = limits_mod.judge(limit, stop if full else hold, stop)
         if resets is not None and (base in ("hold", "stop")
@@ -12664,33 +12834,109 @@ class Conductor(rea_host.ReaHost):
                 details.append({"window": name, "label": WINDOW_WORDS.get(name, name), "pct": item.pct,
                                 "status": self._judge(item, now, stale=stale), "who": f"{who} 쓰는 역할" if who else None})
             marks["windows_detail"] = details
+        marks.update(self._credit_marks(engine))
         if best is None:
             return {"window": "seven_day", "pct": None, "status": "unknown", "resets_at": None,
                     "observed_at": None, "source": "unknown", "windows": windows, "label": WINDOW_WORDS["seven_day"], "who": None,
-                    **marks}
+                    **marks, **self._api_marks(engine, "unknown")}
         _, limit, status = best
         who = WINDOW_WHO.get(limit.window) if limits_mod.per_model(limit.window, engine) else None
         return {"window": limit.window, "pct": limit.pct, "status": status, "resets_at": limit.resets_at,
                 "observed_at": self._iso(limit.observed_at) if limit.observed_at is not None else None,
                 "source": limit.source, "windows": windows,
-                "label": WINDOW_WORDS.get(limit.window, limit.window), "who": f"{who} 쓰는 역할" if who else None, **marks}
+                "label": WINDOW_WORDS.get(limit.window, limit.window), "who": f"{who} 쓰는 역할" if who else None, **marks,
+                **self._api_marks(engine, status)}
+
+    def _credit_marks(self, engine: str) -> dict[str, Any]:
+        """화면이 그릴 계정 크레딧(GPT · 1.31.0): 상태 · 잔액 글(엔진이 준 그대로). 그 길이 아닌 엔진은 빈 dict."""
+        if limits_mod.CREDIT_PATHS.get(engine) != "account":
+            return {}
+        credit = self._credit(engine)
+        return {"credit": None if credit is None else {"state": credit.credits, "balance": credit.credit_balance,
+                                                       "reason": credit.credit_reason}}
+
+    def _api_ready(self) -> bool:
+        """크레딧까지 쓰기의 Claude 쪽을 지금 쓸 수 있나 — 모드가 credits · 사람이 넣은 키가 있다 · 잔액 부족으로 거절되지 않았다."""
+        return limits_mod.mode("claude") == "credits" and claudekey.has_key() and not self._api_out_now()
+
+    def _api_out_now(self) -> str:
+        """API 로 못 넘어가는 까닭(_api_out). 「키 없음」은 키 파일을 다시 읽을 수 있게 되면 지운다(두 번째 검토 3 — 한 번 못 읽은 것이
+        구독 리셋 · 키 다시 넣기까지 막지 않게)."""
+        if self._api_out == "nokey" and claudekey.read_key():
+            self._api_out = ""
+            # 알림 · 화면 · 기다리는 줄은 _limit_changed 가 맞춘다 — 판정을 세는 중(보기 · 문)에 부르지 않고 바로 뒤에 돌린다
+            with contextlib.suppress(RuntimeError):
+                asyncio.get_running_loop().call_soon(self._limit_changed, "claude")
+        return self._api_out
+
+    def _api_out_reason(self) -> str:
+        """API 로 넘어가지 못하는 까닭 낱말(off · API_OUT_WORDS 의 열쇠: nokey · credits · auth · unused) — 쓸 수 있으면 빈 글."""
+        if limits_mod.mode("claude") != "credits":
+            return "off"
+        if not claudekey.has_key():
+            return "nokey"
+        why = self._api_out_now()
+        return why if why in API_OUT_WORDS else ""
+
+    def _api_marks(self, engine: str, status: str) -> dict[str, Any]:
+        """화면이 그릴 Claude 의 API 크레딧 길(1.31.0): api = 지금 API 키로 이어 가는 중 · api_out = 넘어가야 하는데 못 가는 까닭 ·
+        api_key = 사람이 키를 넣었나(값은 싣지 않는다)."""
+        if limits_mod.CREDIT_PATHS.get(engine) != "api":
+            return {}
+        credits = limits_mod.mode(engine) == "credits"
+        blocked = credits and status in ("hold", "stop")
+        why = self._api_out_reason() if blocked else ""
+        return {"api": blocked and not why, "api_out": why or None, "api_key": claudekey.has_key()}
+
+    def _api_reason(self, role: Role) -> str:
+        """구독에서 API 키로 넘어간 까닭 한 줄(역할의 대화 · 바뀜 사건)."""
+        view = self._limit_view("claude", role.model)
+        window = WINDOW_WORDS.get(view["window"], view["window"])
+        pct = "?" if view["pct"] is None else f"{view['pct']:g}"
+        return f"Claude {window} {pct}% — API 크레딧(Claude Console)으로 바꿨어요 · 리셋되면 구독으로 돌아와요"
+
+    def _api_spent(self, why: str) -> None:
+        """API 키 길을 쓸 수 없다(1.31.0 — 잔액 부족 · 키가 틀림 · 키로 안 열림 · 키를 못 읽음) — 구독이 풀리거나 사람이 키를 다시 넣을
+        때까지 API 로 넘어가지 않는다."""
+        if self._api_out == why:
+            return
+        self._api_out = why
+        self._limit_changed("claude")
+        self._poke()
+        self._touch()
+
+    def api_key_changed(self) -> None:
+        """사람이 화면에서 Claude API 키를 넣거나 지웠다(gaf/server.py) — 거절 표시를 풀고 문을 바로 다시 본다."""
+        self._api_out = ""
+        self._limit_changed("claude")
+        self._poke()
+        self._touch()
 
     @staticmethod
     def _past_hold(view: dict[str, Any]) -> bool:
-        """끝까지 쓰기로 보류 기준을 넘어 일하는 중인가(막지 않는다 — 알림은 정보로)."""
-        return (view.get("mode") == "full" and view["status"] == "ok" and view["pct"] is not None
+        """끝까지 쓰기(또는 GPT 의 크레딧까지 쓰기 — 100% 까지는 같다)로 보류 기준을 넘어 일하는 중인가(막지 않는다 — 알림은 정보로)."""
+        # Claude 의 크레딧까지 쓰기는 아껴 쓰기의 기준으로 판정해(보류 기준에서 API 로 넘어간다) 여기 들지 않는다
+        return (view.get("mode") in ("full", "credits") and view["status"] == "ok" and view["pct"] is not None
                 and view["pct"] >= view["hold_pct"])
 
     def _limit_text(self, engine: str, view: dict[str, Any]) -> str:
         window = WINDOW_WORDS.get(view["window"], view["window"])
         pct = "?" if view["pct"] is None else f"{view['pct']:g}"
         who = view.get("who")                         # 모델마다의 창이면 누구의 일이 막히는지 밝힌다(2026-11-30)
-        if view["status"] == "hold":
+        credit = view.get("credit") or {}
+        if view.get("api"):                           # 1.31.0: 구독이 보류 기준에 닿아 API 키로 이어 간다(막지 않는다)
+            tail = "API 크레딧으로 이어 가요 · 크레딧이 떨어지면 보류해요"
+        elif view["status"] == "credit":              # 1.31.0: 한도 뒤 계정 크레딧으로 이어 간다(막지 않는다)
+            tail = "크레딧으로 이어 가요 · 크레딧이 떨어지면 멈춰요"
+        elif view["status"] == "hold":
             tail = f"{who}의 새 일을 보류해요" if who else "새 일을 보류해요"
         elif view["status"] == "ok":                  # 끝까지 쓰기로 보류 기준을 넘었다(_past_hold) — 막지 않는다는 것을 밝힌다
-            tail = f"끝까지 쓰기로 계속해요({view['stop_pct']:g}% 에서 멈춰요)"
+            tail = (f"크레딧까지 쓰기로 계속해요({view['stop_pct']:g}% 뒤 크레딧으로 이어 가요)" if view.get("mode") == "credits"
+                    else f"끝까지 쓰기로 계속해요({view['stop_pct']:g}% 에서 멈춰요)")
         else:
             tail = f"{who}은 리셋까지 멈춰요" if who else "리셋까지 멈춰요"
+            if view.get("mode") == "credits" and "credit" in view:          # 크레딧까지 쓰기인데 멈췄다 — 그 까닭
+                tail = ("크레딧이 떨어져 " if credit.get("state") == "out" else "크레딧을 쓸 수 있다는 신호가 없어 ") + tail
         reset = ""
         moment = self._reset_time(view["resets_at"])
         if moment is not None:
@@ -12698,12 +12944,33 @@ class Conductor(rea_host.ReaHost):
                 reset = " · 리셋 " + datetime.fromtimestamp(moment).strftime("%m-%d %H:%M")
         return f"{engine} {window} 한도 {pct}% — {tail}{reset}"
 
-    def _limit_gate(self, engine: str, model: str | None = None) -> tuple[str, str]:
-        """그 엔진 · 모델의 새 일 문(보류 · 멈춤)과 기다리는 줄의 글. 역할은 제 모델을 넘긴다."""
+    def _limit_gate(self, engine: str, model: str | None = None, *, api: bool | None = None) -> tuple[str, str]:
+        """그 엔진 · 모델의 새 일 문(보류 · 멈춤)과 기다리는 줄의 글. 역할은 제 모델을 넘긴다.
+
+        1.31.0 크레딧까지 쓰기(Claude — API 키 길): api=None(새 일 · 새 세션을 고를 때)이면 구독 창이 보류 · 멈춤이어도 API 키로 넘어갈 수
+        있으면 「api」(막지 않는다 — _effective 가 그 세션을 키로 연다). api=True(API 키로 연 세션)는 구독 창을 보지 않고 API 길만 본다 —
+        쓸 수 없으면(키 없음 · 잔액 부족 · 모드를 끔) 「stop」(보내지 않는다 · 다음 경계에서 구독으로 다시 연다). api=False(구독으로 연 세션)는
+        구독 창 그대로다. 크레딧까지 쓰기의 GPT 쪽(계정 크레딧)은 판정(_judge)이 「credit」으로 열어 둔다."""
+        if limits_mod.CREDIT_PATHS.get(engine) == "api":
+            if api:
+                why = self._api_out_reason()
+                if not why:
+                    return "ok", ""
+                return "stop", ("크레딧까지 쓰기가 꺼져 API 키 세션을 닫아요" if why == "off" else API_OUT_WORDS[why])
+            if api is None and limits_mod.mode(engine) == "credits":
+                view = self._limit_view(engine, model)
+                if view["status"] in ("hold", "stop") and view.get("api"):
+                    return "api", ""
+                if view["status"] in ("hold", "stop") and view.get("api_out") in API_OUT_WORDS:
+                    return view["status"], API_OUT_WORDS[view["api_out"]]     # 기다리는 까닭은 API 로 못 넘어간 까닭(키 없음 · 잔액 부족)
         view = self._limit_view(engine, model)
         if view["status"] in ("hold", "stop"):
             return view["status"], self._limit_text(engine, view)
         return view["status"], ""
+
+    def _session_gate(self, w: _Worker) -> tuple[str, str]:
+        """열린(또는 막 닫은) 세션의 문 — 그 세션의 엔진 · 모델 · 인증(구독 · API 키)으로 본다(12-03 전수 조사 N1 · 1.31.0)."""
+        return self._limit_gate(w.session_engine or w.role.engine, self._session_model(w), api=w.session_api)
 
     def _limit_changed(self, engine: str) -> bool:
         """보이는 한도가 바뀌었으면 이벤트 · 알림 · 기다리는 줄 깨우기."""
@@ -12717,15 +12984,23 @@ class Conductor(rea_host.ReaHost):
         # 한도 모드(1.18.0)도 같이 쥔다 — 판정이 그대로인 자리(보류 기준 아래)에서 바뀌어도 상태를 새로 써 화면의 스위치가 따른다.
         # 다른 프로젝트의 지휘자가 바꾼 것은 주기 점검(check_once)이 이 함수를 불러 알아챈다 — 다시 켜지 않아도 된다.
         now = self.clock()
-        gates = (limits_mod.mode(engine),
+        api_path = limits_mod.CREDIT_PATHS.get(engine) == "api"
+        if api_path and self._api_out and steady["status"] not in ("hold", "stop"):
+            self._api_out = ""                        # 1.31.0: 구독이 풀렸다 — 다음에 막히면 API 키를 다시 해 본다
+        gates = (limits_mod.mode(engine), self._api_out_reason() if api_path else None,
                  tuple(sorted((name, self._judge(item, now, stale=False)) for name, item in self._limits.get(engine, {}).items())))
         notice_view = self._limit_view(engine, for_notice=True)
         self._mode_notice(engine, notice_view)        # 끝까지 쓰기의 한 줄은 판정이 그대로여도 모드 · 사용률을 따라 고친다
         # 12-02: 한도 값이 같아도 역할을 켜거나 모델을 바꾸면 알림을 다시 맞춘다.
-        if notice_view["status"] in ("hold", "stop"):
+        if notice_view["status"] in ("hold", "stop") and not notice_view.get("api"):
             self._notice(f"limit:{engine}", "warn", self._limit_text(engine, notice_view))
-        else:                                         # 끝까지 쓰기로 보류 기준을 넘은 것(_past_hold)은 끝까지 쓰기의 한 줄이 싣는다(_mode_notice)
+        else:                                         # 끝까지 쓰기로 보류 기준을 넘은 것(_past_hold) · 크레딧으로 이어 가는 것은 모드의 한 줄이 싣는다
             self._clear_notice(f"limit:{engine}")
+        if api_path:                                  # 1.31.0: API 로 넘어가야 하는데 못 간다 — 키가 없거나 잔액이 떨어졌다
+            if notice_view.get("api_out") in API_OUT_WORDS:
+                self._notice(API_OUT_NOTICE, "warn", API_OUT_WORDS[notice_view["api_out"]])
+            else:
+                self._clear_notice(API_OUT_NOTICE)
         if engine == "claude":
             self._refresh_models_if_blocked()         # 12-03 전수 조사 N5: 막히는 때 목록을 다시 읽으러 간다
         if self._limit_shown.get(engine) == shown:
@@ -12745,6 +13020,7 @@ class Conductor(rea_host.ReaHost):
 
     def limit_mode_changed(self) -> None:
         """사람이 화면에서 한도 모드를 바꿨다(gaf/server.py) — 이 지휘자는 점검(1분)을 기다리지 않고 바로 따른다."""
+        self._credit_blocked.clear()                  # 1.31.0: 잔액이 늘었는데 모드를 못 내려 막았던 크레딧 — 사람이 다시 정했다
         for engine in list(self._limits):
             self._limit_changed(engine)
         self._mode_notices()
@@ -12774,11 +13050,15 @@ class Conductor(rea_host.ReaHost):
         띠는 보류 기준을 넘어 계속할 때만 세운다. 모델 창은 그 모델을 쓰는 켜진 역할이 있을 때만 알린다.
         12-03 전수 조사 L12: 계정 창도 그 엔진을 쓰는 켜진 역할(대체 포함)이 없으면 띠를 세우지 않는다(위 「쓰는 역할이 없어도 선다」는 옛 동작)."""
         key = f"{MODE_NOTICE}{engine}"
-        if limits_mod.mode(engine) != "full":
+        mode = limits_mod.mode(engine)
+        if mode not in ("full", "credits"):
             self._clear_notice(key)
             return
         view = self._limit_view(engine, for_notice=True) if view is None else view
-        if self._past_hold(view):
+        if mode == "credits" and (view.get("api") or view["status"] == "credit" or self._past_hold(view)):
+            # 1.31.0 크레딧까지 쓰기: 크레딧(GPT 계정 크레딧 · Claude API 키)으로 이어 가는 동안 · 그 앞의 100% 까지(GPT)
+            text = f"{self._limit_text(engine, view)} · {FULL_OFF}"
+        elif mode == "full" and self._past_hold(view):
             text = f"{self._limit_text(engine, view)} · {FULL_MONEY} · {FULL_OFF}"
         else:
             self._clear_notice(key)
@@ -12831,7 +13111,11 @@ class Conductor(rea_host.ReaHost):
         if key.startswith("limit:"):
             return "한도가 풀리면 저절로 사라져요"
         if key.startswith(MODE_NOTICE):              # 켜져 있는 동안 내내 선다(_mode_notice)
+            if limits_mod.mode(key[len(MODE_NOTICE):]) == "credits":
+                return "크레딧까지 쓰기를 끄면 사라져요"
             return "끝까지 쓰기를 끄면 사라져요"
+        if key == API_OUT_NOTICE:                     # 1.31.0: 구독이 풀리거나 키 · 크레딧이 생기면 사라진다
+            return "구독이 풀리거나 키를 다시 넣으면 사라져요"
         if key == ENGINE_RESTART_NOTICE:              # 12-03 전수 조사 새-2: 다시 켜야 새 엔진 값을 쓴다
             return "지휘자를 다시 켜면 사라져요"
         if remote and key.startswith("remote:"):
@@ -12918,6 +13202,8 @@ class Conductor(rea_host.ReaHost):
             "switched": {"from": w.role_file.engine, "reason": w.switch_reason}
                         if w.role_file and role.engine != w.role_file.engine else None,
             "status": status, "status_since": w.status_since, **live,
+            # 1.30.2 다른 눈 검토: 멈춘 역할(사람의 새 말 · 멈춘 이의 새 글을 기다림) — 프로젝트 목록이 「일하는 중」이 아니라 「멈춤」으로 센다
+            "held": w.held is not None and self._human_no <= w.held,
             "reason": reason, "task": task, "now": w.now if w.turning or w.checking else "", "last": w.last,
             **({"slots": self._parallel_slots()} if reason == WAIT_SLOT else {}),
             "queue": len(w.queue), "session": (w.session_id or "")[:8] or None,

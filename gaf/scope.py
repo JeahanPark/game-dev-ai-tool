@@ -37,6 +37,10 @@ SECRET_FILE = ".gaf/server.json"
 STATE_OPEN = ("bin", "uploads")                   # 지휘자 폴더에서 모든 세션이 읽어도 되는 자리
 REA_FOLDER = "rea"                                # 그 아래의 `<역할>/` 은 REA 를 쥔 그 역할의 세션만 읽는다
 _SECRET_IN_COMMAND = re.compile(r"server\.json", re.IGNORECASE)
+# 1.31.0 크레딧까지 쓰기(검토 1): Claude API 키의 도우미(gaf/apikey_helper.py)와 키 파일(접근 값 폴더의 claude-api-key · 세션별
+# claude-api-key.session-…)은 셸 명령에서 이름으로 막는다 — 접근 값 폴더 경로 막기와 겹쳐, 경로를 변수로 잇거나 다른 폴더에서 이름만
+# 적어도 걸린다(이름만 본다 — 끝까지 막지는 못한다)
+_API_KEY_IN_COMMAND = re.compile(r"apikey_helper|claude-api-key", re.IGNORECASE)
 _NAME_END = r"(?![\w.\-])"                        # 이름이 더 이어지지 않는 자리(`…/gaf-old` · `…/run.py` 는 다른 이름이다)
 
 
@@ -3900,6 +3904,7 @@ def reads_secret(tool_name, tool_input, root, rea: str | None = None, cwd=None) 
         mine = _rea_own_place(_root(root), rea) if rea and _rea_temp_place() is not None else None
         return bool(_gaf_in_command(rea or None).search(_without_external_paths(command, root)) or _names_run_folder(command, root, cwd)
                     or (_SECRET_IN_COMMAND.search(command) and ".gaf" in command.casefold())
+                    or _API_KEY_IN_COMMAND.search(command)
                     or (_rea_temp_place() is not None
                         and _names_rea_temp(command, mine.rpartition("/")[2] if mine else None))
                     or _runs_in_closed(command, root, rea, cwd, _tool_mode(tool_name, tool_input),   # 12-03 교차 검토 R5

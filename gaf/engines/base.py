@@ -50,7 +50,10 @@ class SendRefused(NotRunning):
 
 
 # unsent(12-03 전수 조사 D1): 보내기 바로 앞의 문이 막아 이 턴의 글을 보내지 않았다 — 턴의 마지막 사건이다(그 뒤 result 는 없다)
-EVENT_KINDS = ("session", "text", "tool", "tool_result", "limit", "compact", "peer_hold", "note", "result", "error", "unsent")
+# api_refused(1.31.0): API 키로 연 Claude 세션을 API 가 거절했다 — data.why = credits(잔액 부족) · auth(키가 틀림 · 막힘 · 도우미 실패).
+# 크레딧까지 쓰기 — 지휘자는 API 세션에서만 본다
+EVENT_KINDS = ("session", "text", "tool", "tool_result", "limit", "compact", "peer_hold", "note", "result", "error", "unsent",
+               "api_refused")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # 시험 전용 엔진(Engine.test_only — 가짜 엔진)을 고르는 자리에 내놓는 환경변수. 시험 묶음(tests/conftest.py)과 fake 를 고르는 탐침만 켠다.
 TEST_ENGINES_ENV = "GAF_TEST_ENGINES"
@@ -335,6 +338,9 @@ class SessionSpec:
     add_dirs: list[str] = field(default_factory=list)
     env: dict[str, str] = field(default_factory=dict)       # 자식에 덧씌울 값(GAF_ROLE · GAF_SESSION · GAF_PORT · GAF_PYTHON · GAF_HOOK · PATH)
     accept_peers: bool = False                  # 밖의 세션이 보낸 글을 받는다
+    # 1.31.0 크레딧까지 쓰기: Claude 세션을 API 키로 열 때 CLI 설정 apiKeyHelper 로 넘길 명령(키 값이 아니다 — 지휘자가 그 세션의 키
+    # 파일을 읽는 도우미를 적는다). 있으면 엔진은 환경의 ANTHROPIC_API_KEY 를 비운다(키는 자식 프로세스 환경으로 가지 않는다)
+    api_key_helper: str | None = None
     deny_tools: tuple[str, ...] = ()            # 세션의 도구 목록에서 뺄 도구 이름(예약 · 클라우드 실행 — scope.TOOLS_DENIED · 문도 같은 이름을 막는다)
     extra: dict[str, Any] = field(default_factory=dict)     # 엔진별 값
     write_dirs: tuple[Path, ...] = ()            # OS 가 쓰기를 허락할 폴더들(절대 경로)이다. 첫 폴더에서 셸을 시작한다. 비면 엔진 기본이다(작업 폴더 전체).
@@ -363,6 +369,9 @@ class EngineSession(abc.ABC):
     # 이번 turn() 의 글을 엔진 쪽(CLI · 앱 서버)으로 보냈는가 — turn() 이 보내기 전에 밀린 사건을 먼저 내주는 엔진은 그 사이 False ·
     # 보내면 True 다. None 이면 이 엔진은 알리지 않는다(지휘자는 보내기 전으로 보지 않는다 — 12-03 전수 조사 N9 · Conductor._unsent)
     turn_sent: bool | None = None
+    # 1.31.0 크레딧까지 쓰기: API 키 세션(spec.api_key_helper)을 연 때 엔진이 본 키 출처 — 「apiKeyHelper」 가 아니면 지휘자는 첫 글을 보내지
+    # 않는다. 도우미 없이 연 세션 · 알리지 않는 엔진은 None
+    key_source: str | None = None
 
     @abc.abstractmethod
     async def open(self) -> None:

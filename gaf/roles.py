@@ -277,6 +277,8 @@ class Role:
     # 이 역할에게 도구 둘(rea_tools · rea_call)을 붙인다(gaf/rea/host.py). 총괄에게는 붙지 않는다.
     rea: bool = False
     under: str | None = None                  # 팀원의 팀장 이름 — 관계의 유효성은 지휘자가 함께 읽고 본다.
+    # 1.31.0 크레딧까지 쓰기: 지휘자가 고른 「이 Claude 세션은 구독 대신 사람이 넣은 API 키로 연다」(역할 글에는 없다 — Conductor._effective)
+    api: bool = False
 
     @property
     def handoff_path(self) -> Path:

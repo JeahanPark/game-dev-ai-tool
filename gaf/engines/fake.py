@@ -30,6 +30,10 @@ class FakeEngine(Engine):
         self.compact_fail: str = ""
         self.compact_wait: float = 0.0
         self.compact_blind: bool = False    # 시험용: 압축 뒤의 문맥 크기를 그 세션의 다음 턴까지 모른다(Codex 처럼 — context() 가 None)
+        # 1.31.0: session 사건의 key_source(진짜 Claude 는 init 의 apiKeySource) — None 이면 도우미를 받은 세션은 apiKeyHelper ·
+        # 아니면 none. 시험이 다른 값을 넣으면 CLI 가 도우미 아닌 출처로 열린 것처럼 군다
+        self.key_source: str | None = None
+        self.turn_key_source: str | None = None   # 턴의 session 사건에만 다른 출처(연 때는 맞았는데 턴의 init 이 다른 것)
         self.compact_says: int | None = None  # 시험용: 압축이 알려 주는 크기(post_tokens) — Codex 는 지시문 · 도구가 빠진 「줄인 대화」의
         #                                       크기를 준다(압축 뒤의 문맥 compact_to 보다 작다). None 이면 compact_to 와 같다
         self.compact_log: list[dict] = []
@@ -74,6 +78,9 @@ class FakeSession(EngineSession):
         if self.engine.fail_open > 0:
             self.engine.fail_open -= 1
             raise RuntimeError("가짜 엔진: 세션을 열지 못했다")
+        # 1.31.0: 연 때의 키 출처(진짜 Claude 는 머리 응답의 account) — 도우미를 받은 세션만 알린다 · 시험이 engine.key_source 로 바꾼다
+        if self.spec.api_key_helper:
+            self.key_source = self.engine.key_source or "apiKeyHelper"
         self.resumed = self.spec.resume is not None
         if self.resumed:
             self.session_id = self.spec.resume
@@ -113,8 +120,10 @@ class FakeSession(EngineSession):
             self.turn_sent = True
             self.engine.turn_log.append({"role": self.spec.role, "session_id": self.session_id,
                                          "text": text, "images": list(images)})
+            source = self.engine.turn_key_source or self.key_source or "none"
             yield EngineEvent("session", {"session_id": self.session_id, "model": self.spec.model or "fake",
-                                         "engine": "fake", "permission": self.spec.permission, "resumed": self.resumed})
+                                         "engine": "fake", "permission": self.spec.permission, "resumed": self.resumed,
+                                         "key_source": source})
             answer = "가짜 답: " + (text.splitlines()[0] if text.splitlines() else "")
             replies = []
             denials = 0
@@ -160,6 +169,16 @@ class FakeSession(EngineSession):
                         for waiter in waiters:
                             waiter.cancel()
                     self._arrived.clear()
+                elif command in ("!billing", "!keyfail"):
+                    # 1.31.0: API 키 세션의 거절 — 잔액 부족(「Credit balance is too low」) · 키가 틀림(「Invalid API key …」). 진짜 Claude
+                    # 엔진은 그 글 + api_refused 사건을 내고 턴이 오류로 끝난다
+                    self._lines = None
+                    words, why = (("Credit balance is too low", "credits") if command == "!billing"
+                                  else ("Invalid API key · Fix external API key", "auth"))
+                    yield EngineEvent("text", {"text": words, "sub": False})
+                    yield EngineEvent("api_refused", {"why": why, "error": "billing_error" if why == "credits" else "authentication_failed"})
+                    yield EngineEvent("error", {"message": words})
+                    return
                 elif command == "!limit":
                     try:
                         pct, status = argument.split(maxsplit=1)

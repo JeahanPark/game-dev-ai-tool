@@ -40,6 +40,15 @@ MAX_APPEND_CHARS = 12000
 MAX_MESSAGE_BYTES = 64 * 1024 * 1024
 ACCOUNT_TIMEOUT = 30.0          # 연결과 계정 읽기의 제한 시간(초)
 ACCOUNT_CLOSE_TIMEOUT = 10.0    # 읽기가 끝난 뒤 닫기에 따로 주는 시간(초)
+# 1.31.0 크레딧까지 쓰기: API 키로 연 세션을 API 가 거절한 글(묶인 CLI 2.1.321 에서 읽었다 — 그 글로 assistant 메시지를 낸다).
+# 잔액 부족: Nre() → Ws({content:"Credit balance is too low", error:"billing_error"}).
+# 키: 401 → Ws({error:"authentication_failed", content:"Invalid API key · Fix external API key"}) · 도우미가 실패한 401/403 →
+# Ws({error:"invalid_request", content:"Your apiKeyHelper script is failing · …"}) · 조직이 API 키 인증을 끔 + 도우미 →
+# Ws({error:"invalid_request", content:"Your organization has disabled API key authentication · Unset the apiKeyHelper …"}) ·
+# 환경 키가 꺼진 조직의 것 → 「Your ANTHROPIC_API_KEY belongs to a disabled organization …」(이제 환경 키는 쓰지 않지만 같이 본다).
+BILLING_TEXT = "credit balance is too low"
+API_KEY_REFUSALS = ("invalid api key", "your apikeyhelper script is failing",
+                    "your organization has disabled api key authentication", "your anthropic_api_key belongs to a disabled organization")
 # 사람이 보낸 것으로 치는 턴의 출처(ResultMessage.origin.kind)
 OWN_ORIGINS = (None, "human")
 _EOF = object()
@@ -91,6 +100,25 @@ def account_data(info: Any) -> dict[str, Any]:
     account = account if isinstance(account, dict) else {}
     return {key: value if isinstance(value, str) else None
             for key, value in (("subscription", account.get("subscriptionType")), ("provider", account.get("apiProvider")))}
+
+
+def key_source(info: Any) -> str:
+    """연 때의 initialize 응답(get_server_info) → 이 세션이 쓰는 인증의 출처. 도우미 키면 「apiKeyHelper」.
+
+    묶인 CLI 2.1.321 의 머리 응답 account(kb() 의 XKe()): tokenSource = ea().source — ea() 는 키를 받아 오지 않고 설정만 본다
+    (ANTHROPIC_AUTH_TOKEN → CLAUDE_CODE_OAUTH_TOKEN → … → `if(Oh()&&!_tt())return{source:"apiKeyHelper"}` → profile → claude.ai) ·
+    Ct()(claude.ai 구독 로그인이 켜졌다)면 tokenSource 대신 subscriptionType · apiKeySource 는 `if(s)` — 도우미 키를 이미 받아 둔 때만
+    실린다(시작 때 미리 부르는 prefetchApiKeyAtStartup 과 겨룬다 — 없을 수 있다). 그래서 tokenSource 로 보고, apiKeySource 가 실렸으면
+    그것도 도우미여야 한다."""
+    account = info.get("account") if isinstance(info, dict) else None
+    account = account if isinstance(account, dict) else {}
+    if account.get("subscriptionType"):
+        return "subscription"
+    api = account.get("apiKeySource")
+    if isinstance(api, str) and api and api != "apiKeyHelper":
+        return api
+    token = account.get("tokenSource")
+    return token if isinstance(token, str) and token else "none"
 
 
 def models_data(info: Any) -> list[dict[str, Any]]:
@@ -240,13 +268,29 @@ class ClaudeSession(EngineSession):
         # 세션이 쌓은 MEMORY.md 와 「거기에 적어라」는 지시가 실렸다(문은 .claude 쓰기를 늘 막는다). 공식 문서(code.claude.com/docs/en/memory)
         # 「set CLAUDE_CODE_DISABLE_AUTO_MEMORY=1」 · 번들 CLI 도 이 값을 본다. 세션이 넘긴 값으로 다시 켜지 못한다
         env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
+        if spec.api_key_helper:
+            # 1.31.0: API 키 세션은 apiKeyHelper 만 인증 출처로(아래 설정의 설명) — 밖의 키를 가리고, 묶인 CLI 의 ea() 에서 도우미보다
+            # 먼저인 ANTHROPIC_AUTH_TOKEN · CLAUDE_CODE_OAUTH_TOKEN 도 비운다(빈 값은 없는 것과 같다 — 그 값이 있으면 도우미를 안 쓴다)
+            for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+                env[name] = ""
         kwargs["env"] = env
         if spec.session_name:
             kwargs["extra_args"] = {"name": spec.session_name}
         if spec.instructions_file is not None and self.options.system_prompt != "bare":
             kwargs.setdefault("extra_args", {})["append-system-prompt-file"] = str(spec.instructions_file)
+        # 이 세션의 CLI 설정(--settings · flagSettings) — 여러 값을 하나로 합쳐 넘긴다
+        settings: dict[str, Any] = {}
         if spec.accept_peers:
-            kwargs["settings"] = json.dumps({"crossSessionInbound": "accept"})
+            settings["crossSessionInbound"] = "accept"
+        if spec.api_key_helper:
+            # 1.31.0 크레딧까지 쓰기(검토 1): 키는 환경이 아니라 apiKeyHelper 로만 — 묶인 CLI 2.1.321 의 SP() 는 환경 키가 없으면
+            # `if(Oh())return{key:fAo(),source:"apiKeyHelper"}`(Oh() 는 flagSettings 의 apiKeyHelper 도 읽는다) · Qa() 는 그 출처면
+            # claude.ai 로그인을 끈다 · 환경의 ANTHROPIC_API_KEY 가 있으면 그것이 먼저라 비운다(빈 값은 없는 것과 같다 — `if(n&&…)`).
+            # 도우미 키는 요청 머리에만 쓰이고 자식(Bash 등)의 환경에 들어가지 않는다. CLI 는 키를 5분(QW=300000 · TTL 환경변수가 없을 때)
+            # 쥐고 다시 부른다 — 지휘자가 세션을 닫으며 키 파일을 지우면 그 뒤 부름은 실패한다(닫힌 쪽으로)
+            settings["apiKeyHelper"] = spec.api_key_helper           # 환경의 키는 위에서 비웠다
+        if settings:
+            kwargs["settings"] = json.dumps(settings)
         if self.options.cli_path:
             kwargs["cli_path"] = self.options.cli_path
         self._client = sdk.ClaudeSDKClient(sdk.ClaudeAgentOptions(**kwargs))
@@ -255,6 +299,14 @@ class ClaudeSession(EngineSession):
         except BaseException:
             await self._drop_client()
             raise
+        self.key_source = None
+        if spec.api_key_helper:
+            # 1.31.0 두 번째 검토 1: init 메시지(apiKeySource)는 첫 query 뒤에 오고 모델 요청은 바로 나간다 — 첫 글 앞에 연 때 받은
+            # 머리 응답으로 본다(SDK 0.2.180 get_server_info 는 connect 때 받아 둔 initialize 응답을 돌려줄 뿐 요청을 보내지 않는다)
+            try:
+                self.key_source = key_source(await asyncio.wait_for(self._client.get_server_info(), 30))
+            except Exception:  # noqa: BLE001 — 못 읽으면 도우미가 아닌 것으로(지휘자는 글을 보내지 않는다)
+                self.key_source = "none"
         self._reader = asyncio.create_task(self._read_loop(), name=f"gaf-claude-reader:{spec.role}")
 
     def _system_prompt(self) -> Any:
@@ -327,6 +379,19 @@ class ClaudeSession(EngineSession):
         finally:
             await self._queue.put(_EOF)
 
+    def _api_refusal(self, message: Any) -> str | None:
+        """assistant 메시지가 API 의 거절이면 그 갈래(credits · auth) — 아니면 None. CLI 가 만든 거절 메시지(Ws())에는 늘 error 가
+        실린다 — error 가 없는 보통 답은 글이 같아도 거절로 보지 않는다(두 번째 검토 2: 모델이 그 낱말로 시작하는 답을 쓸 수 있다)."""
+        error = getattr(message, "error", None)
+        if not error:
+            return None
+        texts = [block.text.strip().lower() for block in message.content if isinstance(block, self._sdk.TextBlock)]
+        if error == "billing_error" or BILLING_TEXT in texts:
+            return "credits"
+        if error == "authentication_failed" or any(text.startswith(API_KEY_REFUSALS) for text in texts):
+            return "auth"
+        return None
+
     def _convert(self, message: Any, unsolicited: bool = False) -> list[EngineEvent]:
         sdk = self._sdk
         out: list[EngineEvent] = []
@@ -337,8 +402,11 @@ class ClaudeSession(EngineSession):
             if message.subtype == "init":
                 self.session_id = data.get("session_id") or self.session_id
                 self.model = data.get("model") or self.model
+                # key_source(1.31.0): CLI 가 이 세션에서 쓰는 API 키의 출처(init 의 apiKeySource = SP().source — apiKeyHelper ·
+                # ANTHROPIC_API_KEY · none …). 지휘자는 API 키로 연 세션이 apiKeyHelper 가 아니면 닫고 보류한다
                 out.append(EngineEvent("session", {"session_id": self.session_id, "model": self.model, "engine": "claude",
-                                                   "permission": data.get("permissionMode"), "resumed": self._resumed}))
+                                                   "permission": data.get("permissionMode"), "resumed": self._resumed,
+                                                   "key_source": data.get("apiKeySource")}))
             elif message.subtype == "compact_boundary":
                 meta = data.get("compact_metadata") or data.get("compactMetadata") or {}
                 if isinstance(meta, str):
@@ -366,6 +434,10 @@ class ClaudeSession(EngineSession):
             return out
         if isinstance(message, sdk.AssistantMessage):
             sub = message.parent_tool_use_id is not None
+            why = None if sub else self._api_refusal(message)
+            if why:
+                # 1.31.0: API 키로 연 세션을 API 가 거절했다(위 API_KEY_REFUSALS 의 근거) — 구독 세션의 같은 글은 지휘자가 보지 않는다
+                out.append(EngineEvent("api_refused", {"why": why, "error": getattr(message, "error", None)}))
             for block in message.content:
                 if isinstance(block, sdk.TextBlock):
                     if block.text.strip():

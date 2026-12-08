@@ -34,6 +34,8 @@ STREAM_TAIL_SECONDS = 4
 STREAM_IDLE_SECONDS = 120
 STREAM_LIMIT = 4
 STREAM_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
+# 사람이 GPT 를 골랐는데 키가 없어 이 PC 의 것으로 받아썼다(1.31.0) — 서버가 이 한 줄을 그대로 화면 알림으로 올린다
+NO_KEY_NOTE = "GPT 를 골랐는데 키가 없어서 이 PC 음성 인식으로 받아썼어요"
 
 
 def voice_dir() -> Path:
@@ -293,6 +295,7 @@ class Dictation:
     def __init__(self, *, command=None, idle=IDLE_SECONDS, clock=monotonic, env_key="", cloud=None, words=None):
         self.command = command if command is not None else [sys.executable, "-X", "utf8", "-m", "gaf.dictation", "worker"]
         # GPT 로 받아쓰기(1.9.0 · gaf/cloudvoice.py): 키가 있으면 마칠 때의 글을 GPT 로 받아쓰고, 없거나 안 되면 이 PC 의 것으로.
+        # 사람이 「이 PC」를 골랐으면 키가 있어도 GPT 를 쓰지 않는다(1.31.0 · gpt_key).
         self.env_key = env_key                    # 지휘자를 켤 때의 환경변수 값(환경을 정리하기 전에 읽은 것)
         self._cloud = cloud                       # 시험이 가짜 손을 준다
         self.words = words if words is not None else (lambda: ())      # 힌트 낱말(프로젝트 · 역할 이름)을 주는 손
@@ -344,14 +347,29 @@ class Dictation:
 
         return cloudvoice.read_key(self.env_key)
 
+    def use(self) -> str:
+        """사람이 고른 받아쓰기(「gpt」 · 「local」 · 고른 적이 없으면 빈 글 — 1.31.0)."""
+        from . import cloudvoice
+
+        return cloudvoice.read_use()
+
+    def gpt_key(self) -> str:
+        """받아쓰기에 쓸 GPT 키 — 사람이 「이 PC」를 골랐으면 키가 있어도 빈 글(소리를 OpenAI 로 보내지 않는다)."""
+        return "" if self.use() == "local" else self.cloud_key()
+
     def ready(self):
-        return self.local_ready() or bool(self.cloud_key())
+        return self.local_ready() or bool(self.gpt_key())
 
     async def _gpt(self, audio: bytes, language: str):
-        """키가 있으면 GPT 로 받아쓴다 → (글, "") · 안 되면 (None, 까닭) · 키가 없으면 (None, "")."""
+        """GPT 로 받아쓴다 → (글, "") · 안 되면 (None, 까닭) · GPT 를 쓰지 않으면 (None, "").
+
+        「GPT」를 골랐는데 키가 없으면 (None, NO_KEY_NOTE) — 이 PC 의 것으로 받아쓰고 알린다(이 PC 의 것도 없으면 까닭 없이 전과 같이)."""
+        use = self.use()
+        if use == "local":
+            return None, ""
         key = self.cloud_key()
         if not key:
-            return None, ""
+            return None, NO_KEY_NOTE if use == "gpt" and self.local_ready() else ""
         from . import cloudvoice
 
         try:
@@ -401,7 +419,7 @@ class Dictation:
     async def warm(self) -> dict:
         """녹음하는 동안 일꾼과 모델을 준비한다. 미설치는 조용히 돌려준다."""
         if not self.local_ready():
-            if self.cloud_key():
+            if self.gpt_key():
                 return {"ok": True, "warm": True, "device": "gpt"}          # 데울 것이 없다 — 마칠 때 GPT 로 받아쓴다
             return {"ok": False, "error": "이 PC에 음성 인식이 깔려 있지 않아요"}
         return await self._request({"warm": True})
@@ -448,8 +466,8 @@ class Dictation:
                     return lost("소리가 너무 커요. 10MB까지 받아요")
                 audio.extend(chunk[overlap:])
                 state["touched"] = self.clock()
-                # 키만 있고 이 PC 의 음성 인식은 없다 — 미리 보기 없이 마칠 때 GPT 로 받아쓴다(키가 없으면 전과 같이 일꾼에게 간다).
-                gpt_only = bool(self.cloud_key()) and not self.local_ready()
+                # 키만 있고 이 PC 의 음성 인식은 없다 — 미리 보기 없이 마칠 때 GPT 로 받아쓴다(키가 없거나 「이 PC」를 골랐으면 일꾼에게 간다).
+                gpt_only = not self.local_ready() and bool(self.gpt_key())
                 note = ""
                 if final:
                     # 마칠 때의 글은 녹음 전체를 GPT 로 다시 받아쓴 것이다(키가 있을 때) — 말하는 동안의 미리 보기는 이 PC 가 한다.

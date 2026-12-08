@@ -376,11 +376,12 @@ def _parser():
     command("on", "REA 를 이 PC 에 (없으면) 깔고 켠다 — 맞는 Node 가 없으면 Node 도 받는다(인터넷 · 사람만)", actions)
     command("off", "REA 를 이 PC 에서 끈다 — 깐 것은 그대로 둔다(사람만)", actions)
     usage = command("limits", "한도 모드(엔진마다 · 이 PC 의 모든 프로젝트)와 엔진마다의 한도를 본다 · "
-                    "`limits mode <claude|codex> <save|full>` 로 모드를 바꾼다 — save 는 아껴 쓰기(보류 기준에서 새 일을 보류) · "
-                    "full 은 끝까지 쓰기(한도가 찰 때까지) — 사람만")
+                    "`limits mode <claude|codex> <save|full|credits>` 로 모드를 바꾼다 — save 는 아껴 쓰기(보류 기준에서 새 일을 보류) · "
+                    "full 은 끝까지 쓰기(한도가 찰 때까지) · credits 는 크레딧까지 쓰기(구독 뒤 크레딧으로 이어 간다 — 프로그램은 크레딧을 "
+                    "사지 않는다) — 사람만")
     usage.add_argument("action", nargs="?", default="status", choices=["status", "mode"], metavar="mode")
     usage.add_argument("engine", nargs="?", choices=["claude", "codex"], metavar="엔진")
-    usage.add_argument("value", nargs="?", choices=["save", "full"], metavar="모드")
+    usage.add_argument("value", nargs="?", choices=["save", "full", "credits"], metavar="모드")
     return parser
 
 
@@ -614,9 +615,15 @@ def _rea(args):
     return 0
 
 
-LIMIT_MODE_WORDS = {"save": "아껴 쓰기", "full": "끝까지 쓰기"}
-LIMIT_WORDS = {"ok": "여유 있음", "hold": "새 일 보류", "stop": "멈춤", "unknown": "모름"}     # 화면의 사용량 줄과 같은 말
+LIMIT_MODE_WORDS = {"save": "아껴 쓰기", "full": "끝까지 쓰기", "credits": "크레딧까지 쓰기"}
+LIMIT_WORDS = {"ok": "여유 있음", "hold": "새 일 보류", "stop": "멈춤", "unknown": "모름",
+               "credit": "크레딧으로 이어 가는 중"}     # 화면의 사용량 줄과 같은 말
 CREDIT_WARNING = "계정에 사용 크레딧이 켜져 있으면 100% 뒤에 돈이 들 수 있다"
+# 크레딧까지 쓰기(1.31.0)의 엔진마다 뜻 — 화면의 설정 「사용량」 설명과 같은 뜻
+CREDITS_WORDS = {"claude": "보류 기준({hold:g}%)에서 새 Claude 세션을 API 키(Claude Console 크레딧)로 띄운다 · 프로그램은 크레딧을 사지 않는다 · "
+                           "Console 의 자동 충전은 꺼 둔다",
+                 "codex": "한도가 찰 때까지 쓰고({stop:g}%) 그 뒤 계정 크레딧으로 이어 간다 · 크레딧이 떨어지면 멈춘다 · 프로그램은 크레딧을 "
+                          "사지 않는다 · 자동 충전이 켜져 있으면 계정이 카드로 산다"}
 
 
 def _limits(paths, args):
@@ -628,7 +635,10 @@ def _limits(paths, args):
     if args.action == "mode":
         limits_mod.set_mode(args.engine, args.value)
         word = f"{args.engine} 를 {LIMIT_MODE_WORDS[args.value]}({args.value})로 바꿨다"
-        print(word + (f" — {CREDIT_WARNING}" if args.value == "full" else ""))
+        credits = ("보류 기준에서 새 Claude 세션을 API 키로 띄운다 · 키는 PC 화면의 설정 「사용량」에서 넣는다" if args.engine == "claude"
+                   else "한도가 찬 뒤 계정 크레딧으로 이어 간다")
+        print(word + (f" — {CREDIT_WARNING}" if args.value == "full"
+                      else f" — {credits} · 프로그램은 크레딧을 사지 않는다" if args.value == "credits" else ""))
         print("이 PC 의 모든 프로젝트에 걸린다 — 떠 있는 지휘자는 다음 점검(1분 안)에 따른다")
         return 0
     from .config import DEFAULTS
@@ -644,18 +654,27 @@ def _limits(paths, args):
         current = limits_mod.mode(engine)
         line = f"{engine}: {LIMIT_MODE_WORDS[current]}({current}) — " + (
             f"한도가 찰 때까지 계속한다({stop:g}% 에서 멈춘다) · {CREDIT_WARNING}" if current == "full"
+            else CREDITS_WORDS[engine].format(hold=hold, stop=stop) if current == "credits"
             else f"{hold:g}% 에서 새 일을 보류하고 풀리면 이어 간다")
+        if engine == "claude" and current == "credits":
+            from . import claudekey
+            line += " · API 키: " + ("넣음" if claudekey.has_key() else "없음(PC 화면의 설정 「사용량」에서 넣는다)")
         view = shown.get(engine)
         if isinstance(view, dict):                    # 그 엔진을 쓰는 역할이 없거나 지휘자를 띄운 적이 없으면 한도는 적지 않는다
             pct, status = view.get("pct"), view.get("status")
             if type(pct) in (int, float):
-                over = current == "full" and status == "ok" and pct >= hold
+                over = current in ("full", "credits") and status == "ok" and pct >= hold
                 window = view.get("label") or {"seven_day": "주간", "five_hour": "5시간"}.get(view.get("window"), view.get("window"))
-                line += f" · {window} {pct:g}%({'끝까지 쓰는 중' if over else LIMIT_WORDS.get(status, status)})"
+                said = ("API 크레딧으로 이어 가는 중" if view.get("api") is True else "끝까지 쓰는 중" if over
+                        else LIMIT_WORDS.get(status, status))
+                credit = view.get("credit") if isinstance(view.get("credit"), dict) else {}
+                if status == "credit" and isinstance(credit.get("balance"), str):
+                    said += f" · 잔액 {credit['balance']}"
+                line += f" · {window} {pct:g}%({said})"
             else:
                 line += " · 한도는 아직 못 읽음"
         print(line)
-    print("바꾸기: python -m gaf limits mode <claude|codex> <save|full> — 이 PC 의 모든 프로젝트에 걸린다(사람만)")
+    print("바꾸기: python -m gaf limits mode <claude|codex> <save|full|credits> — 이 PC 의 모든 프로젝트에 걸린다(사람만)")
     return 0
 
 

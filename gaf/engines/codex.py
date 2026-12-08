@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Sequence
 
+from .. import limits
 from ..paths import file_sha256, path_which  # noqa: F401 — 12-03 전수 조사 E3 · 밖-1: PATH 의 온전한 폴더만 보는 찾기(점검 · REA 와 같이 쓴다)
 from .base import (EFFORTS, Engine, EngineEvent, EngineSession, NotRunning, SendRefused, SessionSpec, ToolDef, failure_parts,
                    session_tools, tool_label)
@@ -462,9 +463,9 @@ def base_overrides(options: CodexEngineOptions, hook: str | None, windows: bool 
            # 그동안 역할의 결과 글이 총괄에게 들어가지 못한다. 긴 명령은 셸이 끝날 때까지 돌면 된다.
            "features.sleep_tool=false"]
     if options.sandbox != "danger-full-access" and (os.name == "nt" if windows is None else windows):
-        out.append("windows.sandbox=" + json.dumps(options.windows_sandbox))
+        out.append("windows.sandbox=" + toml_text(str(options.windows_sandbox)))
     if hook:
-        out.append('hooks.PreToolUse=[{matcher="*", hooks=[{type="command", command=' + json.dumps(hook, ensure_ascii=False)
+        out.append('hooks.PreToolUse=[{matcher="*", hooks=[{type="command", command=' + toml_text(hook)
                    + f", timeout={HOOK_TIMEOUT}}}]}}]")
     return tuple(out)
 
@@ -474,7 +475,7 @@ def sandbox_overrides(write_dirs) -> tuple[str, ...]:
     if len(write_dirs) <= 1:
         return ()
     folders = [path.as_posix() for path in write_dirs[1:]]
-    return ("sandbox_workspace_write.writable_roots=" + json.dumps(folders, ensure_ascii=False),)
+    return ("sandbox_workspace_write.writable_roots=[" + ", ".join(toml_text(folder) for folder in folders) + "]",)
 
 
 def hook_rows(listed: Any) -> list[dict]:
@@ -564,7 +565,32 @@ def limit_data(response: Any) -> dict | None:
     status = "rejected" if reached else "allowed"
     windows[main]["status"] = status
     return {"status": status, "window": main, "resets_at": windows[main]["resets_at"], "pct": windows[main]["pct"],
-            "windows": windows}
+            "windows": windows, **credit_data(snapshot, reached)}
+
+
+def credit_data(snapshot: dict, reached: bool) -> dict[str, Any]:
+    """계정 크레딧(1.31.0 · 크레딧까지 쓰기) — codex 0.172.0 app-server 의 GetAccountRateLimitsResponse 스키마에서 읽었다:
+    rateLimits.credits{hasCredits · unlimited · balance(문자열|null)} · rateLimitReachedType(rate_limit_reached ·
+    workspace_{owner,member}_credits_depleted · workspace_{owner,member}_usage_limit_reached) · spendControlReached(bool|null).
+    쓸 수 있다 = unlimited 이거나 hasCredits 이고 잔액이 0 보다 크거나 없음(null · 못 읽는 글). *_credits_depleted · spendControlReached
+    면 떨어졌다. 크레딧 칸이 없으면 신호 없음(빈 dict — 쓸 수 없는 것으로 본다). Codex 는 한도 뒤 저절로 크레딧을 쓰고 끄는 설정이 없다."""
+    kind = snapshot.get("rateLimitReachedType")
+    credits = snapshot.get("credits")
+    if isinstance(kind, str) and kind.endswith("_credits_depleted"):
+        return {"credits": "out", "credit_reason": kind}
+    if snapshot.get("spendControlReached") is True:
+        return {"credits": "out", "credit_reason": "spend_control"}
+    if not isinstance(credits, dict):
+        return {}
+    balance = credits.get("balance") if isinstance(credits.get("balance"), str) else None
+    left = limits.amount(balance)
+    usable = credits.get("unlimited") is True or (credits.get("hasCredits") is True and (left is None or left > 0))
+    row: dict[str, Any] = {"credits": ("using" if reached else "usable") if usable else "out"}
+    if balance is not None:
+        row["credit_balance"] = balance
+    if not usable:
+        row["credit_reason"] = "no_credits"
+    return row
 
 
 def models_data(listed: Any) -> list[dict[str, Any]]:
