@@ -22,6 +22,7 @@ import base64
 import contextlib
 import json
 import mimetypes
+import os
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -730,6 +731,19 @@ class ClaudeSession(EngineSession):
         await self._drop_client()
 
 
+def claude_shell(*, windows: bool | None = None, find_bash=None) -> str:
+    """Claude 세션이 명령을 치는 셸 — 1.32.0: Git(Git Bash)이 없는 Windows 에서는 묶인 CLI 가 PowerShell 도구로 친다.
+
+    묶인 CLI 2.1.321 의 글(12-08 읽음): 「Claude Code on Windows requires a shell tool. Git Bash was not found and the PowerShell tool is
+    disabled (CLAUDE_CODE_USE_POWERSHELL_TOOL=0)」 — Git Bash 가 없어도 PowerShell 도구가 꺼져 있지 않으면 연다. 총괄의 「명령 쓰는 법」과
+    기본 검사의 셸도 그 꼴(powershell)로 맞춘다. 그 전에는 bash 로 적혀 Git 없는 PC 에서 검사가 돌지 않았다."""
+    if not (os.name == "nt" if windows is None else windows):
+        return "bash"
+    if find_bash is None:
+        from ..jobs import find_bash
+    return "bash" if find_bash() else "powershell"
+
+
 class ClaudeEngine(Engine):
     compacts = True
     name = "claude"
@@ -738,6 +752,7 @@ class ClaudeEngine(Engine):
     def __init__(self, options: ClaudeEngineOptions | None = None) -> None:
         self.options = options or ClaudeEngineOptions()
         self.models: list[dict[str, Any]] | None = None      # read_account 가 읽어 둔 모델 목록(아직 안 읽었으면 None)
+        self.shell = claude_shell()                           # 1.32.0: Git Bash 가 없는 Windows 는 powershell
 
     def session(self, spec: SessionSpec) -> ClaudeSession:
         return ClaudeSession(spec, self.options)

@@ -4,14 +4,19 @@
 - Node: 이 프로그램이 받아 둔 것이 있으면 그것을, 없으면 이 PC 의 `node` 가 NODE_RANGE 에 맞을 때 그것을 쓴다. 둘 다 없으면 nodejs.org 에서
   NODE_VERSION 을 받아 SHA-256 을 먼저 맞춰 본 뒤 tools/node/ 에 푼다(PC 에 깔지 않는다 · PATH 를 바꾸지 않는다).
 - REA: `npm install --prefix tools/rea/<VERSION> rea-agents@<VERSION>`. 띄울 스크립트는 package.json 의 bin 에서 읽는다(못 박지 않는다).
-- Ghidra · JDK(1.17.1): 받지 않는다. 사람이 tools/ghidra/ · tools/jdk/ 에 풀어 둔 것을 환경변수(GHIDRA_INSTALL_DIR · JAVA_HOME)보다 먼저
-  쓴다 — PC 전체의 값을 바꾸면 그 PC 의 다른 도구(다른 판의 REA · Java 를 쓰는 빌드)가 깨질 수 있어서다(2026-11-28).
+- Ghidra · JDK(1.32.0): 쓸 수 있는 것(판이 맞는 것 — 이 프로그램의 자리 → GHIDRA_INSTALL_DIR · JAVA_HOME → PATH 의 JDK 차례로 본다)이
+  없으면 REA 를 켤 때 부품 표(gaf/parts.json 의 ghidra · jdk 줄)의 https 주소에서 받아, 크기와 SHA-256 을 표와 먼저 맞춰 본 뒤
+  tools/ghidra/ · tools/jdk/ 에 푼다(옆 임시 폴더에 풀고 이름을 바꾼다). 표의 JDK 는 Windows x64 묶음 하나뿐이라 그 밖의 PC 는 사람이
+  깐다. 12-08 사용자 「내가 컴퓨터를 여러대 쓰는데 어디는 작동되고 어디는 안되고 이러면 안되잖아」 — 1.17.1~1.31.x 는 받지 않고 사람이 풀어
+  두게 했다. 이 프로그램의 자리의 것을 환경변수(GHIDRA_INSTALL_DIR · JAVA_HOME)보다 먼저 쓰고 PC 전체의 값은 바꾸지 않는다 — 바꾸면 그
+  PC 의 다른 도구(다른 판의 REA · Java 를 쓰는 빌드)가 깨질 수 있어서다(2026-11-28).
 자식 REA 의 환경은 정한 OS 값만 넘긴다(GAF_* · 키 · 토큰은 가지 않는다). 자식의 임시 폴더는 여기서 역할의 작업 폴더 안(work/tmp)으로
 주고, 지휘자가 띄울 때 그 띄우기만의 폴더로 덮는다(gaf/rea/host.py 의 _make_temp — Windows 는 PC 의 임시 폴더의 gaf-rea/<지문> · 1.17.1).
 """
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import hmac
 import http.client
@@ -35,8 +40,9 @@ from pathlib import Path, PureWindowsPath
 from . import (CHILD_ENV, GHIDRA_JAVA_MIN, GHIDRA_LINE, GHIDRA_MIN_MINOR, JAVA_MIN_DEFAULT, NODE_RANGE, NODE_SHA256, NODE_URL,
                NODE_VERSION, PACKAGE, VERSION, state)
 from .. import __version__
+from .. import parts as part_table      # 외부 부품 표(gaf/parts.json · 1.32.0)
 from ..envclean import should_remove
-from ..paths import _replace, file_lock, path_which, user_dir
+from ..paths import _move, _replace, file_lock, path_which, user_dir
 
 NODE_MAX_BYTES = 100 * 1024 * 1024       # 받는 Node 묶음의 상한(win-x64.zip 은 약 36MB)
 UNPACKED_MAX_BYTES = 600 * 1024 * 1024   # 푼 크기의 상한
@@ -50,6 +56,16 @@ META_MAX_BYTES = 1024 * 1024             # 읽을 package.json 의 상한
 PROPERTIES_MAX_BYTES = 64 * 1024         # 읽을 Ghidra/application.properties · JDK 의 release 의 상한(12.1.4 의 것은 659B ·
                                          # 이 PC 의 JDK 21.0.12.1 의 release 는 1295B)
 TAIL_CHARS = 600                         # 실패한 npm 의 말에서 돌려주는 끝 글자 수
+PART_MAX_BYTES = 2 * 1024 * 1024 * 1024  # 부품 표가 적은 Ghidra · JDK 묶음 크기의 상한(12.2 는 570MB · JDK 25.0.5.1+2 는 141MB)
+PART_UNPACK_RATIO = 4                    # 푼 크기의 상한 = 묶음 크기 × 이 값 — 이 PC 에 푼 것을 쟀다(12-08): Ghidra 12.2 는 570MB → 909MB ·
+                                         # JDK 25.0.5.1+2 는 141MB → 304MB
+PART_TOTAL_SECONDS = 7200.0              # 큰 묶음(Ghidra 570MB)을 다 받기를 기다리는 가장 긴 시간 — 한 번 읽기는 FETCH_SECONDS 로 따로 본다
+PART_MOVE_WAITS = (0.5, 1.0, 2.0)        # 푼 폴더를 제자리로 옮기다 누가 쥐고 있으면(PermissionError) 쉬는 시간(권장 — 막 푼 실행 파일을 백신이
+                                         # 잠깐 쥘 수 있다 · 재 보지는 못했다)
+JDK_PC = "win-x64"                       # 부품 표의 jdk 줄이 가리키는 묶음의 PC(_archive_name 의 앞부분) — 표에는 Windows x64 묶음 하나뿐이다
+_PART_LABEL = {"ghidra": "Ghidra", "jdk": "JDK"}
+_PART_TOP = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,99}")      # 표의 맨 위 폴더 이름(묶음 안의 한 칸 · 「.」 으로 시작하지 않는다)
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # REA 6.10.1 은 Windows 에서 Java 를 JAVA_HOME 으로만 쓴다(<JAVA_HOME>\bin\java.exe) — JAVA_HOME 없이 PATH 맨 앞에 JDK 25 를 둬도
 # `runtime_unavailable`(java.exe: Owned Windows process requires an absolute executable path · 2026-11-28 실측). Windows 가 아닌 곳의
@@ -81,7 +97,7 @@ _GHIDRA_JAVA_MAX_KEY = re.compile(r"application\.java\.max\s*[=:]\s*(\S.*?)\s*")
 _JAVA_FEATURE = re.compile(r"[1-9][0-9]{0,3}")                                     # application.java.min · max 의 값
 _JAVA_RELEASE = re.compile(r'JAVA_VERSION\s*=\s*"([^"\s]{1,40})"\s*')      # JDK 의 release 파일 — JAVA_VERSION_DATE 같은 줄은 맞지 않는다
 _JAVA_MAJOR = re.compile(r"([0-9]{1,9})(?![0-9])(?:\.([0-9]{1,9})(?![0-9]))?")
-_PUT = " · `~/.gaf/tools/{}/` 에 풀어 두면 이 프로그램만 쓴다(PC 의 설정은 그대로)"   # 경로는 글자 그대로(진짜 집 폴더를 찍지 않는다)
+_PUT = " · `python -m gaf rea on` 이 이 프로그램의 자리(`~/.gaf/tools/{}/`)에 받아 둔다(PC 의 설정은 그대로)"   # 경로는 글자 그대로(진짜 집 폴더를 찍지 않는다) · 1.32.0: 사람이 받지 않고 켜기가 받는다
 _MINE = " · 이 프로그램의 자리에 둔 것"
 
 
@@ -254,14 +270,20 @@ class _HttpsOnly(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _fetch(url: str, clock=time.monotonic) -> bytes:
-    """https 로만 받는다 — 한 번 읽기마다 시간 제한 · 다 받는 시간과 크기에 상한."""
+def _open(url: str):
+    """https 로만 연다(넘겨주는 곳도 https 만 따라간다) — 한 번 읽기마다 FETCH_SECONDS 의 시간 제한. 응답(with 로 닫는다)을 돌려준다.
+    Node 받기(_fetch)와 Ghidra · JDK 받기(_download)가 같이 쓴다 — 시험은 이것을 갈아 끼운다."""
     if urllib.parse.urlsplit(url).scheme != "https":
         raise ValueError("https 로만 받는다")
     opener = urllib.request.build_opener(_HttpsOnly())
     request = urllib.request.Request(url, headers={"User-Agent": f"GameDevAITool/{__version__}", "Accept-Encoding": "identity"})
+    return opener.open(request, timeout=FETCH_SECONDS)
+
+
+def _fetch(url: str, clock=time.monotonic) -> bytes:
+    """https 로만 받는다 — 한 번 읽기마다 시간 제한 · 다 받는 시간과 크기에 상한."""
     end = clock() + FETCH_TOTAL_SECONDS
-    with opener.open(request, timeout=FETCH_SECONDS) as response:
+    with _open(url) as response:
         size = str(response.headers.get("Content-Length") or "")
         if size.isdigit() and int(size) > NODE_MAX_BYTES:
             raise ValueError("묶음이 상한보다 크다")
@@ -289,13 +311,15 @@ def _member_ok(name: str, top: str) -> bool:
     return bool(parts) and ".." not in parts and parts[0] == top
 
 
-def _unzip(data: bytes, dest: Path, top: str) -> str:
-    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+def _unzip(data, dest: Path, top: str, limit: int = UNPACKED_MAX_BYTES) -> str:
+    """zip(받은 바이트 · 또는 받아 둔 파일의 경로)을 dest 에 푼다 — 모든 이름이 `top/` 아래에 머물고 푼 크기가 limit 아래일 때만.
+    → 풀지 못한 까닭(되면 빈 글)."""
+    with zipfile.ZipFile(io.BytesIO(data) if isinstance(data, (bytes, bytearray)) else data) as archive:
         members = archive.infolist()
         bad = next((info.filename for info in members if not _member_ok(info.filename, top)), None)
         if bad is not None:
             return f"묶음에 제 폴더 밖을 가리키는 이름이 있어서({bad[:80]}) 풀지 않았어요"
-        if sum(info.file_size for info in members) > UNPACKED_MAX_BYTES:
+        if sum(info.file_size for info in members) > limit:
             return "묶음을 풀면 상한보다 커서 풀지 않았어요"
         base = dest.resolve()
         for info in members:
@@ -384,6 +408,231 @@ def install_node(fetch=None) -> dict:
         if work is not None:
             shutil.rmtree(work, ignore_errors=True)
     return {"ok": True, "path": str(binary), "error": ""}
+
+
+# ---------------------------------------------------------------- Ghidra · JDK 받기(1.32.0)
+def _part_row(part_id: str) -> dict | None:
+    """부품 표(gaf/parts.json)의 그 줄에서 받기에 쓰는 칸 → {"url", "size", "sha256", "top", "version", "license", "host"}. https 주소 ·
+    크기 · SHA-256 · 맨 위 폴더 가운데 하나라도 꼴이 아니면 None(받지 않는다)."""
+    try:
+        each = part_table.row(part_id)
+        url = each.get("url")
+        where = urllib.parse.urlsplit(url) if isinstance(url, str) else None
+    except (part_table.PartsError, ValueError):
+        return None
+    size, sha, top, version = (each.get(key) for key in ("size", "sha256", "top", "version"))
+    if where is None or where.scheme != "https" or not where.hostname:
+        return None
+    if not isinstance(size, int) or isinstance(size, bool) or not 0 < size <= PART_MAX_BYTES:
+        return None
+    if not isinstance(sha, str) or not _SHA256.fullmatch(sha.lower()) or not isinstance(top, str) or not _PART_TOP.fullmatch(top):
+        return None
+    if not isinstance(version, str) or not version.strip() or len(version) > 40:
+        return None
+    return {"url": url, "size": size, "sha256": sha.lower(), "top": top, "version": version.strip(),
+            "license": each["license"] if isinstance(each.get("license"), str) else "", "host": where.hostname}
+
+
+def _megabytes(size: int) -> int:
+    return round(size / 1_000_000)
+
+
+def _part_home(part_id: str) -> Path:
+    return _ghidra_home() if part_id == "ghidra" else _jdk_home()
+
+
+def _part_ready(part_id: str, folder: Path) -> bool:
+    """푼 폴더를 쓸 수 있나 — Ghidra 는 REA 가 받는 판이 application.properties 에서 읽히고, JDK 는 java 실행 파일이 있다."""
+    if part_id == "ghidra":
+        return _ghidra_seen(str(folder), folder, True)["fits"] is True
+    return _java_binary(folder).is_file()
+
+
+def _disk_full(exc: BaseException) -> bool:
+    return isinstance(exc, OSError) and exc.errno == errno.ENOSPC
+
+
+def _download(url: str, target: Path, size: int, label: str, say, open_url, clock=time.monotonic) -> tuple[int, str]:
+    """url 을 target 파일에 조금씩 받으며(묶음을 통째로 쥐지 않는다) SHA-256 을 같이 잰다 → (받은 크기, 16진 지문). 크기가 size 와 다른
+    것을 알면 거기서 멈추고 지문은 빈 글이다(Content-Length 가 다르다 · size 를 넘었다). 망 오류 · 시간 초과는 그대로 올린다.
+    10% 를 넘을 때마다 한 줄 말한다."""
+    digest, total, said = hashlib.sha256(), 0, 0
+    end = clock() + PART_TOTAL_SECONDS
+    with open_url(url) as response, open(target, "wb") as sink:
+        length = str(response.headers.get("Content-Length") or "").strip()
+        if length.isdigit() and int(length) != size:
+            return int(length), ""
+        while True:
+            chunk = response.read(1 << 20)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > size:
+                return total, ""
+            if clock() > end:
+                raise TimeoutError("제때 다 받지 못했다")
+            sink.write(chunk)
+            digest.update(chunk)
+            step = total * 10 // size
+            if said < step < 10:
+                said = step
+                say(f"{label} 받는 중 — {step * 10}%({_megabytes(total)}/{_megabytes(size)}MB)")
+    return total, digest.hexdigest()
+
+
+def _tidy_part_home(home: Path) -> None:
+    """지난번에 받다 만 파일(.download-*)과 반쯤 푼 폴더(.unpack-*)를 치운다 — 깔기 잠금 안에서만 부른다(못 치우면 넘어간다)."""
+    for stale in [*home.glob(".download-*"), *home.glob(".unpack-*")]:
+        with contextlib.suppress(OSError):
+            if stale.is_dir() and not stale.is_symlink():
+                shutil.rmtree(stale, ignore_errors=True)
+            else:
+                stale.unlink()
+
+
+def _settle(source: Path, target: Path) -> None:
+    """푼 폴더를 제자리로 옮긴다(이름 바꾸기 — 덮지 않는다). 누가 그 안의 파일을 쥐고 있으면 PART_MOVE_WAITS 만큼 쉬며 다시 한다."""
+    for wait in (*PART_MOVE_WAITS, None):
+        try:
+            _move(source, target)
+            return
+        except PermissionError:
+            if wait is None:
+                raise
+            time.sleep(wait)
+
+
+def install_part(part_id: str, *, say=None, open_url=None) -> dict:
+    """부품 표(gaf/parts.json)의 그 줄(ghidra · jdk)의 묶음을 받아 이 프로그램의 자리(tools/ghidra/ · tools/jdk/)에 푼다
+    → {"ok", "path": 푼 폴더, "error"}. 쓸 수 있는 Ghidra · JDK 가 이 PC 에 없을 때만 부른다(_install_ghidra_jdk).
+
+    표의 https 주소에서만 받는다. 받은 파일(옆 임시 파일에 조금씩 쓴다)의 크기와 SHA-256 을 표와 맞춰 본 뒤에만 푼다. 옆 임시 폴더에 풀어
+    쓸 것(Ghidra 의 판 · java 실행 파일)이 있는지 본 뒤 이름을 바꿔 제자리에 둔다 — 실패하면 받은 파일 · 푼 것을 남기지 않는다. 이미
+    풀어 둔 것이 있으면 받지 않는다. PC 의 GHIDRA_INSTALL_DIR · JAVA_HOME 은 건드리지 않는다. say(글) 는 받기 · 풀기의 줄, open_url(url)
+    은 시험이 갈아 끼운다(응답: with · read(n) · headers).
+    """
+    label = _PART_LABEL[part_id]
+    say = say if callable(say) else (lambda text: None)
+
+    def fail(text: str) -> dict:
+        return {"ok": False, "path": "", "error": text}
+    each = _part_row(part_id)
+    if each is None:
+        return fail(f"이 프로그램의 부품 표(gaf/parts.json)에서 {label} 의 줄(https 주소 · 크기 · SHA-256 · 맨 위 폴더)을 읽지 못해서 "
+                    "받지 않았어요")
+    home = _part_home(part_id)
+    final = home / each["top"]
+    if _part_ready(part_id, final):
+        return {"ok": True, "path": str(final), "error": ""}
+    download = work = None
+    try:
+        home.mkdir(parents=True, exist_ok=True)
+        _tidy_part_home(home)
+        handle, name = tempfile.mkstemp(prefix=".download-", suffix=".zip", dir=home)
+        os.close(handle)
+        download = Path(name)
+        say(f"{label} {each['version']} — {each['host']} 에서 받아요(약 {_megabytes(each['size'])}MB · 몇 분 걸려요)")
+        try:
+            got, digest = _download(each["url"], download, each["size"], label, say, open_url or _open)
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            if _disk_full(exc):
+                raise
+            return fail(f"{label} 를 받지 못했어요({type(exc).__name__}). 인터넷을 확인하고 다시 실행해 주세요")
+        if got != each["size"]:
+            return fail(f"받은 {label} 묶음의 크기가 이 프로그램에 적힌 크기와 달라서({got}B · 적힌 크기 {each['size']}B) 풀지 않고 버렸어요")
+        if not hmac.compare_digest(digest, each["sha256"]):
+            return fail(f"받은 {label} 묶음의 SHA-256 이 이 프로그램에 적힌 값과 달라서({digest[:12]}…) 풀지 않고 버렸어요")
+        say(f"{label} — 받은 묶음이 맞는지 확인했어요(크기 · SHA-256). 푸는 중이에요")
+        work = Path(tempfile.mkdtemp(prefix=".unpack-", dir=home))
+        problem = _unzip(download, work, each["top"], max(UNPACKED_MAX_BYTES, PART_UNPACK_RATIO * each["size"]))
+        if problem:
+            return fail(problem)
+        if not _part_ready(part_id, work / each["top"]):
+            what = f"REA 가 받는 판({GHIDRA_LINE}.{GHIDRA_MIN_MINOR} 이상)을 찾지 못해서" if part_id == "ghidra" else "java 실행 파일이 없어서"
+            return fail(f"받은 {label} 묶음에서 {what} 풀어 둔 것을 버렸어요")
+        if final.exists():                      # 쓸 것이 없는 반쪽 — 갈아 놓는다
+            shutil.rmtree(final)
+        _settle(work / each["top"], final)
+    except (OSError, zipfile.BadZipFile, EOFError, ValueError) as exc:
+        if _disk_full(exc):
+            return fail(f"디스크 자리가 모자라서 {label} 를 받거나 풀지 못했어요. 자리를 비우고 다시 실행해 주세요")
+        return fail(f"{label} 를 풀어 놓지 못했어요({type(exc).__name__}). 같은 명령을 다시 실행해 주세요")
+    finally:
+        if download is not None:
+            with contextlib.suppress(OSError):
+                download.unlink(missing_ok=True)
+        if work is not None:
+            shutil.rmtree(work, ignore_errors=True)
+    say(f"{label} {each['version']} — 이 프로그램의 자리에 풀었어요")
+    return {"ok": True, "path": str(final), "error": ""}
+
+
+def _ghidra_ready(ghidra: dict) -> bool:
+    """REA 가 쓸 수 있는 Ghidra 인가 — 폴더가 있고 그 판을 REA 가 받는다(판을 못 읽은 것은 받아서 갈음한다)."""
+    return bool(ghidra.get("ok")) and ghidra.get("fits") is True
+
+
+def _table_ghidra() -> dict:
+    """받을 Ghidra(표의 판)를 _ghidra_seen 의 꼴로 — 받기 전에 JDK 를 견줄 때 쓴다(그 판이 바라는 JDK 는 GHIDRA_JAVA_MIN)."""
+    each = _part_row("ghidra")
+    return {"path": "", "ok": True, "version": each["version"] if each else "", "fits": True, "private": True,
+            "java_min": GHIDRA_JAVA_MIN, "java_max": None}
+
+
+def _jdk_pc() -> bool:
+    return (_archive_name() or "").split(".", 1)[0] == JDK_PC
+
+
+def _jdk_offer(ghidra: dict) -> dict | None:
+    """받을 JDK 의 표 줄 — 이 PC 가 표의 묶음의 PC(JDK_PC)이고 그 판을 ghidra 가 받을 때만. 아니면 None(사람이 직접 깐다)."""
+    each = _part_row("jdk") if _jdk_pc() else None
+    if each is None:
+        return None
+    return each if _java_row({"ok": True, "version": each["version"], "major": _java_major(each["version"])}, ghidra)[1] else None
+
+
+def _jdk_span(ghidra: dict) -> str:
+    """ghidra 가 받는 JDK — `JDK 25 이상` · `JDK 21~23`(_java_row 와 같은 셈)."""
+    read = (lambda key: ghidra.get(key) if ghidra.get("ok") and isinstance(ghidra.get(key), int) else None)
+    need, top = read("java_min") or JAVA_MIN_DEFAULT, read("java_max")
+    return f"JDK {need}~{top}" if top else f"JDK {need} 이상"
+
+
+def _parts_plan(data: dict | None) -> list[str]:
+    """install_plan 의 Ghidra · JDK 줄 — 쓸 수 있는 것(상태와 같은 차례 · 판이 맞는 것)이 있으면 싣지 않는다."""
+    given = data if isinstance(data, dict) else {}
+    ghidra = given["ghidra"] if isinstance(given.get("ghidra"), dict) else _ghidra()
+    java = given["java"] if isinstance(given.get("java"), dict) else _java(which, subprocess.run, quick=True)
+    keep = "이 프로그램의 자리에만 풀고 PC 의 설정은 그대로 둬요"
+    lines = []
+    if not _ghidra_ready(ghidra):
+        each = _part_row("ghidra")
+        lines.append(f"Ghidra {each['version']} — {each['host']} 에서 받아요({each['license']} · 약 {_megabytes(each['size'])}MB · {keep})"
+                     if each else "Ghidra — 이 프로그램의 부품 표에서 받을 곳을 읽지 못해서 받지 못해요")
+        ghidra = _table_ghidra()
+    if not _java_row(java, ghidra)[1]:
+        each = _jdk_offer(ghidra)
+        if each:
+            lines.append(f"JDK {each['version']}(Ghidra 가 써요) — {each['host']} 에서 받아요({each['license']} · "
+                         f"약 {_megabytes(each['size'])}MB · {keep})")
+        else:
+            where = "이 PC(OS · 칩)에 맞는" if not _jdk_pc() else "이 Ghidra 에 맞는"
+            lines.append(f"JDK — {where} 묶음을 이 프로그램이 받지 못해요. {_jdk_span(ghidra)}을 직접 깔아 주세요(Ghidra 가 써요)")
+    return lines
+
+
+def _install_ghidra_jdk(say) -> str:
+    """REA 가 쓰는 Ghidra · JDK — 쓸 수 있는 것이 이 PC 에 없을 때만 받는다(판을 보는 차례는 상태와 같다) → 실패의 글(되면 빈 글).
+    받을 수 없는 JDK(이 PC 에 맞는 묶음이 표에 없다)는 실패로 치지 않는다 — install_plan 의 줄이 사람에게 직접 깔라고 알렸다."""
+    if not _ghidra_ready(_ghidra()):
+        got = install_part("ghidra", say=say)
+        if not got["ok"]:
+            return got["error"]
+    ghidra = _ghidra()
+    if _java_row(_java(which, subprocess.run, quick=True), ghidra)[1] or _jdk_offer(ghidra) is None:
+        return ""
+    got = install_part("jdk", say=say)
+    return "" if got["ok"] else got["error"]
 
 
 # ---------------------------------------------------------------- REA 깔기
@@ -515,13 +764,18 @@ def _install(say) -> dict:
         entry = rea_entry() if done["ok"] else None
         if entry is None:
             return {"ok": False, "node": found, "entry": "", "error": done["error"] or "깐 REA 를 찾지 못했어요"}
+    problem = _install_ghidra_jdk(say)
+    if problem:
+        return {"ok": False, "node": found, "entry": str(entry), "error": problem}
     return {"ok": True, "node": found, "entry": str(entry), "error": ""}
 
 
 def install(progress=None) -> dict:
-    """맞는 Node 가 없을 때만 Node 를 받고, 그다음 REA 를 깐다 — 다 있으면 아무것도 받지 않는다(몇 번 불러도 같다).
+    """맞는 Node 가 없을 때만 Node 를 받고, 그다음 REA 를 깔고, 쓸 수 있는 Ghidra · JDK 가 없을 때만 부품 표의 것을 받는다(1.32.0) —
+    다 있으면 아무것도 받지 않는다(몇 번 불러도 같다). Ghidra · JDK 를 받지 못해도 실패다(켜지 않는다 — PC 마다 되고 안 되고가 갈리지
+    않게 · 12-08 사용자). 이 PC 에 맞는 JDK 묶음이 표에 없으면 받지 않고 넘어간다(install_plan 이 직접 깔라고 알린다).
 
-    두 곳(지휘자 · 터미널)이 같이 깔지 않게 잠근다. progress(글) 는 받기 · 깔기를 시작할 때 한 줄씩 부른다.
+    두 곳(지휘자 · 터미널)이 같이 깔지 않게 잠근다. progress(글) 는 받기 · 깔기를 시작할 때와 큰 묶음을 받는 동안 한 줄씩 부른다.
     → {"ok", "node": {...} | None, "entry": 띄울 스크립트, "error"}.
     """
     say = progress if callable(progress) else (lambda text: None)
@@ -543,6 +797,8 @@ def install_plan(data: dict | None = None) -> list[str]:
 
     REA 의 크기 · 시간 · 받는 곳은 6.10.1 을 이 PC 에 깔아 잰 값이다(2026-11-27): 깐 뒤 328MB(선택 부품 Frida 140MB) · 60초 ·
     npm 로그의 받는 곳은 registry.npmjs.org 뿐, Frida 의 설치 스크립트(prebuild-install)가 GitHub 릴리스에서 50MB 를 받았다.
+    Ghidra · JDK 는 쓸 수 있는 것이 없을 때만 싣는다(1.32.0) — 판 · 받는 곳 · 크기 · 라이선스는 부품 표(gaf/parts.json)의 것이다.
+    data 는 status() 의 꼴(ghidra · java 칸이 없으면 이 PC 를 본다).
     """
     found = data.get("node") if isinstance(data, dict) else node()
     installed = (data.get("rea") or {}).get("installed") if isinstance(data, dict) else rea_entry() is not None
@@ -553,7 +809,7 @@ def install_plan(data: dict | None = None) -> list[str]:
     if not installed:
         need.append(f"{PACKAGE} {VERSION} — npm 저장소(registry.npmjs.org)에서 받아 깔아요(MIT · 깐 뒤 약 328MB · 1분 남짓)")
         need.append("그 가운데 Frida(REA 의 선택 부품 · LGPL-2.0 과 wxWindows 예외 · 약 140MB) — 깔 때 GitHub 에서 미리 지은 파일(약 50MB)을 받아요")
-    return need
+    return need + _parts_plan(data)
 
 
 # ---------------------------------------------------------------- 띄우기
@@ -744,14 +1000,16 @@ def _pick_java(which) -> dict | None:
     return {"path": str(found), "home": _jdk_of(Path(found)), "version": "", "from": "path"} if found else None
 
 
-def _java(which, run) -> dict:
+def _java(which, run, *, quick: bool = False) -> dict:
     """쓸 Java(_pick_java 의 차례) → {"path", "ok", "version", "private": 이 프로그램의 자리에 둔 것인가, "home": JAVA_HOME 으로 줄 폴더
     (못 주면 빈 글), "major": 판의 맨 앞 수(못 읽으면 None)}. 이 프로그램의 자리의 것은 판을 release 파일로 읽고 못 읽을 때만, 나머지는
-    늘 `-version` 을 돌린다(JAVA_SECONDS 안)."""
+    늘 `-version` 을 돌린다(JAVA_SECONDS 안). quick 이면(깔 것을 정할 때 · 1.32.0) 나머지도 JAVA_HOME 으로 줄 폴더의 release 를 먼저
+    읽고 못 읽을 때만 돌린다."""
     picked = _pick_java(which)
     if picked is None:
         return {"path": "", "ok": False, "version": "", "private": False, "home": "", "major": None}
-    version = picked["version"] or _java_said(picked["path"], run)
+    version = picked["version"] or (_release_version(Path(picked["home"])) if quick and picked["home"] else "")
+    version = version or _java_said(picked["path"], run)
     return {"path": picked["path"], "ok": True, "version": version, "private": picked["from"] == "private", "home": picked["home"],
             "major": _java_major(version)}
 

@@ -18,7 +18,7 @@ import webbrowser
 from pathlib import Path
 
 from .app import check_server, read_server, unknown_server_text
-from . import desktop, preferences, projects
+from . import desktop, preferences, projects, winpath
 from .envclean import SESSION_ENV
 from .paths import Paths, file_lock, run_dir
 
@@ -189,8 +189,11 @@ def spawn(root, *, popen=subprocess.Popen):
     command = [_python(), "-X", "utf8", "-m", "gaf", "serve", "--root", str(root)]
     # 세션 안에서 띄워도 사람이 띄운 지휘자여야 한다 — 세션에 준 값은 물려주지 않는다.
     base = os.environ if _KEPT_ENV is None else _KEPT_ENV
+    env = {key: value for key, value in base.items() if key not in SESSION_ENV}
+    # 1.32.0 다른 눈 검토 1: 설치가 방금 winget 으로 깐 Git · Unity CLI 의 자리는 레지스트리에만 있다 — 지휘자가 찾게 물려준다
+    winpath.refresh(env)
     options = dict(cwd=str(Path(__file__).resolve().parent.parent), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                   env={key: value for key, value in base.items() if key not in SESSION_ENV}, close_fds=True)
+                   env=env, close_fds=True)
 
     def run(**extra):
         with (state / LOG).open("wb") as log:          # 띄운 쪽은 제 손잡이를 따로 쥔다 — 여기 것은 바로 닫는다

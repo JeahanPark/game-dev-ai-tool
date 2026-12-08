@@ -18,7 +18,7 @@ import urllib.request
 from pathlib import Path
 
 from . import __version__, cloudvoice, desktop, doctor, firstrun, hooks, launch, library, outside, projects, remote, remote_ops, tailnet
-from . import preferences
+from . import jobs, preferences, winpath
 from .remote_ops import fixed_port as _fixed_port
 from .app import (build, check_server, install_commands, pid_alive, read_server, server_state, unknown_record,
                   unknown_server_text)
@@ -102,7 +102,7 @@ def _parser():
     # 12-03 전수 조사 S7: 서두르는 올림은 줄을 남기는 끄기로(Q7 뒤로는 역할의 stop 도 줄을 남긴다 — 다만 사람이 다시 말할 때까지 멈춘 채다)
     update = command("update", "도는 일이 끝나면 새 판으로 올리고 다시 켠다(사람만) — 기다리지 않으려면 프로젝트마다 "
                                "python -m gaf shutdown 으로 끈 뒤 올리고 python -m gaf open 으로 켠다(도는 턴만 끊기고 줄에 선 일 · "
-                               "글은 다음에 켤 때 이어 간다)")
+                               "글은 다음에 켤 때 이어 간다) · 올린 뒤 부품도 그 판의 표(gaf/parts.json)대로 맞춘다")
     update_choice = update.add_mutually_exclusive_group(required=True)
     update_choice.add_argument("--tag", help="이미 받은 git 태그")
     update_choice.add_argument("--cancel", action="store_true", help="모든 프로젝트의 올림 대기를 푼다")
@@ -247,12 +247,17 @@ def _parser():
     setup.add_argument("--no-shortcut", action="store_true", help="바로 가기를 만들지 않는다")
     setup.add_argument("--no-open", action="store_true", help="준비 뒤 프로그램을 켜지 않는다")
     setup.add_argument("--codex", action="store_true", help="GPT도 쓴다(옛 인자)")
-    setup.add_argument("--ask", action="store_true", help="쓸 AI · 옵시디언 설치를 다시 고른다")
+    setup.add_argument("--ask", action="store_true", help="쓸 AI 를 다시 고른다")
     setup.add_argument("--hold", action="store_true", help="끝난 뒤 창을 닫지 않고 기다린다(아이콘으로 이어 할 때)")
     login = command("login", "공식 화면에서 AI 구독 계정으로 로그인한다")
     login.add_argument("engine", choices=("claude", "codex", "gpt"))
     login.add_argument("--hold", action="store_true", help="끝난 뒤 아무 키나 누를 때까지 기다린다")
     command("doctor", "이 PC가 준비됐는지 본다(엔진 · 로그인 · 프로젝트 파일)")
+    part_table = command("parts", "외부 부품의 판을 표(gaf/parts.json)와 견준다 · sync 는 표대로 맞춘다(sync 는 사람만 쓴다)")
+    part_table.add_argument("action", nargs="?", default="status", choices=["status", "sync"])
+    part_table.add_argument("--dry-run", action="store_true", help="깔지 않고 돌릴 명령만 보인다")
+    part_table.add_argument("--only", choices=["python", "programs"],
+                            help="sync 에서 파이썬 부품만(python — 프로그램을 끈 뒤) · PC 프로그램만(programs — 켜 둔 채로 된다)")
     voice = command("voice", "이 PC의 음성 인식을 확인하거나 준비한다(사람만 쓴다)")
     voice.add_argument("action", nargs="?", default="status", choices=["status", "setup"])
     work_hooks = command("hooks", "일 앞뒤 명령 · 기본 검사와 믿음을 본다 · trust 는 둘을 함께 믿는다")
@@ -536,7 +541,9 @@ def _research(paths, args):
         if args.action == "allow" and "youtube" in args.sources and not sources.youtube.available():
             print("YouTube 를 받는 도구 yt-dlp 를 이 프로그램에 깐다. 잠시 기다린다")
             if not sources.youtube.install():
-                print("오류: yt-dlp 를 깔지 못했다 — 인터넷을 확인하고 같은 명령을 다시 친다(출처는 켜 둔 그대로다)", file=sys.stderr)
+                from . import parts
+                print("오류: yt-dlp 를 깔지 못했다 — " + ("인터넷을 확인하고 같은 명령을 다시 친다(출처는 켜 둔 그대로다)"
+                                                       if parts.lock_platform_ok() else parts.LOCK_PLATFORM_WHY), file=sys.stderr)
                 return 1
             print("yt-dlp 를 깔았다.")
         return 0
@@ -799,6 +806,7 @@ async def _serve_locked(paths, port, starting):
     app = build(paths.root)
     # GPT 받아쓰기의 키(1.9.0): 아래의 환경 정리는 이름에 KEY 가 든 변수를 지운다 — 그 앞에서 읽어 받아쓰기에만 쓴다(세션에는 넘기지 않는다).
     voice_key = os.environ.get(cloudvoice.ENV, "")
+    winpath.refresh()                          # 1.32.0 다른 눈 검토 1: 설치가 방금 깐 Git · Unity CLI 의 자리(레지스트리의 PATH)
     launch.keep_env(os.environ)                # 12-03 전수 조사 S15: 이 지휘자가 띄우는 다른 프로젝트의 지휘자는 정리 전의 환경을 받는다
     # 12-03 전수 조사 밖-2(GPT 교차 검토 뒤): gaf.json 의 pass_env 는 이 PC 의 사람이 믿은 뒤에만 지우지 않고 남긴다(비밀 · 요금 길 값)
     clean_env(pass_env=(app.conductor.engine_started or hooks.engine_choice(paths.root, app.config))["pass_env"])
@@ -1438,7 +1446,7 @@ def _update_left(view):
 
 
 def _update_install(tag, *, install, current, entries, read_server, api, git, start, sleep, clock, read_version,
-                    wait=120, cancel=False):
+                    wait=120, cancel=False, sync_parts=None):
     """올림 순서. 바깥 호출과 시계는 모두 주입해 실제 설치를 건드리지 않고 시험한다."""
     if "GAF_SESSION" in os.environ:
         print("이 명령은 사람만 쓴다", file=sys.stderr)
@@ -1581,6 +1589,14 @@ def _update_install(tag, *, install, current, entries, read_server, api, git, st
                 if clock() >= end:
                     raise InputError("올리지 않았다 — 60초 안에 지휘자가 꺼지지 않았다")
                 sleep(min(1, end - clock()))
+            # 부품을 못 바꾸면 이리로 되돌린다(1.32.0 두 번째 확인 3) — 가지 위면 그 가지 · 아니면 그 커밋
+            here = git(["symbolic-ref", "-q", "--short", "HEAD"])
+            old = here.stdout.strip() if not here.returncode else ""
+            if not old:
+                here = git(["rev-parse", "HEAD"])
+                old = here.stdout.strip() if not here.returncode else ""
+            if not old:
+                raise InputError("올리지 않았다 — 지금 판의 자리를 읽지 못했다")
             checkout_started = True
             result = git(["checkout", "-q", ref])
             if result.returncode:
@@ -1592,6 +1608,20 @@ def _update_install(tag, *, install, current, entries, read_server, api, git, st
                 if running_version != target:
                     print("올린 뒤 판 번호가 태그와 다르다 — 설치를 확인한다", file=sys.stderr)
                     code = 4
+                elif sync_parts is not None:
+                    # 1.32.0: 코드만 바꾸지 않고 부품도 새 판의 표대로 맞춘다 — 지휘자가 다 꺼진 동안(부품 파일을 바꿀 수 있을 때) 한다
+                    code = sync_parts()
+                    if code == UPDATE_PARTS_UNCHANGED:
+                        # 새 코드를 옛 부품으로 켜지 않는다 — 옛 판 + 옛 부품이 맞는 짝이다
+                        back = git(["checkout", "-q", old])
+                        if back.returncode:
+                            print("옛 판으로 되돌리지 못했다 — 새 판의 코드가 옛 부품으로 켜진다. python -m gaf doctor 로 보고 "
+                                  "python -m gaf shutdown 으로 끈 뒤 python -m gaf parts sync 를 돌린다", file=sys.stderr)
+                            code = 4
+                        else:
+                            running_version = None
+                            running_version = read_version().strip()
+                            print(f"옛 판 {running_version} 으로 되돌렸다 — 부품을 바꾸지 못해서다(위의 까닭)", file=sys.stderr)
     except KeyboardInterrupt:
         print("올림을 취소했다", file=sys.stderr)
         code = 2
@@ -1634,9 +1664,85 @@ def _update(args):
                               cwd=install, capture_output=True, text=True, encoding="utf-8", timeout=30,
                               check=True, **_update_process_options()).stdout
 
+    def sync_parts():
+        return _update_parts(install)
+
     return _update_install(args.tag, install=install, current=__version__, entries=projects.known_entries,
                            read_server=read_server, api=_call, git=git, start=launch.start, sleep=time.sleep,
-                           clock=time.monotonic, read_version=read_version, wait=args.wait, cancel=args.cancel)
+                           clock=time.monotonic, read_version=read_version, wait=args.wait, cancel=args.cancel,
+                           sync_parts=sync_parts)
+
+
+UPDATE_PARTS_TIMEOUT = 1800          # 올림 안의 파이썬 부품 맞추기 상한(초) — 지휘자가 다 꺼진 동안이다
+UPDATE_PARTS_UNCHANGED = 6           # 올림의 맞추기가 부품을 하나도 못 바꿨다 — 옛 판으로 되돌려 켠다(1.32.0 두 번째 확인 3)
+
+
+def _venv_snapshot() -> dict[str, str] | None:
+    """이 가상 환경에 깔린 꾸러미 → {이름(소문자 · - 로 맞춤): 판}. 못 읽으면 None(「바뀌었는지 모름」으로 본다)."""
+    import importlib
+    import importlib.metadata as metadata      # 표준 라이브러리 — 올린 판의 gaf 모듈이 아니다
+
+    try:
+        importlib.invalidate_caches()
+        found = {}
+        for dist in metadata.distributions():
+            name = dist.metadata.get("Name") if dist.metadata is not None else None
+            if name:
+                found[re.sub(r"[-_.]+", "-", name).lower()] = dist.version     # parts.norm 과 같다 — 올림 뒤엔 새 gaf 모듈을 들이지 않는다
+        return found
+    except Exception:  # noqa: BLE001 — 깨진 메타데이터 하나로 올림을 죽이지 않는다
+        return None
+
+
+def _update_parts(install: Path, *, run_tree=None, prefix: str | None = None, snapshot=None) -> int:
+    """올린 뒤 파이썬 부품을 새 판의 표대로 맞춘다 → 0 · 5(반쯤 바뀜 · 바뀌었는지 모름) · 6(하나도 못 바꿈 — 옛 판으로 되돌린다).
+    새 판의 코드는 이 프로세스에 들이지 않고 새 파이썬 프로세스로 돌린다.
+
+    1.32.0 다른 눈 검토 3: 파이썬 부품만(`--only python` — 지휘자가 다 꺼진 동안 관리자 확인 창을 기다리지 않는다 · PC 프로그램은
+    켜 둔 채로 `gaf parts sync` 가 맞춘다). 시간을 넘기거나 Ctrl+C 면 그 나무(pip 까지)를 Job 으로 한 번에 끊는다.
+    1.32.0 두 번째 확인 2: 출력을 줄마다 바로 넘긴다(-u · PYTHONUNBUFFERED — 자식 · pip 의 출력이 버퍼에 갇혀 끝날 때 한꺼번에 왔다).
+    1.32.0 두 번째 확인 3: 못 맞췄으면 맞추기 앞뒤의 꾸러미를 견준다 — 하나도 안 바뀌었으면 옛 판과 지금 부품이 맞는 짝이니 6(옛 판으로
+    되돌려 켠다) · 반쯤 바뀌었거나 모르면 크게 알리고 5(새 판으로 켠다 — 점검 · 끈 뒤 맞추기).
+    부품 표가 없는 옛 판(1.32 앞 태그)으로 올렸으면 맞추지 않는다. 이 설치 폴더 밖의 가상 환경(예: 이 PC 의 안정판이 개발 폴더의 .venv 를
+    같이 쓸 때)이면 맞추지 않는다 — 다른 설치의 부품을 바꾸게 된다."""
+    install = Path(install)
+    if not (install / "gaf" / "parts.json").is_file():
+        print("이 판에는 부품 표가 없어 부품은 맞추지 않았다", flush=True)
+        return 0
+    owner = Path(prefix or sys.prefix).resolve()
+    try:
+        inside = owner.is_relative_to(install.resolve())
+    except (OSError, ValueError):
+        inside = False
+    if not inside:
+        print(f"부품은 맞추지 않았다 — 이 설치는 다른 폴더의 파이썬({owner})을 같이 쓴다. 설치 폴더에서 설치.cmd 를 열어 제 가상 환경을 "
+              "만든 뒤 python -m gaf parts sync 를 돌린다", file=sys.stderr)
+        return 0
+    snapshot = snapshot or _venv_snapshot
+    before = snapshot()
+    print("파이썬 부품을 새 판의 표대로 맞춘다", flush=True)
+    env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONUTF8="1", PYTHONIOENCODING="utf-8")    # pip 까지 바로 · 같은 글자판으로
+    try:
+        code = (run_tree or jobs.run_tree)([sys.executable, "-u", "-B", "-X", "utf8", "-m", "gaf", "parts", "sync", "--only", "python"],
+                                           cwd=install, timeout=UPDATE_PARTS_TIMEOUT, env=env,
+                                           on_line=lambda line: print("  " + line, flush=True))
+    except OSError:
+        code = -1
+    if code == 0:
+        return 0
+    why = (f"{UPDATE_PARTS_TIMEOUT // 60}분 안에 끝나지 않아 나무째 끊었다" if code is None
+           else "부품을 표대로 다 맞추지 못했다" + (" — 위의 「못 맞춘 것」을 본다" if code > 0 else "(맞추기를 시작하지 못했다)"))
+    after = snapshot()
+    if before is not None and after is not None and before == after:
+        print(f"{why} · 부품을 하나도 바꾸지 못했다 — 옛 판으로 되돌려 켠다(옛 판과 지금 부품이 맞는 짝이다). 까닭을 고친 뒤 "
+              "python -m gaf update 를 다시 한다", file=sys.stderr)
+        return UPDATE_PARTS_UNCHANGED
+    changed = "모름" if before is None or after is None else \
+        f"{len({name for name in before.keys() | after.keys() if before.get(name) != after.get(name)})}개"
+    print(f"{why}\n【주의】 부품이 반쯤 바뀌었다({changed}) — 옛 판으로 돌아가도 부품이 맞지 않는다. 새 판으로 켠다. "
+          "python -m gaf doctor 의 「부품 표」 줄이 다른 것을 알린다 — 까닭을 고치고 python -m gaf shutdown 으로 끈 뒤 "
+          "python -m gaf parts sync 를 돌린다", file=sys.stderr)
+    return 5
 
 
 def _update_process_options():
@@ -1761,7 +1867,12 @@ def _public_access(args, paths):
         data = {"action": args.action}
         if args.action == "on" and args.funnel_port is not None:
             data["funnel_port"] = args.funnel_port
-        result = _call(record, "/api/remote", data, timeout=2 * tailnet.TIMEOUT + 10)
+        wait = 2 * tailnet.TIMEOUT + 10
+        if args.action == "on" and tailnet.missing():
+            # 1.32.0: Tailscale 이 없으면 지휘자가 winget 으로 깐다(사람의 켜기) — 관리자 확인 창 · 받기를 기다린다
+            print(tailnet.INSTALLING, flush=True)
+            wait += tailnet.INSTALL_WAIT
+        result = _call(record, "/api/remote", data, timeout=wait)
     elif args.action == "on":
         # 12-03 전수 조사 S4(GPT 검토 뒤): 앞문 포트를 쥘 지휘자 없이 넘김을 걸면 지휘자를 켜기 전까지 그 포트를 다른 프로그램이
         # 쥘 때 공개 주소가 그 프로그램에 닿는다 — 켜져 있는 지휘자에게만 시킨다(그 지휘자가 바로 앞문을 쥐고 못 쥐면 되돌린다).
@@ -1779,13 +1890,22 @@ def _public_access(args, paths):
 def _remote_on(args, paths):
     if args.public:
         return _public_access(args, paths)
+    # 1.32.0(12-08 사용자 결정): 사람이 원격을 켤 때만 Tailscale 이 없으면 winget 으로 깐다 — 공통 잠금 밖에서(깔기가 길어도 다른 켜기 ·
+    # 끄기를 막지 않는다). 다른 앞단(--host)은 Tailscale 을 쓰지 않고, gaf 프로젝트가 아니면 켜지 않으니 깔지 않는다
+    got = tailnet.ensure(say=lambda line: print(line, flush=True)) if not args.host and paths.config.is_file() else None
+    if got and got["installed"]:
+        print(*got["lines"], sep="\n", flush=True)
     # 12-03 확인 S7: 사설망 켜기도 공개 길과 같은 공통 잠금 아래에서 목록을 확실히 읽고 한다(섞임 확인과 켜기 사이에 끼어들지 않게)
     try:
         with remote_ops.route_lock(remote_ops.ROUTE_WAIT):
-            return _private_on(args, paths)
+            code = _private_on(args, paths)
     except TimeoutError:
         print(remote_ops.BUSY, file=sys.stderr)
-        return 1
+        code = 1
+    if got and code:                                 # 못 켰다 — 방금 깔았으면 로그인 안내, 못 깔았으면 까닭 · 받는 곳
+        for line in [tailnet.LOGIN] if got["installed"] else got["lines"]:
+            print(line, file=sys.stderr)
+    return code
 
 
 def _private_on(args, paths):
@@ -2008,6 +2128,74 @@ def _pair(paths):
     return 0
 
 
+def _venv_users(prefix: str | None = None, *, entries=None, read=None, call=None, scan=None) -> list[str]:
+    """이 파이썬 가상 환경(prefix · 기본은 지금 것)을 쓰는 켜진 지휘자의 프로젝트 이름들(1.32.0 다른 눈 검토 2).
+
+    지휘자는 올림 보기(/api/update)에 제 가상 환경(prefix)을 알린다. 알리지 않는 옛 판 · 답하지 않는 지휘자 · 목록을 못 읽은 것도 「쓸 수
+    있다」로 넣는다(닫힌 쪽) — 이 PC 의 안정판이 개발 폴더의 .venv 를 같이 쓰면 다른 폴더의 지휘자도 이 가상 환경을 쓴다.
+    1.32.0 두 번째 확인 5: 목록 밖에서 켠 지휘자 · 화면 앱도 잡는다 — 이 가상 환경의 파이썬으로 도는 프로세스 수(나와 내 윗대 빼고)가
+    목록의 지휘자보다 많으면 「목록 밖 파이썬 N개」를 더한다(읽기만 — 끄지 않는다)."""
+    mine = os.path.normcase(os.path.realpath(prefix or sys.prefix))
+    try:
+        listed = (entries or projects.known_entries)()
+    except Unknown:
+        return ["프로젝트 목록을 못 읽음"]
+    users = []
+    for entry in listed:
+        record = (read or read_server)(Paths(Path(entry["root"])))
+        if record is None:
+            continue
+        try:
+            view = (call or _call)(record, "/api/update", None, 10)
+        except (OSError, ValueError):
+            view = None
+        theirs = view.get("prefix") if isinstance(view, dict) else None
+        if not isinstance(theirs, str) or os.path.normcase(os.path.realpath(theirs)) == mine:
+            users.append(str(entry.get("name") or entry["root"]))
+    try:
+        if scan is None:
+            from . import parts
+            count = parts.venv_processes(prefix)
+        else:
+            count = scan()
+    except Exception:  # noqa: BLE001 — 프로세스 목록을 못 읽으면 목록의 지휘자만 본다
+        count = 0
+    if count > len(users):
+        users.append(f"목록 밖 파이썬 {count - len(users)}개(이 가상 환경)")
+    return users
+
+
+PART_STATE = {"same": "같음", "differ": "다름", "older": "낮음", "missing": "없음", "skip": "건너뜀"}
+
+
+def _part_table(args, *, run=subprocess.run, which=shutil.which, version=None) -> int:
+    """`gaf parts` — 이 PC 의 부품을 표와 견준다(status) · 표대로 맞춘다(sync · 사람만 · 1.32.0)."""
+    from . import parts
+
+    winpath.refresh()                          # 1.32.0 다른 눈 검토 1: 설치 전에 연 창에서도 방금 깐 Git · Unity CLI 를 본다
+    if args.action == "sync" and "GAF_SESSION" in os.environ:
+        print("이 명령은 사람만 쓴다", file=sys.stderr)
+        return 1
+    options = {"run": run, "which": which, **({"version": version} if version else {})}
+    try:
+        if args.action == "sync":
+            if args.dry_run:
+                os.environ[parts.DRYRUN] = "-"
+            # 1.32.0 다른 눈 검토 2: 이 가상 환경을 쓰는 켜진 지휘자가 있으면 파이썬 부품은 건드리지 않는다(PC 프로그램은 켜 둔 채로 깐다)
+            return parts.sync(**options, only=getattr(args, "only", None), busy=lambda: _venv_users())
+        found = parts.status(**options)
+    except parts.PartsError as exc:
+        print(f"오류: {exc}", file=sys.stderr)
+        return 1
+    for item in found:
+        have = item.have or "—"
+        want = item.want or "판을 박지 않음"
+        print(f"[{PART_STATE[item.state]}] {item.name} — 이 PC {have} · 표 {want}" + (f" · {item.detail}" if item.detail else ""))
+    off = sum(item.state in ("differ", "older", "missing") for item in found)
+    print(f"표와 다른 것 {off}개 — python -m gaf parts sync 로 맞춘다" if off else "표와 같다")
+    return 1 if off else 0
+
+
 def _voice(action="status", *, run=subprocess.run):
     from . import dictation
 
@@ -2020,6 +2208,10 @@ def _voice(action="status", *, run=subprocess.run):
             print(f"실제 위치: {info['real']}")
         return 0
     # 판을 못 박은 목록으로 깐다 — 딸린 꾸러미의 판이 달라지면 풀기 · 받아쓰기가 죽는다(11-16: faster-whisper 와 PyAV).
+    from . import parts
+    if not parts.lock_platform_ok():             # 1.32.0 두 번째 확인 5: 잠금은 Windows(x64) 용이다
+        print(parts.LOCK_PLATFORM_WHY, file=sys.stderr)
+        return 1
     base = Path(__file__).resolve().parent.parent
     lists = [base / "requirements-voice.txt"]
     print("음성 인식 꾸러미를 깐다(약 0.3GB)", flush=True)
@@ -2030,12 +2222,15 @@ def _voice(action="status", *, run=subprocess.run):
     if missing:
         print("꾸러미 목록이 없다: " + " · ".join(missing), file=sys.stderr)
         return 1
+    if dictation.model_revision() is None:
+        # 1.32.0 다른 눈 검토 5: 판을 비우면 그때의 최신 모델을 받는다 — PC 마다 다른 모델이 된다
+        print("모델의 판을 부품 표에서 읽지 못해 받지 않는다 — 이 프로그램의 gaf/parts.json 을 확인한다", file=sys.stderr)
+        return 1
     print("large-v3-turbo 모델을 받는다(약 1.6GB)", flush=True)
-    install = [sys.executable, "-m", "pip", "install", "--disable-pip-version-check"]
-    for item in lists:
-        install += ["-r", str(item)]
+    install = parts.lock_command(lists)          # 1.32.0 다른 눈 검토 5: 잠금 파일(판 · 지문)로 — 지문이 다르면 깔지 않는다
     download = ("from faster_whisper import download_model; "
-                f"download_model({dictation.MODEL!r}, cache_dir={str(dictation.model_dir())!r})")
+                f"download_model({dictation.MODEL!r}, cache_dir={str(dictation.model_dir())!r}, "
+                f"revision={dictation.model_revision()!r})")           # 1.32.0: 표(gaf/parts.json)의 판으로 받는다
     for stage, command in (("꾸러미 설치", install),
                            ("모델 받기", [sys.executable, "-X", "utf8", "-c", download])):
         try:
@@ -2177,6 +2372,8 @@ def main(argv: list[str] | None = None) -> int:
             return int(failed)
         if args.command == "voice":
             return _voice(args.action)
+        if args.command == "parts":
+            return _part_table(args)
         if args.command == "rea":
             return _rea(args)
         if args.command == "limits":
@@ -2196,6 +2393,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "shortcut":
             return _shortcut(paths, args.dir, args.name, last=args.last)
         if args.command == "doctor":
+            winpath.refresh()                  # 1.32.0 다른 눈 검토 1: 설치 전에 연 창에서도 방금 깐 Git · Unity CLI 를 본다
             return doctor.main(paths if paths.config.is_file() else None)
         if args.command == "hooks":
             return _hooks(paths, args.action)

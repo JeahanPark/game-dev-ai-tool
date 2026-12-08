@@ -1,4 +1,23 @@
 # NVIDIA 그래픽 카드로 받아 적을 때만(약 2GB · NVIDIA 라이선스) — `nvidia-smi` 가 있는 PC에서 `gaf voice setup` 이 같이 깐다.
-nvidia-cublas-cu12==12.9.2.10
-nvidia-cudnn-cu12==9.28.1.4
-nvidia-cuda-nvrtc-cu12==12.9.86
+# 잠금 — tools/lock_requirements.py 가 requirements-voice-gpu.in 에서 만든다 · 손으로 고치지 않는다(Windows x86_64 · CPython 3.13 · 휠만).
+--only-binary :all:
+
+nvidia-cublas-cu12==12.9.2.10 \
+    --hash=sha256:5572131a59c3eebeeb1c4c8144f772d49372c20124916e072a0e3fc30df421d5 \
+    --hash=sha256:623f43027d40d44ceadf0043f002bd25cf353e8f13ce90b9a87057019f560661 \
+    --hash=sha256:e4f53a8ca8c5d6e8c492d0d0a3d565ecb59a751b19cfdaa4f6da0ab2104c1702
+    # via
+    #   -r requirements-voice-gpu.in
+    #   nvidia-cudnn-cu12
+nvidia-cuda-nvrtc-cu12==12.9.86 \
+    --hash=sha256:096d4de6bda726415dfaf3198d4f5c522b8e70139c97feef5cd2ca6d4cd9cead \
+    --hash=sha256:210cf05005a447e29214e9ce50851e83fc5f4358df8b453155d5e1918094dcb4 \
+    --hash=sha256:72972ebdcf504d69462d3bcd67e7b81edd25d0fb85a2c46d3ea3517666636349
+    # via
+    #   -r requirements-voice-gpu.in
+    #   nvidia-cublas-cu12
+nvidia-cudnn-cu12==9.28.1.4 \
+    --hash=sha256:3467aafa9b260e6adf5fbbfc0e21d180133305b42032aa1160be2d3142bb8b09 \
+    --hash=sha256:cbcf6f33c77fef3aa61d3fec36f2e89b07eb27d65b9f369c1adf3cfee08c2c21 \
+    --hash=sha256:ef24078b4d2f45e80b5ce425f9e4a190bc48806e8c9ea1467496f85ed9b0a1fe
+    # via -r requirements-voice-gpu.in

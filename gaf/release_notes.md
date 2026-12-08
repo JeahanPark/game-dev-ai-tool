@@ -1,3 +1,12 @@
+## 1.32.0
+- 외부 부품의 판을 표 하나(gaf/parts.json)에 둔다. 설치는 표의 「설치 때」 부품을 묻지 않고 다 넣는다: 두 AI 엔진(고르지 않은 것도) · Pillow · Git · Unity CLI · 옵시디언. 못 넣은 것은 설치를 멈추지 않고 「못 넣은 부품: …」으로 알린다 — 사람에게 `python -m gaf parts sync`(또는 설치.cmd 다시 열기)를 한 줄 알린다.
+- `python -m gaf parts` 가 이 PC 의 부품을 표와 견주고, `python -m gaf parts sync` 가 표대로 맞춘다(사람만 — 역할의 세션은 깔지 않는다). `gaf doctor` 에 「부품 표」 줄이 생겼다. `gaf update --tag` 는 올린 뒤 부품도 새 판의 표대로 맞춘다(이 설치 폴더 밖의 가상 환경을 같이 쓰면 맞추지 않고 알린다).
+- 사람이 REA 를 켤 때(`gaf rea on` · 켜기 카드 승인) 쓸 수 있는 Ghidra · JDK 가 없으면 프로그램이 표의 판(Ghidra 12.2 · Temurin JDK 25)을 받아 이 프로그램의 자리(~/.gaf/tools)에 푼다 — 크기 · SHA-256 을 본 뒤에만 풀고, PC 의 GHIDRA_INSTALL_DIR · JAVA_HOME 은 건드리지 않는다. 받기가 실패하면 REA 는 켜지지 않는다 — 사람에게 같은 명령을 다시 하라고 한 줄 알린다. 이미 켜 둔 PC 는 `gaf rea on` 을 한 번 더 하면 받는다.
+- 원격(폰 · 다른 PC)을 사람이 켤 때 Tailscale 이 없으면 winget 으로 깐다 — Windows 의 관리자 확인 창이 뜬다. 깐 뒤에는 사람이 Tailscale 앱에서 로그인한다.
+- 이 PC 음성 인식의 모델은 표의 판(리비전)으로만 받고 띄운다 — 다른 판만 있으면 「음성 인식이 깔려 있지 않아요」가 뜬다. 사람에게 `python -m gaf voice setup` 을 한 줄 알린다.
+- Git 이 없는 PC: Claude 역할은 PowerShell 로 명령을 친다(기본 검사도). 바뀐 코드 · 커밋 화면은 「이 PC 에 Git 이 없어요 …」로 알린다.
+- 부품의 새 판은 총괄이 `python -X utf8 tools/check_updates.py` 로 본다(읽기만 · 판을 낼 때) — 표 한 줄을 고쳐 시험 · 판으로 올린다. 프로그램은 표보다 새 판을 스스로 올리지 않는다.
+
 ## 1.31.1
 - Claude API 키 칸이 Claude Console 에서 사람에 묶어 만든 키(sk-ant-usr…)도 받는다 — sk-ant- 로 시작하면 받고, 맞는지는 Anthropic 에 한 번 물어 본다. 구독 로그인 토큰(sk-ant-oat · sk-ant-ort)과 관리 키(sk-ant-admin)는 「Claude Console 의 API 키가 아니에요」로 막는다.
 - 조직(Organization) 범위로 만든 키는 「이 키는 조직(Organization) 범위예요 …」로 막힌다(Claude 가 그 키를 쓰려면 작업 공간을 따로 적어야 하는데 프로그램은 적지 않는다). 그 글이 보이면 사람에게 한 줄 알린다 — Console 에서 Scope 를 작업 공간(Default 등)으로 골라 키를 다시 만든다. 키에 묶인 계정의 권한이 모자라면 「이 키에 묶인 계정에 권한이 없어요」가 뜬다 — 같이 한 줄 알린다.

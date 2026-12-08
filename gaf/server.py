@@ -228,6 +228,7 @@ class Server:
         self._public_clients: set[asyncio.Task] = set()
         self._public_writers: set[asyncio.StreamWriter] = set()
         self._remote_lock = asyncio.Lock()
+        self._tailscale_lock = asyncio.Lock()        # 원격 켜기의 Tailscale 깔기는 한 번에 하나(winget 을 두 번 띄우지 않게 · 1.32.0)
         self._project_lock = asyncio.Lock()          # 프로젝트 더하기는 한 번에 하나(첫 파일 만들기가 겹치지 않게)
         self._login_lock = asyncio.Lock()
         self._login_windows = {}
@@ -1393,6 +1394,13 @@ class Server:
         port = data.get("funnel_port")
         if "funnel_port" in data and (type(port) is not int or port not in tailnet.FUNNEL_PORTS):
             raise RequestError(400, "공개 포트는 443 · 8443 · 10000 가운데 하나여야 해요")
+        got = None
+        if action == "on":
+            # 1.32.0(12-08 사용자 결정): 사람이 켤 때만(이 길은 PC 화면 · 사람의 명령줄 — 접근 값 · PC 에서만) Tailscale 이 없으면 winget 으로
+            # 깐다. 관리자 확인 창은 사람이 누른 켜기의 동의다. 스레드에서 · 원격 잠금 밖에서 한다 — 깔기가 길어도 끄기 · 다른 요청을 막지
+            # 않고, 켜기끼리만 깔기 잠금에서 하나씩 기다린다(먼저 깔았으면 뒤의 것은 찾기만 한다)
+            async with self._tailscale_lock:
+                got = await asyncio.to_thread(tailnet.ensure)
         async with self._remote_lock:
             if action == "on":
                 for front in [front for front, held in self._undo_wanted.items() if held.get("human")]:
@@ -1435,8 +1443,8 @@ class Server:
                 self._undo_notice()
                 if result["ok"]:
                     self._route_notice("none")               # 껐다 — 견줄 공개 길이 없다
-            return {"ok": result["ok"], "address": result.get("address", ""), "lines": result["lines"],
-                    "warn": result.get("warn", "")}
+            return {"ok": result["ok"], "address": result.get("address", ""),
+                    "lines": tailnet.with_install(got, result["lines"], result["ok"]), "warn": result.get("warn", "")}
 
     async def _route(self, method, path, query, data, peer):
         c, store = self.app.conductor, self.app.store

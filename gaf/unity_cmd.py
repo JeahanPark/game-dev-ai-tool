@@ -11,7 +11,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import locks
+from . import locks, winpath
 from .config import load_config
 from .doors import born
 from .paths import Paths
@@ -150,7 +150,7 @@ def editor_process(project: Path) -> dict | None:
 
 
 def run(paths: Paths, args) -> int:
-    executable = shutil.which("unity")
+    executable = winpath.which("unity")      # 1.32.0 다른 눈 검토 1: 지휘자가 뜬 뒤 깐 Unity CLI 도 찾는다(레지스트리의 PATH)
     if executable is None:
         print("유니티 CLI 가 없다 — `winget install Unity.CLI` 로 깔고 유니티에 로그인한다(라이선스는 사람)", file=sys.stderr)
         return 2

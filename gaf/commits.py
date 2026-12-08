@@ -5,12 +5,13 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
 from pathlib import Path
 
-from . import changes, scope
+from . import changes, scope, winpath
 
 
 class CommitError(Exception):
@@ -21,7 +22,8 @@ def _git(root, *args):
     try:
         return changes._git(Path(root), *args)
     except changes._Failed as exc:
-        raise CommitError("git 을 실행하지 못했어요. 저장소를 확인하고 다시 청해 주세요") from exc
+        missing = changes.failed_text() == changes.NO_GIT                    # 1.32.0: Git 이 없는 PC 는 그렇다고 말한다
+        raise CommitError(changes.NO_GIT if missing else "git 을 실행하지 못했어요. 저장소를 확인하고 다시 청해 주세요") from exc
 
 
 def _read(root, *args):
@@ -184,6 +186,8 @@ def _pushurls(root, remote, config=()) -> list[str] | None:
 
 def _write_git(root, args, timeout, verb, *, staged=False, config=()):
     """훅 · 서명 · 필터는 사람이 칠 때처럼 돌린다."""
+    if shutil.which("git") is None:
+        winpath.refresh()                      # 1.32.0 다른 눈 검토 1: 지휘자가 뜬 뒤 깐 Git 은 레지스트리의 PATH 에만 있다
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
     env["GIT_TERMINAL_PROMPT"] = "0"
     env.update(_config_env(config))

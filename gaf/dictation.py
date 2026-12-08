@@ -54,8 +54,20 @@ def installed() -> bool:
     return importlib.util.find_spec("faster_whisper") is not None
 
 
+def model_revision() -> str | None:
+    """받고 띄울 모델의 판(Hugging Face 리비전) — 표(gaf/parts.json)의 whisper-model 줄(1.32.0). 표를 못 읽으면 None(아무 판)."""
+    from . import parts
+
+    try:
+        return parts.version("whisper-model")
+    except parts.PartsError:
+        return None
+
+
 def model_ready() -> bool:
-    return any(path.is_file() for path in model_dir().glob("models--*/snapshots/*/model.bin"))
+    """표의 판으로 받은 모델이 있는가(1.32.0 — 다른 판만 있으면 다시 받는다: 여러 PC 가 같은 모델을 쓰게)."""
+    revision = model_revision() or "*"
+    return any(path.is_file() for path in model_dir().glob(f"models--*/snapshots/{revision}/model.bin"))
 
 
 def ready() -> bool:
@@ -186,6 +198,8 @@ def _load_model(device):
 
     options = {"device": device, "compute_type": "float16" if device == "cuda" else "int8",
                "download_root": str(model_dir()), "local_files_only": True}
+    if model_revision():
+        options["revision"] = model_revision()                # 1.32.0: 표의 판만 띄운다(받을 때도 같은 판 — gaf voice setup)
     if device == "cpu":
         options["cpu_threads"] = min(8, os.cpu_count() or 1)
     return WhisperModel(MODEL, **options)

@@ -57,9 +57,15 @@ INSTALL_SECONDS = 180                   # 까는 데 기다리는 가장 긴 시
 
 def install(run=subprocess.run) -> bool:
     """yt-dlp 를 이 프로그램의 파이썬에 깐다 — 사람이 YouTube 출처를 켠 때만 부른다(승인 카드 · `gaf research allow youtube`).
-    됐으면 True. 실패한 명령의 출력에는 계정 · 경로가 섞일 수 있어 돌려주지 않는다."""
+    됐으면 True. 실패한 명령의 출력에는 계정 · 경로가 섞일 수 있어 돌려주지 않는다. 잠금은 Windows(x64) 용이라 그 밖에서는 깔지 않는다."""
+    from ... import parts
+
+    if not parts.lock_platform_ok():
+        return False
     try:
-        done = run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "-r", str(REQUIREMENTS)],
+        # 1.32.0 다른 눈 검토 5: 잠금 파일(판 · 지문)로 — 지문이 다르면 pip 가 깔지 않는다
+        done = run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "--require-hashes", "--only-binary", ":all:",
+                    "-r", str(REQUIREMENTS)],
                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=INSTALL_SECONDS)
     except (OSError, subprocess.TimeoutExpired):
         return False

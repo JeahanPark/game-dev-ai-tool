@@ -437,6 +437,108 @@ class JobRunner:
         self._closed = True
 
 
+def _decode_line(raw: bytes) -> str:
+    """한 줄을 UTF-8 로 · 안 풀리면 이 PC 의 글자판(한국어 Windows 는 cp949)으로 푼다 — 자식이 PYTHONUTF8 · -X utf8 없이 낸 줄도 읽는다
+    (1.32.0 두 번째 확인 6 — 환경에 기대던 시험 · 12-03 전수 조사 C11 과 같은 규칙)."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        getter = getattr(locale, "getencoding", None)
+        try:
+            return raw.decode(getter() if getter is not None else locale.getpreferredencoding(False), "replace")
+        except LookupError:
+            return raw.decode("utf-8", "replace")
+
+
+def run_tree(argv, *, cwd, timeout: float, on_line, env=None) -> int | None:
+    """명령 하나를 창 없이 돌려 출력을 줄마다 on_line 에 넘긴다 → 끝 코드 · 시간을 넘겨 끊었으면 None(1.32.0 다른 눈 검토 3).
+
+    그 명령만의 Job(Windows — 손잡이를 닫으면 안이 다 끝난다)에 멈춰 만든 뒤 넣고 깨운다 — 시간을 넘기거나 Ctrl+C(KeyboardInterrupt 는
+    끊은 뒤 그대로 올린다)면 손자(pip · winget)까지 한 번에 끊는다. 번호로 끄지 않는다(쥔 Job · 프로세스 손잡이만)."""
+    import queue
+
+    options: dict = {"cwd": str(cwd), "env": env, "stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE,
+                     "stderr": subprocess.STDOUT}
+    kernel = job = resume = None
+    if os.name == "nt":
+        options["creationflags"] = subprocess.CREATE_NO_WINDOW
+        with contextlib.suppress(OSError, AttributeError):
+            kernel, job = _windows_job()
+        if job is not None:
+            _job_calls(kernel)
+            resume = ctypes.WinDLL("ntdll").NtResumeProcess
+            resume.argtypes = [ctypes.c_void_p]
+            resume.restype = ctypes.c_long
+            options["creationflags"] |= 0x4             # CREATE_SUSPENDED — Job 에 넣기 전에 손자를 띄우지 못하게
+    else:
+        options["start_new_session"] = True
+    try:
+        process = subprocess.Popen(argv, **options)
+    except BaseException:
+        if job is not None:
+            kernel.CloseHandle(job)
+        raise
+    if job is not None:
+        if not kernel.AssignProcessToJobObject(job, int(process._handle)):
+            kernel.CloseHandle(job)
+            job = None
+        if resume(int(process._handle)) < 0:
+            process.kill()
+            process.wait()
+            if job is not None:
+                kernel.CloseHandle(job)
+            raise OSError("멈춰 만든 프로세스를 깨우지 못했다")
+
+    lines: queue.Queue = queue.Queue()
+
+    def read():
+        for raw in process.stdout:
+            lines.put(_decode_line(raw).rstrip("\r\n"))
+        lines.put(None)
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+
+    def stop():
+        if job is not None:
+            kernel.TerminateJobObject(job, 1)
+        elif os.name != "nt":
+            with contextlib.suppress(OSError):
+                os.killpg(process.pid, signal.SIGKILL)       # 띄운 무리(제 세션 · 쥔 자식의 무리)만
+        with contextlib.suppress(OSError):
+            process.kill()
+        process.wait()
+
+    end = time.monotonic() + timeout
+    try:
+        while True:
+            left = end - time.monotonic()
+            if left <= 0:
+                stop()
+                return None
+            try:
+                line = lines.get(timeout=min(left, 0.5))
+            except queue.Empty:
+                continue
+            if line is None:
+                break
+            on_line(line)
+        try:
+            return process.wait(timeout=max(0.1, end - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            stop()
+            return None
+    except BaseException:
+        stop()
+        raise
+    finally:
+        reader.join(timeout=2)
+        with contextlib.suppress(OSError):
+            process.stdout.close()
+        if job is not None:
+            kernel.CloseHandle(job)
+
+
 def tail_text(log_path, lines, chars) -> str:
     """끝의 256KB 안에서 줄마다 글자표를 고른다. 파일 전체는 읽지 않는다."""
     if lines <= 0 or chars <= 0:

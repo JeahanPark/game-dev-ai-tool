@@ -1,7 +1,8 @@
 """Tailscale 손잡이 — Serve 는 사설망 안, Funnel 은 인터넷에 공개한다(사용자가 고른 때만 쓴다).
 
-사용자가 PC에 깔고 로그인해 둔 Tailscale 을 쓴다. 설치나 로그인은 하지 않는다.
-Serve 는 지휘자 포트로, Funnel 은 별도의 공개 문 포트로 넘긴다.
+PC 에 깔린 Tailscale 을 쓴다. 없으면 사람이 원격을 켤 때만(PC 화면의 켜기 · 사람의 `gaf remote on`) 부품 표(gaf/parts.json)의
+winget 이름으로 깐다 — 설치(gaf setup) · 역할(세션)은 깔지 않는다(1.32.0 · 12-08 사용자 결정: 쓰는 PC 마다 같은 기능). 로그인은 사람이
+Tailscale 앱에서 한다. Serve 는 지휘자 포트로, Funnel 은 별도의 공개 문 포트로 넘긴다.
 다른 앞단은 `gaf remote on --host <이름>` 으로 이름만 적고 손으로 건다.
 """
 from __future__ import annotations
@@ -12,6 +13,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from . import parts
+
 TIMEOUT = 20                                    # 명령 하나를 기다리는 시간(초)
 LATE = "Tailscale 이 시간 안에 끝나지 않았어요. 바뀌었는지는 몰라요"
 FUNNEL_PORTS = (443, 8443, 10000)
@@ -19,6 +22,17 @@ WINDOWS_DEFAULT = Path("C:/Program Files/Tailscale/tailscale.exe")
 # 시험 손잡이(12-03 전수 조사 T1): 켜 두면 이 PC 에 Tailscale 이 없는 것처럼 찾지 않는다 — 시험과 시험이 띄운 자식 지휘자가 진짜
 # Tailscale 의 넘김을 바꾸지 못하게 tests/conftest.py 가 켠다(그날 시험이 진짜 `tailscale funnel --https=443 off` 를 불렀다).
 NO_TAILSCALE = "GAF_NO_TAILSCALE"
+# 사람이 원격을 켤 때의 깔기(1.32.0) — 표의 줄 · 알릴 글
+PART = "tailscale"                              # gaf/parts.json 의 줄(winget 이름 · 받는 곳)
+DOWNLOAD = "https://tailscale.com/download/windows"     # 표를 못 읽을 때 알릴 받는 곳
+INSTALL_WAIT = parts.INSTALL_TIMEOUT            # 깔기를 기다리는 가장 긴 시간(초 — 관리자 확인 창 · 받기)
+INSTALLING = "Tailscale 이 없어 winget 으로 깔아요. Windows 의 관리자 확인 창이 뜨면 「예」를 눌러 주세요"
+INSTALLED = "Tailscale 을 이 PC 에 깔았어요"
+LOGIN = "작업 표시줄의 Tailscale 아이콘을 눌러 로그인한 뒤 다시 켜 주세요"
+NO_WINGET = "이 PC 에 winget 이 없어 Tailscale 을 깔지 못했어요"
+NOT_INSTALLED = "Tailscale 을 깔지 못했어요(관리자 확인 창에서 「아니요」를 눌렀거나 winget 이 실패했어요)"
+STILL_MISSING = "Tailscale 을 깔았는데 찾지 못했어요"
+SESSION_REFUSED = "Tailscale 은 사람이 원격을 켤 때만 깔아요(역할의 세션에서는 깔지 않아요)"
 
 
 def find(which=shutil.which, default: Path = WINDOWS_DEFAULT) -> str | None:
@@ -29,6 +43,68 @@ def find(which=shutil.which, default: Path = WINDOWS_DEFAULT) -> str | None:
     if found:
         return str(found)
     return str(default) if Path(default).is_file() else None
+
+
+def missing(look=None) -> bool:
+    """사람이 원격을 켜면 깔게 되나 — 시험 손잡이(GAF_NO_TAILSCALE)가 꺼져 있고 Tailscale 을 못 찾았다."""
+    return not os.environ.get(NO_TAILSCALE) and (look or find)() is None
+
+
+def download() -> str:
+    """받는 곳 한 줄 — 부품 표의 source(못 읽으면 Tailscale 의 Windows 받는 곳)."""
+    try:
+        source = parts.row(PART).get("source") or DOWNLOAD
+    except parts.PartsError:
+        source = DOWNLOAD
+    return "받는 곳: " + source
+
+
+def _quiet_run(command, **options):
+    """창 없이 돌린다 — 지휘자는 창 없는 pythonw 라 winget(콘솔 프로그램)이 빈 검은 창을 띄우지 않게. 관리자 확인 창은 Windows 가 따로 띄운다."""
+    if os.name == "nt":
+        options.setdefault("creationflags", subprocess.CREATE_NO_WINDOW)
+    return subprocess.run(command, **options)
+
+
+def ensure(*, look=None, run=None, which=None, say=None) -> dict:
+    """사람이 원격을 켤 때만 부른다 — Tailscale 을 찾고, 없으면 부품 표의 winget 이름으로 깐 뒤 다시 찾는다(1.32.0).
+
+    → {"exe": 찾은 자리 또는 None, "installed": 방금 깔았나, "lines": 알릴 글}. 깔기는 Windows 의 관리자 확인 창을 띄운다 — 사람이 누른
+    켜기가 동의다. 길게 걸릴 수 있어 부른 쪽은 공통 잠금(route_lock) 밖 · 지휘자는 스레드에서 부른다. say: 깔기 직전에 알릴 손(명령줄).
+    깔지 않는 때: 이미 있다 · 시험 손잡이 GAF_NO_TAILSCALE(찾지도 않는다) · 세션이 띄운 프로세스(GAF_SESSION — 역할은 깔지 않는다. 세션의
+    셸이 `python -c` 로 바로 불러도 · gaf/rea/state.py 의 human_only 와 같은 까닭). winget 이 없거나 깔기가 실패하면 까닭과 받는 곳을 준다.
+    look · run · which 는 시험이 바꾼다(주지 않으면 부를 때의 find · 창 없는 subprocess.run · shutil.which)."""
+    look = look or find
+    exe = look()
+    if exe is not None or os.environ.get(NO_TAILSCALE):
+        return {"exe": exe, "installed": False, "lines": []}
+    if os.environ.get("GAF_SESSION"):
+        return {"exe": None, "installed": False, "lines": [SESSION_REFUSED]}
+    which = which or shutil.which
+    if not which("winget") and not os.environ.get(parts.DRYRUN):
+        return {"exe": None, "installed": False, "lines": [NO_WINGET, download()]}
+    if say is not None:
+        say(INSTALLING)
+    try:
+        done = parts.install_program(PART, run=run or _quiet_run, which=which)
+    except parts.PartsError as error:
+        return {"exe": None, "installed": False, "lines": [str(error), download()]}
+    if not done:
+        return {"exe": None, "installed": False, "lines": [NOT_INSTALLED, download()]}
+    exe = look()
+    if exe is None:
+        return {"exe": None, "installed": False, "lines": [STILL_MISSING, download()]}
+    return {"exe": exe, "installed": True, "lines": [INSTALLED]}
+
+
+def with_install(got: dict | None, lines, ok: bool) -> list[str]:
+    """켜기의 글에 깔기의 글을 붙인다 — 방금 깔았으면 앞에(켜지 못했으면 Tailscale 앱의 로그인 안내도), 못 깔았으면 뒤에(까닭 · 받는 곳)."""
+    lines = list(lines)
+    if not got:
+        return lines
+    if got["installed"]:
+        return [*got["lines"], *([] if ok else [LOGIN]), *lines]
+    return [*lines, *got["lines"]]
 
 
 def _run(run, command):

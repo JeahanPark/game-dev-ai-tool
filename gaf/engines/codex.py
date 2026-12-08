@@ -204,7 +204,8 @@ _refreshed_paths: dict[tuple[str, ...], str] = {}
 def required_codex_version() -> str:
     """SDK와 자동 npm 설치의 기준은 배포에 든 같은 핀이다."""
     requirements = Path(__file__).resolve().parents[2] / "requirements-codex.txt"
-    match = re.search(r"(?m)^openai-codex\s*==\s*(\d+\.\d+\.\d+)\s*$", requirements.read_text(encoding="utf-8"))
+    # 1.32.0 다른 눈 검토 5: 잠금 파일은 판 뒤에 「 \」(다음 줄에 지문)가 붙는다
+    match = re.search(r"(?m)^openai-codex\s*==\s*(\d+\.\d+\.\d+)\s*(?:\\\s*)?$", requirements.read_text(encoding="utf-8"))
     if not match:
         raise ValueError("Codex SDK 판 고정이 없다")
     return match.group(1)
@@ -266,23 +267,8 @@ def _codex_version(path: Path, run) -> str:
         return ""
 
 
-def registry_path() -> str:
-    """설치 직후 새 PATH만 읽는다. 레지스트리·프로세스 환경은 바꾸지 않는다."""
-    if sys.platform != "win32":
-        return ""
-    import winreg
-
-    paths = []
-    for hive, subkey in ((winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
-                         (winreg.HKEY_CURRENT_USER, "Environment")):
-        try:
-            with winreg.OpenKey(hive, subkey, 0, winreg.KEY_READ) as key:
-                value, _ = winreg.QueryValueEx(key, "Path")
-                if isinstance(value, str):
-                    paths.append(value)
-        except OSError:
-            continue
-    return ";".join(paths)
+# 1.32.0 다른 눈 검토 1: 레지스트리의 PATH 읽기는 gaf/winpath.py 한 곳이다(지휘자 · 설치 · 바뀐 파일 목록도 쓴다)
+from ..winpath import registry_path  # noqa: E402,F401
 
 
 def _npm_binaries(base: Path):

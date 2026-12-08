@@ -78,6 +78,12 @@ _REA_SWITCH = re.compile(r"gaf\.rea[\s\S]{0,80}(?:state|setup|enable|install)"
                          r"|\bgaf\b[\s\S]{0,20}\brea\b[\"']?\s+[\"']?(?:on|off)\b"
                          r"|\b_rea\s*\(", re.IGNORECASE)
 REA_REASON = "REA 를 이 PC 에 깔고 켜고 끄는 것은 사람이 한다(화면의 승인 카드 · 사람의 터미널) — 세션은 rea_tools · rea_call 로 쓰기만 한다"
+# 부품 맞추기(`gaf parts sync` — 1.32.0)도 사람이 한다 — 이 PC 에 프로그램을 깔고 지휘자가 쓰는 꾸러미를 바꾼다. REA 와 같은 꼴로 이름만 본다
+# (1.32.0 다른 눈 검토 6). 하는 쪽(gaf/cli.py 의 _part_table · gaf/parts.py 의 install_why)도 세션이 띄운 프로세스면 거절한다. 보기(`gaf parts`)는 지난다.
+_PARTS_SYNC = re.compile(r"\bgaf\b[\s\S]{0,20}\bparts\b[\"']?\s+[\"']?sync\b"
+                         r"|gaf\.parts[\s\S]{0,80}\b(?:sync|install_why|install_run|program_install|install_program)\b"
+                         r"|\b_part_table\s*\(", re.IGNORECASE)
+PARTS_REASON = "부품을 깔고 맞추는 것(gaf parts sync)은 사람이 한다(사람의 터미널) — 세션은 gaf parts 로 보기만 한다"
 # 한도 모드(끝까지 쓰기 · 아껴 쓰기 — 1.18.0)도 사람이 바꾼다 — 끝까지 쓰기는 계정에 사용 크레딧이 켜져 있으면 돈이 들 수 있다. REA 와 같은 꼴로
 # 이름만 본다(명령줄 · 함수를 바로 부르는 꼴 · 따옴표로 싼 꼴). 하는 쪽(gaf/limits.py 의 set_mode)도 세션이 띄운 프로세스면 거절한다 —
 # 이 문은 세션의 표를 지운 프로세스(`env -i` 등)로 사람의 명령인 척하는 꼴 가운데 알아볼 수 있는 것을 더 막는다. 보기(`gaf limits`)는 지난다
@@ -4092,6 +4098,8 @@ def _check_tool(tool_name, tool_input, *, write, root, bash_deny, rea, cwd) -> t
             return False, RESEARCH_REASON
         if _REA_SWITCH.search(command):
             return False, REA_REASON
+        if _PARTS_SYNC.search(command):
+            return False, PARTS_REASON
         if _LIMITS_SWITCH.search(command):
             return False, LIMITS_REASON
         if _TAILNET_COMMAND.search(command):

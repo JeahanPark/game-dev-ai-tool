@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import importlib.metadata
 import importlib.util
 import io
 import os
@@ -11,7 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import doctor, launch, newproject, preferences, projects
+from . import doctor, launch, newproject, preferences, projects, winpath
 from .engines.codex import CODEX_INSTALL_FAILED, CODEX_NOT_FOUND, CODEX_NOT_RUNNABLE, required_codex_version
 from .paths import Paths
 
@@ -85,7 +86,13 @@ def real_run(*args, **kwargs):
     """설치가 바깥 명령(pip · winget · 로그인 확인 · 로그인)을 부르는 손(run 을 안 주면 이것).
 
     시험 묶음은 이 손을 막아 둔다(tests/conftest.py): 가짜 run 을 안 넘긴 옛 시험 하나가 새 설치 차례의 진짜 pip 로 시험을 돌리던
-    파이썬에 두 AI 의 부품을 깔았다(2026-11-30 12:12 · 1.19.0 을 만들다 — docs/이력/실측-기록.md 17.65)."""
+    파이썬에 두 AI 의 부품을 깔았다(2026-11-30 12:12 · 1.19.0 을 만들다 — docs/이력/실측-기록.md 17.65).
+
+    1.32.0: GAF_PARTS_DRYRUN 이 있으면 돌리지 않고 적기만 한다(버릴 폴더 설치 탐침 — probes/parts_install_probe.py)."""
+    from . import parts
+
+    if parts.record(args[0] if args else kwargs.get("args", [])):
+        return subprocess.CompletedProcess(args[0] if args else kwargs.get("args", []), 0, "", "")
     return subprocess.run(*args, **kwargs)
 
 
@@ -166,7 +173,8 @@ def _codex(*, run, which, read_registry_path=None):
     winget = which("winget")
     if winget:
         print("GPT를 연결하는 Codex를 설치한다. 잠시 기다린다")
-        cli = install([winget, "install", "-e", "--id", "OpenAI.Codex",
+        # --source winget: 공식 원본(winget-pkgs)만 — 표의 winget 줄과 같은 규칙(1.32.0 두 번째 확인 5)
+        cli = install([winget, "install", "-e", "--id", "OpenAI.Codex", "--source", "winget",
                        "--accept-package-agreements", "--accept-source-agreements"])
         if cli:
             return cli
@@ -181,17 +189,111 @@ def _codex(*, run, which, read_registry_path=None):
     return None
 
 
-def _obsidian(*, run, which):
-    if doctor._obsidian_installed(run, which):
-        return "✓"
-    winget = which("winget")
-    if not winget:
-        return _skip("옵시디언", "winget이 없다", "https://obsidian.md 에서 앱을 받는다")
-    print("옵시디언을 설치한다. 잠시 기다린다")
-    if not _install(run, [winget, "install", "-e", "--id", "Obsidian.Obsidian", "--scope", "user",
-                          "--accept-package-agreements", "--accept-source-agreements"]):
-        return _skip("옵시디언", "설치 실패", "https://obsidian.md 에서 앱을 받거나 설치.cmd를 다시 연다")
-    return "✓"
+def install_parts(*, selected, run, which, version=None, interactive=True, busy=None) -> list[str]:
+    """[4/6] 고른 AI 밖의 「설치 때」 부품을 표(gaf/parts.json)대로 넣는다 → 못 넣은 것의 「이름(까닭)」들(1.32.0).
+
+    12-08 사용자 「내가 컴퓨터를 여러대 쓰는데 어디는 작동되고 어디는 안되고 이러면 안되잖아」 — 두 AI 엔진 · Pillow · Git · Unity CLI ·
+    옵시디언을 묻지 않고 넣는다(이미 있으면 건너뛴다). 실패해도 설치를 멈추지 않는다 — `python -m gaf parts sync` 가 이어 한다.
+    1.32.0 다른 눈 검토: 파이썬 부품은 잠금 파일로(지문 확인) · 이 가상 환경을 쓰는 지휘자가 켜져 있으면(busy) 건드리지 않는다 ·
+    사람 없는 설치(interactive=False)는 관리자 확인 창이 뜰 수 있는 프로그램을 건너뛴다(창이 답을 기다리며 멈추지 않게).
+    """
+    from . import parts
+
+    version = version or importlib.metadata.version
+    missed = []
+
+    def users():
+        # 깔기 바로 앞마다 다시 본다 — 설치가 도는 사이에 켠 지휘자도 잡는다(1.32.0 두 번째 확인 5)
+        return busy() if busy is not None else _busy()
+
+    for other in preferences.ENGINES:
+        if other in selected:
+            continue
+        name, size = ("GPT", 190) if other == "codex" else ("Claude", 150)
+        requirements = Path(__file__).resolve().parent.parent / f"requirements-{other}.txt"
+        if not parts.lock_off([requirements], version=version):
+            why = ""                                    # 이미 잠금과 같다(1.32.0 두 번째 확인 1)
+        elif users():
+            missed.append(f"{name} 부품(프로그램이 켜져 있음 — python -m gaf shutdown 뒤)")
+            continue
+        else:
+            print(f"{name} 부품도 받는다(약 {size}MB) — 다른 PC 와 같게", flush=True)
+            why = parts.install_why(parts.lock_command([requirements]), run=run)
+        if not why and other == "codex":
+            importlib.invalidate_caches()
+            why = "" if _codex(run=run, which=which) is not None else "GPT 실행 파일을 찾지 못했다"
+        if why:
+            missed.append(f"{name} 부품({why})")
+    try:
+        found = {item.id: item for item in parts.status(run=run, which=which, version=version)}
+        table = {row["id"]: row for row in parts.rows()}
+    except parts.PartsError as exc:
+        print(f"{exc} — 나머지 부품을 건너뛴다")
+        return missed + ["부품 표"]
+    locks = []
+    for row in table.values():
+        if (row.get("kind") == "pypi" and row.get("install") == "setup" and row.get("package") not in ("claude-agent-sdk", "openai-codex")
+                and found[row["id"]].state != "same"):
+            locks += [lock for lock in parts.lock_files(row) if lock not in locks]
+    if locks:
+        if users():
+            missed.append("파이썬 부품(프로그램이 켜져 있음 — python -m gaf shutdown 뒤)")
+        else:
+            print("파이썬 부품을 넣는다: " + " · ".join(lock.name for lock in locks), flush=True)
+            why = parts.install_why(parts.lock_command(locks), run=run)
+            if why:
+                missed.append(f"파이썬 부품({why})")
+    for part in ("git", "unity-cli", "obsidian"):
+        item, row = found.get(part), table.get(part)
+        if item is None or row is None or item.state == "same":
+            continue
+        label = row["name"].split("(")[0]
+        if not interactive and parts.asks_admin(row):
+            missed.append(f"{label}(사람 없이 하는 설치라 관리자 확인이 드는 것은 건너뜀)")
+            continue
+        upgrade = item.state != "missing"
+        print(f"{row['name']} — {'올린다' if upgrade else '깐다'}", flush=True)
+        why = parts.program_install(part, run=run, which=which, upgrade=upgrade)
+        if why:
+            missed.append(f"{label}({why})")
+    return missed
+
+
+def engine_parts(chosen, *, run, version=None, busy=None, interactive=False, stream=False) -> str:
+    """[3/6] 고른 AI 의 부품을 잠금 파일(모든 꾸러미의 판 · 지문)대로 넣는다 → 빈 글(됐다) · 못 한 까닭 한 마디.
+
+    1.32.0 두 번째 확인 1: 1.32.0 앞에 설치한 PC 에서 설치.cmd 를 다시 열면, 켜진 지휘자가 쥔 네이티브 모듈(pydantic-core · cryptography)을
+    바꾸려다 WinError 5 로 죽고 「인터넷을 확인」으로 끝났다 — 잠금과 이미 같으면 받지 않고, 이 가상 환경을 쓰는 프로그램이 켜져 있으면
+    건드리지 않고 그 까닭을, 실패하면 pip 의 글로 고른 까닭을 돌려준다. 까닭을 모르는 실패에는 출력 원문을 싣지 않는다(계정 · 경로)."""
+    from . import parts
+
+    name, size = ("GPT", 190) if chosen == "codex" else ("Claude", 150)
+    lock = Path(__file__).resolve().parent.parent / f"requirements-{chosen}.txt"
+    if not parts.lock_off([lock], version=version or importlib.metadata.version):
+        print(f"{name} 부품은 이미 잠금과 같다", flush=True)
+        return ""
+    users = (busy or _busy)()
+    if users:
+        return parts.BUSY_SETUP.format(", ".join(users))
+    print(f"{name} 부품을 받는다(약 {size}MB) — 몇 분 걸릴 수 있다", flush=True)
+    return parts.install_why(parts.lock_command([lock]), run=run, interactive=interactive, stream=stream, detail=False)
+
+
+def known_why(why: str) -> bool:
+    """engine_parts 의 까닭이 사람이 고칠 수 있게 말한 것인가(켜진 프로그램 · 파일 잠김 · 지문 · 인터넷 · 이 PC 의 꼴)."""
+    from . import parts
+
+    head = parts.BUSY_SETUP.split("(", 1)[0]
+    return why.startswith(head) or why == parts.LOCK_PLATFORM_WHY or why in {text for _, text in parts._PIP_WORDS}
+
+
+def _busy() -> list[str]:
+    """이 가상 환경을 쓰는 켜진 지휘자(gaf/cli.py 의 _venv_users) — 못 보면 없다고 본다(설치는 사람이 연 창에서 돈다)."""
+    try:
+        from .cli import _venv_users
+        return _venv_users()
+    except Exception:  # noqa: BLE001
+        return []
 
 
 YES = {"y", "yes", "예", "네"}
@@ -263,8 +365,10 @@ HOLD = "이 창은 닫아도 된다 — 아무 키나 누르면 닫힌다"
 def setup(root=None, *, engine=None, non_interactive=False, no_login=False,
           no_shortcut=False, no_open=False, codex=False, ask=False, hold=False,
           run=None, input=input, choose_folder=None, shortcut=None, opener=None, init=None,
-          find_spec=importlib.util.find_spec, which=shutil.which, console=None, wait_key=None) -> int:
-    """console · wait_key 는 시험이 갈아 끼우는 손이다(콘솔 입력의 판정 · --hold 의 키 기다리기)."""
+          find_spec=importlib.util.find_spec, which=shutil.which, console=None, wait_key=None, parts_step=None,
+          busy=None, version=None) -> int:
+    """console · wait_key · parts_step · busy · version 은 시험이 갈아 끼우는 손이다(콘솔 입력의 판정 · --hold 의 키 기다리기 ·
+    [4/6] 나머지 부품 · 이 가상 환경을 쓰는 켜진 프로그램 · 깔린 꾸러미의 판)."""
     if run is None:
         run = real_run                 # 부를 때 찾는다 — 시험 묶음이 이 손을 막아 둔다(tests/conftest.py)
     interactive = not non_interactive and (console or console_input)()
@@ -341,12 +445,14 @@ def setup(root=None, *, engine=None, non_interactive=False, no_login=False,
         print("[3/6] 고른 AI 의 부품을 넣는다")
         ready, clients = [], {}
         for chosen in selected:
-            requirements = Path(__file__).resolve().parent.parent / f"requirements-{chosen}.txt"
-            name, size = ("GPT", 190) if chosen == "codex" else ("Claude", 150)
-            print(f"{name} 부품을 받는다(약 {size}MB) — 몇 분 걸릴 수 있다", flush=True)
-            ok = _install(run, [sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
-                                "-r", str(requirements)], interactive=interactive and chosen != "codex")
-            if not ok and chosen == "codex":
+            name = "GPT" if chosen == "codex" else "Claude"
+            # 1.32.0 다른 눈 검토 5: 잠금 파일(모든 꾸러미의 판 · 지문)로 깐다 — PC 마다 같게. 두 번째 확인 1: 잠금과 같으면 받지 않고 ·
+            # 켜진 지휘자가 같은 가상 환경을 쓰면 건드리지 않고 · 못 하면 까닭을 말한다. 사람이 보는 창이면 진행을 바로 흘려보낸다.
+            why = engine_parts(chosen, run=run, version=version, busy=busy, stream=interactive and chosen != "codex")
+            ok = not why
+            if why and known_why(why):
+                print(f"{name} 부품을 넣지 못했다 — {why}")
+            elif why and chosen == "codex":
                 print(CODEX_INSTALL_FAILED + " · 출처 부품에 딸림 · 판 확인 못함")
             if ok:
                 importlib.invalidate_caches()
@@ -354,7 +460,7 @@ def setup(root=None, *, engine=None, non_interactive=False, no_login=False,
                     clients[chosen] = _codex(run=run, which=which)
                     ok = clients[chosen] is not None
             if not ok:
-                if chosen != "codex":
+                if chosen != "codex" and not known_why(why):
                     print(f"{chosen} 부품 설치에 실패했다 — 인터넷 연결을 확인하고 설치.cmd를 다시 연다")
                 if chosen == default:
                     summary["앱"] = f"실패({chosen} 부품 설치)"
@@ -376,21 +482,14 @@ def setup(root=None, *, engine=None, non_interactive=False, no_login=False,
         if waiting:
             print("프로그램이 켜지면 화면의 「로그인」 단추를 누른다")
 
-        print("[4/6] 옵시디언(선택)")
-        # 물어 받은 답만 적는다. 사람 없이 지나간 실행은 이번에만 「아니오」다 — 뒤에 사람이 이어 하면 묻는다(1.19.0 F7).
-        obsidian = None if ask else saved["obsidian"]
-        answer = None
-        if obsidian is None and interactive:
-            try:
-                answer = input("옵시디언(위키를 보는 무료 앱)도 깔까요? [y/N] ").strip().casefold() in YES
-            except (EOFError, OSError):
-                interactive = False          # 입력이 끊겼다 — 끝까지 사람 없이 한다(폴더 창 · 뒤의 물음 없음)
-            obsidian = answer
-        if not preferences.save(selected, default, obsidian=answer, pending=stored()):
-            save_failed()
-            return 1
-        if obsidian:
-            _obsidian(run=run, which=which)
+        print("[4/6] 나머지 부품(다른 AI · Pillow · Git · Unity CLI · 옵시디언)")
+        # 1.32.0(12-08 사용자 「내가 컴퓨터를 여러대 쓰는데 어디는 작동되고 어디는 안되고 이러면 안되잖아」): 표의 「설치 때」 부품을 묻지 않고
+        # 다 넣는다 — 옵시디언을 묻던 것(1.19.0 F7)도 없앴다. 못 넣은 것은 설치를 멈추지 않고 알리기만 한다(gaf parts sync 가 이어 한다).
+        extra = {key: value for key, value in (("busy", busy), ("version", version)) if value is not None}
+        missed = (parts_step or install_parts)(selected=selected, run=run, which=which, interactive=interactive, **extra)
+        winpath.refresh()                    # 1.32.0 다른 눈 검토 1: winget 이 깐 자리는 레지스트리에만 있다 — 이 뒤의 단계 · 띄울 지휘자가 찾게
+        if missed:
+            print("못 넣은 부품: " + " · ".join(missed) + " — 괄호 속 까닭을 고친 뒤 `python -m gaf parts sync` 를 돌리거나 설치.cmd 를 다시 연다")
         print("다시 고르려면 `설치.cmd ask`를 연다")
 
         print("[5/6] 게임 프로젝트 폴더와 첫 파일")
@@ -468,8 +567,7 @@ def setup(root=None, *, engine=None, non_interactive=False, no_login=False,
                 return 1
             pending.remove("project")
             summary["프로젝트"] = "됨"
-            if obsidian:
-                print("옵시디언에서 『폴더를 보관함으로 열기』로 게임 폴더의 wiki 를 연다")
+            print("옵시디언에서 『폴더를 보관함으로 열기』로 게임 폴더의 wiki 를 연다")
 
         print("[6/6] 프로그램을 켠다")
         if pending:

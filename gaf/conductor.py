@@ -7665,7 +7665,8 @@ class Conductor(rea_host.ReaHost):
         held = self._update or {}
         watching = [key for key, row in self._jobs.items() if row["status"] == "running" and row.get("watch", False)]
         # install: 이 지휘자를 돌리는 설치 폴더 — 올림 명령이 같은 설치의 프로젝트만 다루게 한다(12-01 총괄 검수)
-        return {"install": str(Path(__file__).resolve().parent.parent),
+        # prefix: 이 지휘자가 도는 파이썬 가상 환경 — `gaf parts sync` 가 켜진 지휘자의 꾸러미를 바꾸지 않게(1.32.0 다른 눈 검토 2)
+        return {"install": str(Path(__file__).resolve().parent.parent), "prefix": sys.prefix,
                 "holding": self._update is not None, "to": held.get("to", ""), "since": held.get("since"),
                 "then": held.get("then", ""), "ready": self._update is not None and not any(left.values()), "left": left,
                 "watching": watching}

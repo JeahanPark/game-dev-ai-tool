@@ -1641,7 +1641,8 @@ function publicSwitch(action) {
       if (action === 'on') messages.replaceChildren(...[
         '① 그 주소는 인터넷 어디서나 열려요. 들어올 수 있는 건 등록한 기기뿐이고, 등록한 기기는 이 PC 에 켜져 있는 프로젝트를 모두 열 수 있어요',
         '② 이 PC 의 Tailscale 기기 이름이 공개 기록에 남고 지울 수 없어요',
-        '③ Tailscale 무료 요금제는 비상업용이에요'
+        '③ Tailscale 무료 요금제는 비상업용이에요',
+        '④ 이 PC 에 Tailscale 이 없으면 깔아요. 관리자 확인 창이 뜨면 「예」를 눌러 주세요'   // 1.32.0: 켤 때 깐다(gaf/tailnet.ensure)
       ].map(text => node('p', text, 'message')));
       return;
     }

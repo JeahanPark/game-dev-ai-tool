@@ -35,6 +35,16 @@ class Check:
     plan: str = ""  # Claude 로그인이 알린 구독(subscriptionType — 예 max · pro) · 첫 설치가 총괄의 기본값을 고를 때 쓴다(1.3.0)
 
 
+def _pinned(part: str) -> str:
+    """표(gaf/parts.json)의 판 — 못 읽으면 「표의 판」(1.32.0: 판을 글에 박지 않는다)."""
+    from . import parts
+
+    try:
+        return parts.version(part)
+    except parts.PartsError:
+        return "표의 판"
+
+
 def _python(python) -> Check:
     version = tuple(python if python is not None else sys.version_info)[:3]
     text = ".".join(str(part) for part in version)
@@ -76,7 +86,7 @@ def _claude_login(run, which, spec) -> Check:
     cli = _claude_cli(spec, which)
     if not cli:
         return Check(name, "fail", "SDK 안의 claude CLI 도 PATH 의 claude 도 찾지 못했다",
-                     "`.venv`에 claude-agent-sdk 를 다시 넣는다(0.2.180에서 확인)")
+                     f"`.venv`에 claude-agent-sdk 를 다시 넣는다({_pinned('claude-agent-sdk')}에서 확인)")
     done, failed = _login_command(run, [cli, "auth", "status"])
     if failed or done is None:
         return Check(name, "fail", "CLI 를 돌리지 못했다", "Claude CLI 가 열리는지 터미널에서 `claude auth status` 로 본다")
@@ -316,6 +326,45 @@ def _rea(run, which) -> list[Check]:
     return [Check(name if name == "REA" else f"REA · {name}", "ok" if ready else "skip", text) for name, ready, text in rows]
 
 
+def _part_word(found) -> str:
+    name = found.name.split("(", 1)[0]
+    if found.state == "missing":
+        return f"{name} 없음"
+    return f"{name} {found.have}(표 {found.want})" + (f" — {found.detail}" if found.detail else "")
+
+
+def _parts(run, which, version) -> list[Check]:
+    """1.32.0(12-08 사용자 「내가 컴퓨터를 여러대 쓰는데 어디는 작동되고 어디는 안되고 이러면 안되잖아」): 이 PC 의 부품이 표(gaf/parts.json)와
+    같은지. 처음 쓸 때 · 사람이 켤 때 까는 것은 깔려 있을 때만 견준다. 맞추기는 사람이 `gaf parts sync` 로 한다."""
+    from . import parts
+
+    try:
+        found = parts.status(run=run, which=which, version=version)
+    except Exception:  # noqa: BLE001 — 알려 주는 줄이 점검 전체를 멈추게 하지 않는다
+        return [Check("부품 표", "skip", "표를 읽지 못했다")]
+    off = [item for item in found if item.state in ("differ", "older", "missing")]
+    if not off:
+        return [Check("부품 표", "ok", f"표와 같다({sum(item.state == 'same' for item in found)}개)")]
+    words = " · ".join(_part_word(item) for item in off[:4]) + (f" 외 {len(off) - 4}개" if len(off) > 4 else "")
+    return [Check("부품 표", "fail", "표와 다르다: " + words, _parts_fix(off))]
+
+
+def _parts_fix(off) -> str:
+    """고칠 길(1.32.0 다른 눈 검토 2): 파이썬 쪽은 켜진 프로그램이 쓰는 가상 환경이라 끈 뒤에 — PC 프로그램만이면 켜 둔 채로 된다."""
+    from . import parts
+
+    try:
+        kinds = {row["id"]: row.get("kind") for row in parts.rows()}
+    except Exception:  # noqa: BLE001 — 표를 못 읽으면 가장 조심스러운 길
+        kinds = {}
+    ids = {item.id for item in off}
+    if "python" in ids:
+        return "python -m gaf shutdown 으로 프로그램을 끈 뒤 설치.cmd 를 다시 연다"
+    if any(kinds.get(part, "pypi") in parts.PYTHON_PARTS for part in ids):
+        return "python -m gaf shutdown 으로 프로그램을 끈 뒤 python -m gaf parts sync"
+    return "python -m gaf parts sync"
+
+
 def checks(paths: Paths | None = None, *, run=subprocess.run, which=shutil.which,
            find_spec=importlib.util.find_spec, version=importlib.metadata.version, python=None) -> list[Check]:
     results = [_python(python)]
@@ -323,7 +372,7 @@ def checks(paths: Paths | None = None, *, run=subprocess.run, which=shutil.which
     if not selected or "claude" in selected or _claude_used(paths):
         spec = find_spec("claude_agent_sdk")
         if spec is None:
-            results.append(Check("Claude 엔진", "fail", "claude-agent-sdk 가 없다", "`.venv`에 claude-agent-sdk 를 넣는다(0.2.180에서 확인)"))
+            results.append(Check("Claude 엔진", "fail", "claude-agent-sdk 가 없다", f"`.venv`에 claude-agent-sdk 를 넣는다({_pinned('claude-agent-sdk')}에서 확인)"))
             results.append(Check("Claude 로그인", "skip", "엔진이 없어 보지 않았다"))
         else:
             results.append(Check("Claude 엔진", "ok", _version(version, "claude-agent-sdk", "있음")))
@@ -342,6 +391,7 @@ def checks(paths: Paths | None = None, *, run=subprocess.run, which=shutil.which
         results.append(_hooks(paths))
         results.append(_conductor(paths))
     results += _rea(run, which)
+    results += _parts(run, which, version)
     return results
 
 

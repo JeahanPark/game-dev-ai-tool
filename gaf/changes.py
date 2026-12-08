@@ -21,11 +21,12 @@ import codecs
 import contextlib
 import locale
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Sequence
 
-from . import scope
+from . import scope, winpath
 
 LIST_LIMIT = 300            # 목록에 싣는 파일 수(넘는 것은 수만 알린다)
 DIFF_BYTES = 300_000        # 파일 하나의 차이 글 한도(넘으면 줄 끝에서 자른다)
@@ -33,6 +34,13 @@ COUNT_BYTES = 1_000_000     # 새 파일의 줄 수는 이 크기까지만 센�
 TIMEOUT = 15.0              # git 명령 하나를 기다리는 시간(초)
 HIDDEN = (".gaf", ".git")   # 보이지 않는 폴더(상태 폴더 · 저장소 속)
 FAILED = "git 을 실행하지 못했어요"
+# 1.32.0: Git 이 없는 PC 에서 「실행하지 못했어요」만 보이던 것 — 무엇이 없고 어떻게 까는지 말한다(설치가 Git 을 깐다 · 못 깔았으면 sync)
+NO_GIT = "이 PC 에 Git 이 없어요 — python -m gaf parts sync 로 깔 수 있어요(프로그램을 켜 둔 채로 돼요 · 설치.cmd 를 다시 열어도 돼요)"
+
+
+def failed_text(which=None) -> str:
+    """git 을 못 돌렸을 때 보일 글 — git 이 PATH 에 없으면 NO_GIT."""
+    return NO_GIT if (which or shutil.which)("git") is None else FAILED
 
 _BASE = ["git", "--no-pager", "--literal-pathspecs", "-c", "core.quotepath=off", "-c", "core.fsmonitor=false",
          "-c", "diff.autoRefreshIndex=false"]
@@ -44,6 +52,8 @@ class _Failed(Exception):
 
 
 def _git(root: Path, *args: str) -> tuple[int, bytes]:
+    if shutil.which("git") is None:
+        winpath.refresh()                      # 1.32.0 다른 눈 검토 1: 지휘자가 뜬 뒤 깐 Git 은 레지스트리의 PATH 에만 있다
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
     env.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
     try:
@@ -293,7 +303,7 @@ def listing(root, *, globs: Sequence[str] | None = None) -> dict:
         branch = _branch(root)
         found = _changed(root)
     except _Failed:
-        return _empty(error=FAILED)
+        return _empty(error=failed_text())
     paths = sorted(found)
     if globs is not None:
         base = root.resolve().as_posix()

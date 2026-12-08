@@ -1,1 +1,8 @@
-yt-dlp==2026.11.23
+# 자료 찾기의 YouTube — 사람이 YouTube 를 켤 때 프로그램이 깐다(yt-dlp · Unlicense).
+# 잠금 — tools/lock_requirements.py 가 requirements-research.in 에서 만든다 · 손으로 고치지 않는다(Windows x86_64 · CPython 3.13 · 휠만).
+--only-binary :all:
+
+yt-dlp==2026.11.23 \
+    --hash=sha256:1db83772a8de7855a2dab551a94d7f617c88629dfdf506531c06b369b47f88a4 \
+    --hash=sha256:e9188e0c559905f7ee05acc1ba0b6fb3f310e7565bf6dea5f62b5300e0775e35
+    # via -r requirements-research.in
