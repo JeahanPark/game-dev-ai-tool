@@ -179,6 +179,12 @@ class FakeSession(EngineSession):
                     yield EngineEvent("api_refused", {"why": why, "error": "billing_error" if why == "credits" else "authentication_failed"})
                     yield EngineEvent("error", {"message": words})
                     return
+                elif command == "!apirefuse":
+                    # 1.33.0: GPT API 엔진(codex-api)의 거절 — 까닭(credits · auth · permission · budget · model)을 그대로 낸다
+                    self._lines = None
+                    yield EngineEvent("api_refused", {"why": argument.strip(), "error": "refused"})
+                    yield EngineEvent("error", {"message": f"API 가 거절했다({argument.strip()})"})
+                    return
                 elif command == "!limit":
                     try:
                         pct, status = argument.split(maxsplit=1)

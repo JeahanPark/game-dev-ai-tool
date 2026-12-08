@@ -20,7 +20,7 @@ from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__, changes, cloudvoice, desktop, doors, launch, library, newproject, pickfolder, projects, remote_ops, tailnet
-from . import claudekey
+from . import claudekey, openai_spend
 from . import limits as limits_mod
 from . import preferences
 from .app import read_server, server_state
@@ -1381,10 +1381,16 @@ class Server:
                 await asyncio.to_thread(cloudvoice.save_key, key)
             except cloudvoice.CloudError as error:
                 raise RequestError(400, str(error)) from None
+            # 1.33.0(두 번째 다른 눈 · 7): 키를 다시 넣었다(크레딧을 샀을 수 있다) — OpenAI 가 다 됐다고 한 멈춤을 장부에서도 푼다(쓴 돈은 그대로 ·
+            # 세 번째 확인: 풀림은 이 길뿐이다 — 키 지우기 · 받아쓰기 고르기는 풀지 않는다 · 지금 시계를 믿는다)
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(openai_spend.Ledger().resume)
             self.app.conductor._clear_notice("voice-gpt")
         else:
             raise RequestError(400, "key(글) · clear: true · use(gpt 또는 local) 가운데 하나를 적어 주세요")
         self._voice_ready(refresh=True)
+        # 1.33.0: 같은 키를 GPT 역할의 크레딧까지 쓰기(codex-api)가 쓴다 — 거절 표시를 풀고 문을 바로 다시 본다(다시 넣었을 때만 멈춤도)
+        self.app.conductor.api_key_changed("codex", entered="key" in data)
         return {"ok": True, "gpt": self._voice_source()}
 
     async def _remote_control(self, data):

@@ -64,8 +64,8 @@ def selectable(engine) -> bool:
 
     시험 전용 엔진은 지휘자 프로세스의 환경에 GAF_TEST_ENGINES=1 이 있을 때만(1.18.0 다른 눈의 검수 M2 — 총괄이 진짜 역할을 가짜
     엔진으로 바꾸면 일이 아무것도 안 하고 done 이 됐다). 역할 글에 이미 적힌 엔진으로 도는 것은 이것과 상관없다."""
-    if engine is None:
-        return False
+    if engine is None or getattr(engine, "credit_only", False):
+        return False                  # 1.33.0: 크레딧까지 쓰기의 API 길로만 여는 엔진(codex-api)은 고르는 자리에 내놓지 않는다
     return not getattr(engine, "test_only", False) or os.environ.get(TEST_ENGINES_ENV) == "1"
 
 # 우리 명령을 세션에 도구로 붙일 때(11-13 사용자 「메시지는 MCP로」 — 따로 도는 서버가 없는 프로세스 안 도구):

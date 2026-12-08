@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from . import __version__, commits, default_review, hooks, outside, outside_run, external_tools, model_names, release_notes
-from . import claudekey
+from . import claudekey, cloudvoice, openai_spend
 from . import limits as limits_mod
 from . import machine
 from . import roles as roles_mod
@@ -47,6 +47,7 @@ from . import globs, scope
 from .config import (Config, ConfigError, JOB_COMMAND_MAX, VersionError, load_config, validate_checks, change_check,
                      validate_reviews, change_review, LIVE_LIMITS, change_limit, change_default)
 from .engines import base as engine_base
+from .engines import gptapi as gptapi_mod
 from .engines.base import EFFORTS, Engine, EngineEvent, EngineSession, NotRunning, SessionSpec, ToolDef
 from .envclean import SESSION_ENV
 from .paths import Paths, run_dir, user_dir, file_lock, _read_json, _atomic_json, _atomic_text, _unlink
@@ -116,11 +117,33 @@ API_OUT_WORDS = {"nokey": "Claude API 키가 없어요 — 구독이 풀릴 때�
                  "credits": "Claude API 크레딧이 떨어졌어요 — 구독이 풀릴 때까지 보류해요",
                  "auth": "Claude API 키가 맞지 않아요 — 구독이 풀릴 때까지 보류해요 · 설정 「사용량」에서 다시 넣어 주세요",
                  "unused": "Claude 세션이 API 키로 열리지 않았어요 — 구독이 풀릴 때까지 보류해요"}
-CREDIT_RAISED_NOTICE = "credit-raised:"
-CREDIT_RAISED = ("GPT 크레딧 잔액이 늘었어요(자동 충전일 수 있어요) — 크레딧까지 쓰기를 끄고 끝까지 쓰기로 바꿨어요 · "
-                 "직접 사신 거면 설정 「사용량」에서 다시 켜 주세요")
-CREDIT_RAISED_FAILED = ("GPT 크레딧 잔액이 늘었어요(자동 충전일 수 있어요) — 모드를 못 바꿨어요 · 이 지휘자는 크레딧을 더 쓰지 않아요 · "
-                        "설정 「사용량」에서 직접 꺼 주세요")
+# 1.33.0: GPT 의 API 길(codex 역할 → 엔진 codex-api · 사람이 「음성 입력」에 넣은 OpenAI 키 · 이 PC 가 센 장부 $100)이 못 넘어가는 까닭
+GPT_API_OUT_WORDS = {
+    "nokey": "OpenAI API 키가 없어요 — 구독이 풀릴 때까지 보류해요 · 키는 설정 「음성 입력」의 OpenAI 키를 같이 써요",
+    "credits": "OpenAI 가 API 크레딧이 다 됐다고 알려 왔어요 — 구독이 풀릴 때까지 보류해요 · 크레딧을 사셨으면 설정 「음성 입력」에서 키를 다시 넣어 주세요",
+    "budget": "이 PC 의 지난 31일 GPT API 크레딧이 $100 에 닿았어요 — 31일 안의 쓴 돈이 빠지거나 구독이 풀릴 때까지 보류해요",
+    "ledger": "GPT API 장부(이 PC 의 셈)를 읽지 못해 보내지 않아요 — 구독이 풀릴 때까지 보류해요",
+    "auth": "OpenAI API 키가 맞지 않아요 — 구독이 풀릴 때까지 보류해요 · 설정 「음성 입력」에서 다시 넣어 주세요",
+    "permission": "OpenAI API 키의 권한이 모자라요 — 키를 만들 때 Responses(모델 쓰기)를 켜 주세요 · 구독이 풀릴 때까지 보류해요",
+    "parts": "GPT API 부품(openai-agents)이 이 PC 에 없어요 — 구독이 풀릴 때까지 보류해요 · 설치를 다시 하면 깔려요",
+    "busy": "GPT API 장부(이 PC 의 셈)를 다른 프로그램이 쥐고 있어 잠시 보류해요 — 곧 다시 해 봐요",
+    "clock": ("이 PC 의 시계가 GPT API 장부에 적힌 마지막 때보다 뒤로 가 있어요 — 구독이 풀릴 때까지 보류해요 · PC 의 날짜 · 시각을 맞춰 "
+              "주세요(맞으면 설정 「음성 입력」에서 키를 다시 넣어 주세요)")}
+API_WORDS = {"claude": API_OUT_WORDS, "codex": GPT_API_OUT_WORDS}
+API_ENGINES = {"codex": "codex-api"}    # 크레딧까지 쓰기의 API 길로 여는 엔진(없으면 같은 엔진을 API 키로 — Claude)
+API_BASES = {api: base for base, api in API_ENGINES.items()}
+# 1.33.0 다른 눈 검토 4: 장부에서 온 거절(OpenAI 의 크레딧 다 됨 · $100 · 장부를 못 읽음 · 못 쥠)은 장부가 비었고(이 PC 셈) 파일이
+# 바뀌었거나 이만큼 지나면 다시 해 본다 — 보내기 전의 장부 문이 막는 것이라 다시 해 봐도 돈이 들지 않는다
+GPT_LEDGER_KEYS = ("credits", "budget", "ledger", "busy", "clock")
+GPT_LEDGER_RETRY = 120.0
+
+
+def _base_engine(name: str) -> str:
+    """API 길 엔진(codex-api)은 그 구독 엔진(codex)으로 센다 — 역할 글 · 대체 · 구독 조회 · 화면 줄(1.33.0 다른 눈 검토 1 · 2)."""
+    return API_BASES.get(name, name)
+# 역할 모델 하나만 못 넘어가는 까닭(1.33.0 총괄 결정 ② — 다른 모델로 몰래 바꾸지 않는다) — 같은 엔진의 다른 역할은 그대로 넘어간다
+API_MODEL_WORDS = {"model": "역할 모델 「{model}」은 OpenAI API 에 없어요 — 역할 모델을 바꾸거나 구독이 풀릴 때까지 보류해요",
+                   "price": "역할 모델 「{model}」의 API 값을 몰라 보내지 않아요 — 역할 모델을 바꾸거나 구독이 풀릴 때까지 보류해요"}
 CODEX_ACCOUNT_INTERVAL = 30 * 60        # 모델 없이 계정을 다시 읽는 평소 간격(초)
 CODEX_ACCOUNT_BLOCKED_INTERVAL = 5 * 60  # 보류 · 멈춤이면 초기화권 등으로 풀렸는지 더 자주 읽는다
 MODELS_REFRESH_SECONDS = 15 * 60        # 모델이 빈 Claude 역할이 계정 기본 모델의 창에 막혔을 때 모델 목록을 다시 읽는 간격(12-03 전수 조사 N5)
@@ -136,7 +159,7 @@ LIMITS_SEEN_SKEW = 300.0
 # 만한 곳에서 알린다.
 UNTRACKED_NOTICE = 20_000
 UNTRACKED_KEY = "git:untracked"
-ENGINE_NAMES = {"claude": "Claude", "codex": "GPT"}
+ENGINE_NAMES = {"claude": "Claude", "codex": "GPT", "codex-api": "GPT API"}
 COMMON_FILE = "공통.md"                 # team/공통.md — 모든 역할의 지시문에 싣는 프로젝트 규칙(엔진 전용 CLAUDE.md · AGENTS.md 대신)
 INSTRUCTIONS_MAX = 60000                # 넘으면 기본 글만 「파일을 읽어라」로 줄인다. Custom 은 그대로 싣는다.
 LOGIN_START_WAIT = 5.0                  # 뜰 때 AI 로그인 확인을 기다리는 상한(초) — 넘으면 뜨고, 확인은 뒤에서 끝난다(1.21.0)
@@ -297,7 +320,7 @@ _WIKI_CODE = re.compile(r"<!--.*?-->|```.*?```|~~~.*?~~~|`[^`\n]*`", re.S)  # 12
 _WIKI_PATH_TOKEN = re.compile(r"[\w.\-/\\]*?\.[A-Za-z0-9]{1,8}(?![A-Za-z0-9]|\.[A-Za-z0-9])")
 _MODEL_NAME = re.compile(r"[A-Za-z0-9._\-\[\]:/]{1,80}")
 _COMMENT = re.compile(r"<!--.*?-->", re.S)
-_RANK = {"unknown": 0, "ok": 1, "credit": 2, "hold": 3, "stop": 4}
+_RANK = {"unknown": 0, "ok": 1, "hold": 2, "stop": 3}
 # 12-03 전수 조사 W19: 이 맡김 · 글을 위해 만든 위키관리자(_ensure_wiki_recipient) — 거절되면 되돌린다(_settles_wiki_recipient)
 _WIKI_MADE: contextvars.ContextVar = contextvars.ContextVar("gaf_wiki_made", default=None)
 
@@ -1237,14 +1260,17 @@ class Conductor(rea_host.ReaHost):
         self._limits: dict[str, dict[str, limits_mod.Limit]] = {}      # 엔진 → 창 → 관찰
         self._limit_shown: dict[str, tuple] = {}
         self._limit_gates: dict[str, tuple] = {}       # 엔진 → 창마다의 판정(모델마다의 창이 풀리면 보기가 그대로여도 깨운다)
-        # 1.31.0 크레딧까지 쓰기(Claude): API 로 못 넘어가는 까닭(API_OUT_WORDS 의 열쇠 — 잔액 부족 · 키가 틀림 · 키로 안 열림 · 키를
-        # 못 읽음) — 구독 창이 풀리거나 사람이 키를 다시 넣을 때까지 API 로 넘어가지 않는다(키 파일이 없는 것은 claudekey.has_key 로 본다)
-        self._api_out = ""
+        # 1.31.0 크레딧까지 쓰기: 엔진마다 API 로 못 넘어가는 까닭(API_WORDS[엔진] 의 열쇠 — 잔액 부족 · 키가 틀림 · 키로 안 열림 · 키를
+        # 못 읽음 · 1.33.0 권한 모자람) — 구독 창이 풀리거나 사람이 키를 다시 넣을 때까지 API 로 넘어가지 않는다(키가 없는 것은 _api_has_key)
+        self._api_out: dict[str, str] = {}
+        # 1.33.0: 역할 모델 하나만 API 로 못 넘어가는 까닭(엔진 → 모델 → API_MODEL_WORDS 의 열쇠) — 구독이 풀리거나 키를 다시 넣으면 지운다
+        self._api_models_out: dict[str, dict[str, str]] = {}
+        self._api_out_at: dict[str, tuple] = {}        # 장부에서 온 GPT 거절을 적은 때(장부 파일의 표 · 시각) — 다시 해 볼 때를 센다
+        # 두 번째 다른 눈 · 7: OpenAI 가 크레딧이 다 됐다고 한 때(monotonic) — 장부에 못 적었어도 이 지휘자는 GPT 의 API 길을 열지 않는다(구독이
+        # 풀려도 남는다). 세 번째 확인 1: 사람이 PC 화면에서 키를 다시 넣을 때(api_key_changed entered) · 31일 창에서 빠질 때(HOLD)만 푼다
+        self._gpt_stopped_at: float | None = None
+        self._gpt_spend_seen: tuple | None = None    # (장부 파일의 표, 본 시각, look()) — 문 · 화면이 부를 때마다 장부를 읽지 않게
         self._key_tag = claudekey.project_tag(self.paths.root)     # 이 프로젝트의 세션 키 파일 이름(접근 값 폴더 · 닫을 때 지운다)
-        # 1.31.0 크레딧까지 쓰기(GPT · 검토 3): 엔진마다 마지막으로 안 크레딧 잔액 — 잔액이 빠진 읽기가 기준을 지우지 않는다
-        self._credit_seen: dict[str, float] = {}
-        # 잔액이 늘었는데 모드를 못 내린 엔진 — 이 지휘자는 그 엔진의 크레딧을 더 쓰지 않는다(사람이 설정을 만지면 푼다)
-        self._credit_blocked: set[str] = set()
         self._accounts: dict[str, dict[str, str | None]] = {}
         self._account_read: set[str] = set()         # 세션에서 구독은 엔진마다 한 번만 읽는다.
         self._account_locks: dict[str, asyncio.Lock] = {}
@@ -3006,32 +3032,36 @@ class Conductor(rea_host.ReaHost):
         """처음 엔진이 보류 · 멈춤일 때만 쓸 수 있는 대체 엔진을 고른다. 모름이면 처음 값을 쓴다.
 
         1.31.0 크레딧까지 쓰기(검토 4 — 「구독사용료가 다소비되면 크레딧」 · 「결제는 막아주고」): 구독이 남은 동안은 크레딧을 쓰지 않는다.
-        차례: 처음 엔진의 구독 → 대체 엔진의 구독 → 처음 엔진의 크레딧(Claude 는 API 키 「api」 · GPT 는 계정 크레딧 「credit」) →
-        대체 엔진의 크레딧."""
-        if role.api:
-            role = replace(role, api=False)          # 고른 결과(w.role)가 다시 들어와도 판정은 역할 글의 값에서 한다
+        차례: 처음 엔진의 구독 → 대체 엔진의 구독 → 처음 엔진의 API 크레딧(「api」 — Claude 는 같은 엔진을 API 키로 · GPT 는 엔진
+        codex-api 로 · 1.33.0) → 대체 엔진의 API 크레딧."""
+        if role.api or role.engine in API_BASES:
+            # 고른 결과(w.role)가 다시 들어와도 판정은 역할 글의 값에서 한다(1.33.0: codex-api 는 codex 역할의 API 길이다 — 역할 글에
+            # 엔진을 codex-api 로 적어도 구독이 남은 동안 돈을 쓰지 않게 codex 로 본다)
+            role = replace(role, api=False, engine=API_BASES.get(role.engine, role.engine))
         fallback = role.fallback
         status, _ = self._limit_gate(role.engine, role.model)   # 모델마다의 창은 그 역할의 모델로 본다(2026-11-30)
         status = self._api_usable(status, role.engine, role.model)
-        if status not in ("hold", "stop", "api", "credit"):
+        if status not in ("hold", "stop", "api"):
             return role, ""
         engine = other = None
         if fallback:
-            name = fallback["engine"]
+            name = _base_engine(fallback["engine"])   # 대체를 codex-api 로 적어도 GPT 구독부터(다른 눈 검토 1)
             engine = self.engines.get(name)
             model = fallback.get("model", roles_mod.default_model(self.config, name))
             other = self._api_usable(self._limit_gate(name, model)[0], name, model)     # 대체 쪽은 대체 쪽의 모델로 본다
             if engine is None or not engine.available()[0]:
                 engine = other = None
-        if other is not None and other not in ("hold", "stop", "api", "credit"):
+        if other is not None and other not in ("hold", "stop", "api"):
             pass                                      # 대체 엔진의 구독이 남았다 — 크레딧보다 먼저
         elif status == "api":
-            # 구독 창이 보류 기준에 닿았고 대체 엔진도 쓸 수 없다 — 같은 엔진 · 모델을 사람이 넣은 API 키로 연다
-            return replace(role, api=True), self._api_reason(role)
-        elif status == "credit" or other not in ("api", "credit"):
-            return role, ""                           # GPT 는 계정 크레딧으로 잇는다 · 그 밖은 막힌 채로(대체도 막혔다)
+            # 구독 창이 보류 기준에 닿았고 대체 엔진도 쓸 수 없다 — 같은 모델을 사람이 넣은 API 키로 연다(GPT 는 엔진 codex-api)
+            return self._api_role(role), self._api_reason(role)
+        elif other != "api":
+            return role, ""                           # 막힌 채로(대체도 막혔다)
         effective = replace(role, engine=name, model=model, api=other == "api",
                             effort=fallback.get("effort", role.effort if role.effort in engine.efforts else None))
+        if effective.api:
+            effective = self._api_role(effective)
         view = self._limit_view(role.engine, role.model)
         original = ENGINE_NAMES.get(role.engine, role.engine)
         window = WINDOW_WORDS.get(view["window"], view["window"])
@@ -3046,11 +3076,49 @@ class Conductor(rea_host.ReaHost):
 
     def _api_usable(self, status: str, engine: str, model: str | None) -> str:
         """「api」(API 키로 넘어갈 수 있다)를 키 파일을 지금 읽을 수 있을 때만 남긴다(1.31.0 검토 2) — 못 읽으면 「키 없음」으로 적고
-        구독 창의 판정(보류 · 멈춤)으로 돌린다: 키 없이 연 세션을 API 세션으로 치지 않는다(닫힌 쪽으로)."""
-        if status != "api" or claudekey.read_key():
+        구독 창의 판정(보류 · 멈춤)으로 돌린다: 키 없이 연 세션을 API 세션으로 치지 않는다(닫힌 쪽으로).
+        1.33.0: 그 역할 모델이 API 로 못 넘어가면(값을 모름 · API 에 없음) 그 역할만 구독 창의 판정으로 돌린다."""
+        if status != "api":
             return status
-        self._api_spent("nokey")
-        return self._limit_gate(engine, model)[0]
+        if not self._api_key(engine):
+            self._api_spent("nokey", engine)
+        elif not self._api_model_out(engine, model):
+            return status
+        return self._limit_gate(engine, model, api=False)[0]
+
+    def _api_role(self, role: Role) -> Role:
+        """그 역할을 API 길로 여는 꼴(1.33.0): Claude 는 같은 엔진에 api=True · GPT 는 엔진 codex-api(세기가 받지 않으면 비운다)."""
+        name = API_ENGINES.get(role.engine)
+        if name is None:
+            return replace(role, api=True)
+        engine = self.engines.get(name)
+        effort = role.effort if engine is None or role.effort in engine.efforts else None
+        return replace(role, engine=name, api=True, effort=effort)
+
+    def _api_key(self, engine: str) -> str:
+        """그 엔진의 API 길에 쓸 키(값은 어디에도 적지 않는다). Claude 는 Claude Console 키 · GPT 는 사람이 「음성 입력」에 넣은 OpenAI
+        키(파일만 — 지휘자를 켠 환경의 OPENAI_API_KEY 는 쓰지 않는다: 사람이 화면에서 넣은 키로만 돈이 든다)."""
+        if engine == "codex":
+            return cloudvoice.read_key()
+        return claudekey.read_key() if engine == "claude" else ""
+
+    def _api_has_key(self, engine: str) -> bool:
+        if engine == "codex":
+            return bool(cloudvoice.read_key())
+        return engine == "claude" and claudekey.has_key()
+
+    def _api_model_out(self, engine: str, model: str | None) -> str:
+        """그 역할 모델이 API 로 못 넘어가는 까닭 열쇠(API_MODEL_WORDS) — 넘어갈 수 있으면 빈 글. GPT 만 본다: 값표에 없는 모델은
+        열지 않는다(돈을 셀 수 없다) · API 가 없다고 알린 모델(_api_models_out)."""
+        if engine != "codex":
+            return ""
+        name = model or gptapi_mod.DEFAULT_MODEL
+        try:
+            if openai_spend.rates(name) is None:
+                return "price"
+        except (KeyError, OSError, ValueError, TypeError):
+            return "price"
+        return self._api_models_out.get(engine, {}).get(name, "")
 
     @staticmethod
     def _engine_label(role: Role) -> str:
@@ -7204,7 +7272,7 @@ class Conductor(rea_host.ReaHost):
         from .locks import snapshot as lock_snapshot
 
         tools, tools_error = self.tools_view()
-        active_engines = {role.engine for role in self.roles.values() if not role.off}
+        active_engines = {_base_engine(role.engine) for role in self.roles.values() if not role.off}
         # 한도 줄(설정 「사용량」의 스위치가 서는 곳)은 대체(fallback)로만 쓰는 엔진도 싣는다 — 「끝까지 쓰기 켜짐 … 끄기: 설정 「사용량」」
         # 알림은 대체 엔진까지 보는데 줄이 없어 끌 단추가 없었다(1.19.0 다른 눈의 검수 M8). 계정 · 모델 칸은 전처럼 제 엔진만.
         engines = sorted(active_engines | set(self._limits) | (self._mode_engines() & set(self.engines)))
@@ -9383,7 +9451,7 @@ class Conductor(rea_host.ReaHost):
         previous_api = w.session_api                 # 1.31.0: 앞 세션을 API 키로 열었나(구독 ↔ API 전환을 알린다)
         role, reason = self._effective(primary)
         key_file = None
-        if role.api:
+        if role.api and role.engine == "claude":
             # 1.31.0 크레딧까지 쓰기(검토 1 · 2): 이 세션의 키 파일을 쓴다(도우미가 읽는다 · 닫을 때 지운다). 못 쓰면 API 로 열지 않는다 —
             # 「키 없음」으로 적고 다시 고른다(구독 창의 보류 · 멈춤 · 대체 엔진)
             close_old = w.key_file
@@ -9391,8 +9459,12 @@ class Conductor(rea_host.ReaHost):
             claudekey.close_session_key(close_old)
             key_file = claudekey.open_session_key(self._key_tag, secrets.token_hex(8))
             if key_file is None:
-                self._api_spent("nokey")
+                self._api_spent("nokey", "claude")
                 role, reason = self._effective(primary)
+        elif role.api and not self._api_key(API_BASES.get(role.engine, role.engine)):
+            # 1.33.0: 고른 사이 OpenAI 키를 지웠다 — 키 없이 열지 않고 다시 고른다
+            self._api_spent("nokey", API_BASES.get(role.engine, role.engine))
+            role, reason = self._effective(primary)
         w.role = self.roles[w.name] = role
         w.switch_reason = reason
         engine = self.engines.get(role.engine)
@@ -9422,8 +9494,12 @@ class Conductor(rea_host.ReaHost):
             came_back = role.engine == primary.engine
         # 12-03 전수 조사 L14(GPT 검토): 대체 설정을 지우거나 바꿔서 온 것은 설정 변경이다 · 주 엔진이 아직 보류 · 멈춤이면 한도가
         # 풀린 것이 아니라 대체를 못 써서 온 것이다(그 앞에는 둘 다 「사용량이 풀려」로 적었다)
-        came_back = (came_back and role.engine == primary.engine and isinstance(primary.fallback, dict)
-                     and primary.fallback.get("engine") == previous_engine)
+        # 1.33.0 다른 눈 검토 9: 크레딧까지 쓰기의 API 길(codex-api)에서 같은 구독 엔진으로 온 것도 복귀다
+        back_from = _base_engine(previous_engine) if isinstance(previous_engine, str) else previous_engine
+        came_back = (came_back and role.engine == primary.engine and (
+            (back_from == role.engine and back_from != previous_engine)
+            or (isinstance(primary.fallback, dict) and isinstance(primary.fallback.get("engine"), str)
+                and _base_engine(primary.fallback["engine"]) == back_from)))
         unusable = came_back and self._limit_gate(primary.engine, primary.model)[0] in ("hold", "stop")
         resume, reasons = (None, []) if fresh or switched else self._resume_decision(role)
         previous_id = (roles_mod.read_session(role) or {}).get("session_id")
@@ -9501,10 +9577,10 @@ class Conductor(rea_host.ReaHost):
             w.session_engine, w.session_primary = role.engine, primary.engine
             w.session_api = role.api
             w.key_file = key_file
-            if role.api and session.key_source != "apiKeyHelper":
+            if role.api and role.engine == "claude" and session.key_source != "apiKeyHelper":
                 # 1.31.0 두 번째 검토 1: 연 때의 계정 정보가 도우미 키가 아니다(밖의 인증 · 구독) — 첫 글을 보내기 전에 API 길을 막는다:
                 # 이 세션의 문(_session_gate)이 멈춤이 되어 _turn 이 엔진을 부르지 않고 글을 되돌린다(세션을 닫는다 · 구독이 풀릴 때까지 보류)
-                self._api_spent("unused")
+                self._api_spent("unused", "claude")
             w.outside_open = spec.outside_open
             w.session_dirs = tuple(spec.write_dirs)
             w.session_write = tuple(role.write)
@@ -9794,6 +9870,8 @@ class Conductor(rea_host.ReaHost):
         # 엔진이 도구로 붙여 주는 우리 명령의 이름(mcp__gaf__…) — 그 입력은 지휘자에 넘기는 글이지 명령이 아니다. 문이 글 속의
         # 낱말로 막지 않게 살피지 않고 지나게 한다(무엇을 해도 되는지는 handler 가 본다 — 역할은 send · team 만 받는다).
         own = self._own_tools(role)
+        # 1.33.0: 우리가 만든 실행기(GPT API 엔진)는 OS 샌드박스 없이 돈다 — 그 세션의 문은 아는 이름의 도구만 지나게 한다
+        strict = role.engine in API_BASES
 
         def scope_now() -> tuple:
             """이 세션의 문이 지금 볼 쓰기 범위. 열려 있는 동안은 일꾼이 쥔 지금의 범위다 — 거둔 승인 · 푼 짝은 열린 세션에서도 바로 빠진다
@@ -9814,7 +9892,8 @@ class Conductor(rea_host.ReaHost):
                     # 12-03 전수 조사 G7: REA 를 쥔 역할은 제 REA 작업 폴더를 읽는다 — Codex 의 훅 길(gate · gate_async)과 같게 rea 를 넘긴다
                     allowed, reason = await asyncio.to_thread(scope.check_tool, tool_name, tool_input, write=scope_now(),
                                                               root=self.paths.root, bash_deny=self.config.bash_deny,
-                                                              rea=w.name if self.rea_role(w.name) else None, cwd=cwd)
+                                                              rea=w.name if self.rea_role(w.name) else None, cwd=cwd,
+                                                              strict=strict)
                 except Exception as exc:  # noqa: BLE001 — 살피다 난 오류로 열어 주지 않는다(훅 쪽 gate() 와 같다)
                     allowed, reason = False, f"문: 살피다 오류가 났다({type(exc).__name__}) — 막는다"
             if not allowed:
@@ -9843,6 +9922,12 @@ class Conductor(rea_host.ReaHost):
         # 1.31.0 크레딧까지 쓰기(검토 1): API 키는 환경에 넣지 않는다 — 환경의 키는 CLI 가 자식 프로세스(Bash · 스크립트 · `claude -p`)에
         # 그대로 물려줘 문 밖에서 청구되고 대화 기록에 남는다. 그 세션의 키 파일을 읽는 도우미 명령만 설정(apiKeyHelper)으로 넘긴다
         helper = claudekey.helper_command(key_file) if role.api and role.engine == "claude" and key_file else None
+        extra: dict[str, Any] = {}
+        if role.engine in API_BASES:
+            # 1.33.0: OpenAI 키도 환경에 넣지 않는다 — 엔진만 받는다(자식 프로세스의 환경에서는 실행기가 빼고 · 값은 어디에도 적지 않는다).
+            # 대화 기록(SQLite)은 접근 값 폴더(세션이 읽지도 쓰지도 못한다)에 역할마다 하나 — 세션이 제 기록을 고쳐 다음 턴에 싣지 못하게
+            extra = {gptapi_mod.KEY: self._api_key(API_BASES[role.engine]),
+                     gptapi_mod.HISTORY: str(self._gpt_history(role.name))}
         try:
             folders, write_dirs = self._write_paths(role, announce=True)
             for folder, path in zip(folders, write_dirs):
@@ -9901,7 +9986,7 @@ class Conductor(rea_host.ReaHost):
             # 그 밖의 엔진의 세션은 셸 명령(`gaf …` · `SendMessage …`)을 친다. 남의 스킬 · MCP 는 어느 엔진도 싣지 않는다.
             tools=tools, skills=[], env=env,
             accept_peers=bool(role.peers and role.lead), deny_tools=deny, write_dirs=write_dirs, send_gate=send_gate,
-            api_key_helper=helper)
+            api_key_helper=helper, extra=extra)
 
     async def _quiet_close(self, session: EngineSession) -> None:
         try:
@@ -10193,12 +10278,12 @@ class Conductor(rea_host.ReaHost):
                 # 12-03 전수 조사 N1 · N4: 세션이 알린 모델은 그 세션의 문에만 쓴다(_session_model) — 다른 역할 · 새 대화의 판정에는
                 # 쓰지 않는다(그 앞에는 마지막 보고 하나가 목록과의 어긋남을 지워 문을 다시 열었다)
                 w.session_model_live = True
-            if w.session_api and data.get("key_source") != "apiKeyHelper":
+            if w.session_api and (w.session_engine or w.role.engine) == "claude" and data.get("key_source") != "apiKeyHelper":
                 # 1.31.0 크레딧까지 쓰기(검토 1): API 키로 열었는데 CLI 가 도우미 키를 쓰지 않는다(밖의 키 · 구독 로그인) — 이 턴을 멈추고
                 # 글을 되돌린다(_refused_before_work → 세션을 닫는다) · 구독이 풀릴 때까지 API 로 넘어가지 않는다(닫힌 쪽으로)
                 out.api_refused, out.stop = True, "api"
                 out.error = out.error or API_OUT_WORDS["unused"]
-                self._api_spent("unused")
+                self._api_spent("unused", "claude")
             if session_id and w.announced != session_id:      # 턴마다 다시 오므로 세션마다 한 번만 적는다
                 w.announced = session_id
                 self.store.emit("session.opened", role=w.name, engine=w.role.engine, model=w.session_model,
@@ -10258,9 +10343,22 @@ class Conductor(rea_host.ReaHost):
             self._on_limit(w.role.engine, data)
         elif kind == "api_refused":
             # 1.31.0: API 키 세션을 API 가 거절했다(잔액 부족 · 키가 틀림 · 막힘) — 구독 세션의 같은 오류는 한도 사건 · 오류가 맡는다
+            # 1.33.0(GPT API): 권한 모자람 · 이 PC 의 장부($100) · 역할 모델이 API 에 없음도 온다
             if w.session_api:
                 out.api_refused = True
-                self._api_spent("auth" if data.get("why") == "auth" else "credits")
+                engine = API_BASES.get(w.session_engine or w.role.engine, w.session_engine or w.role.engine)
+                why = data.get("why")
+                if why in ("model", "price") and engine == "codex":
+                    # 문(_api_model_out)이 보는 이름 — 열 때 엔진에 넘긴 모델 · 역할 모델 · 빈 값이면 GPT 기본(다른 눈 검토 6)
+                    model = w.session_spec_model or w.role.model or gptapi_mod.DEFAULT_MODEL
+                    self._api_models_out.setdefault(engine, {})[model] = why
+                    self._limit_changed(engine)
+                elif why in API_WORDS.get(engine, {}) and why not in ("nokey", "unused"):
+                    if why == "credits" and engine == "codex":
+                        self._gpt_stopped_at = time.monotonic()
+                    self._api_spent(why, engine)
+                else:
+                    self._api_spent("credits", engine)
         elif kind in ("compact", "peer_hold", "note"):
             self.store.emit(kind, role=w.name, task=w.task_id, data=dict(data))
             if kind == "compact":
@@ -12396,7 +12494,7 @@ class Conductor(rea_host.ReaHost):
         last_read = None
         while self._turned_on:
             now = self.clock()
-            interval = (CODEX_ACCOUNT_BLOCKED_INTERVAL if self._limit_view("codex")["status"] in ("hold", "stop", "credit")
+            interval = (CODEX_ACCOUNT_BLOCKED_INTERVAL if self._limit_view("codex")["status"] in ("hold", "stop")
                         else CODEX_ACCOUNT_INTERVAL)
             reset_due = last_read is not None and any(
                 reset is not None and last_read < reset <= now
@@ -12408,7 +12506,7 @@ class Conductor(rea_host.ReaHost):
             last_read = now
             try:
                 async with self._account_locks.setdefault("codex", asyncio.Lock()):
-                    role = next((role for role in self.roles.values() if role.engine == "codex" and not role.off), None)
+                    role = self._codex_account_role()
                     engine = self.engines.get("codex")
                     session = next((w.session for w in self._workers.values()
                                     if w.session is not None and w.role.engine == "codex"), None)
@@ -12429,10 +12527,15 @@ class Conductor(rea_host.ReaHost):
             except Exception:  # noqa: BLE001 — 조회 실패는 조용히 넘기고 다음 간격에 다시 읽는다.
                 pass
 
+    def _codex_account_role(self) -> Role | None:
+        """Codex 구독 조회에 쓸 켜진 역할 — 크레딧까지 쓰기의 API 길(codex-api)로 옮겨 앉은 역할도 센다(1.33.0 다른 눈 검토 2: 그 역할을
+        빼면 조회가 멈춰 이른 리셋(초기화권)을 못 보고 돈이 드는 길을 리셋 시각까지 썼다)."""
+        return next((role for role in self.roles.values() if _base_engine(role.engine) == "codex" and not role.off), None)
+
     def _ensure_account_loop(self) -> None:
         """나중에 켠 Codex 역할도 하나의 조회 고리를 쓴다."""
         if (self._turned_on and (self._account_task is None or self._account_task.done())
-                and any(role.engine == "codex" and not role.off for role in self.roles.values())):
+                and self._codex_account_role() is not None):
             self._account_task = asyncio.create_task(self._account_loop(), name="gaf-codex-account")
 
     async def _read_claude_account(self, refresh: bool = False) -> None:
@@ -12659,10 +12762,8 @@ class Conductor(rea_host.ReaHost):
 
     def _on_limit(self, engine: str, data: dict[str, Any]) -> None:
         now = self.clock()
-        before = self._credit(engine)
         main = limits_mod.from_event(data, now, engine)
-        if self._observe(main):
-            self._credit_raised(engine, before, main)
+        self._observe(main)
         windows = data.get("windows")
         if isinstance(windows, dict):
             for name, detail in windows.items():
@@ -12686,53 +12787,9 @@ class Conductor(rea_host.ReaHost):
         return (float(marks.get(f"{engine}_hold_pct", marks["claude_hold_pct"])),
                 float(marks.get(f"{engine}_stop_pct", marks["claude_stop_pct"])))
 
-    def _credit(self, engine: str) -> limits_mod.Limit | None:
-        """그 엔진의 계정 크레딧을 알린 가장 새 관찰(1.31.0 — 크레딧 칸은 큰 창 관찰에만 실린다). 없으면 None(모름)."""
-        rows = [limit for limit in self._limits.get(engine, {}).values() if limit.credits is not None]
-        return max(rows, key=lambda limit: limit.observed_at or 0.0) if rows else None
-
-    def _credit_carries(self, limit: limits_mod.Limit) -> bool:
-        """크레딧까지 쓰기(계정 크레딧 길 — GPT)에서 이 창의 멈춤을 크레딧이 잇는가. 신호가 없으면(모름) 잇지 않는다(full 처럼 멈춘다)."""
-        if (limits_mod.CREDIT_PATHS.get(limit.engine) != "account" or limits_mod.mode(limit.engine) != "credits"
-                or limit.window == "overage" or limit.engine in self._credit_blocked):
-            return False
-        credit = self._credit(limit.engine)
-        return credit is not None and credit.credits in ("usable", "using")
-
-    def _credit_raised(self, engine: str, before: limits_mod.Limit | None, now: limits_mod.Limit) -> None:
-        """1.31.0 결제 막기: 크레딧까지 쓰기인데 GPT 크레딧 잔액이 앞서 본 값보다 늘었다(자동 충전일 수 있다) — 끝까지 쓰기로 내리고 알린다.
-        올리는 것은 여전히 사람만이다(limits.lower_mode 는 내리기만 한다)."""
-        if limits_mod.CREDIT_PATHS.get(engine) != "account":
-            return
-        new = limits_mod.amount(now.credit_balance) if now.credit_balance is not None else None
-        if new is None:
-            return                                    # 잔액을 못 읽은 관찰(null · 칸 없음)은 기준을 지우지 않는다(검토 3)
-        # 앞 잔액은 마지막으로 안 값 — 이 지휘자가 본 것이 없으면 켤 때 이은 관찰(앞 지휘자 · 공유 파일)의 것
-        old = self._credit_seen.get(engine)
-        if old is None and before is not None and before.credit_balance is not None:
-            old = limits_mod.amount(before.credit_balance)
-        self._credit_seen[engine] = new
-        if old is None or new <= old or limits_mod.mode(engine) != "credits":
-            return
-        try:
-            lowered: bool | None = limits_mod.lower_mode(engine)
-        except OSError:
-            lowered = None
-        if lowered:
-            self._notice(f"{CREDIT_RAISED_NOTICE}{engine}", "warn", CREDIT_RAISED)
-            self.store.emit("limit.mode", engine=engine, data={"from": "credits", "to": "full", "why": "credit-raised"})
-        elif lowered is None:
-            # 모드 파일을 못 바꿨다(검토 3) — 그래도 알리고, 이 지휘자는 그 엔진의 크레딧을 더 쓰지 않는다(끝까지 쓰기처럼 멈춘다).
-            # 사람이 설정을 만지면(limit_mode_changed) 푼다
-            self._credit_blocked.add(engine)
-            self._notice(f"{CREDIT_RAISED_NOTICE}{engine}", "warn", CREDIT_RAISED_FAILED)
-            self.store.emit("limit.mode", engine=engine, data={"from": "credits", "to": "credits", "why": "credit-raised-unsaved"})
-            self._limit_changed(engine)
-
     def _judge(self, limit: limits_mod.Limit, now: float, *, stale: bool = True) -> str:
-        """창 하나의 판정. 크레딧까지 쓰기(계정 크레딧 길)에서 크레딧이 잇는 멈춤은 「credit」(새 일을 막지 않는다 · 1.31.0)."""
-        status = self._judge_window(limit, now, stale=stale)
-        return "credit" if status == "stop" and self._credit_carries(limit) else status
+        """창 하나의 판정(1.33.0 — 1.31.0 의 GPT 계정 크레딧 「credit」 판정을 뺐다)."""
+        return self._judge_window(limit, now, stale=stale)
 
     def _judge_window(self, limit: limits_mod.Limit, now: float, *, stale: bool = True) -> str:
         """stale=False 면 낡음(STALE_SECONDS)을 보지 않는다 — 판정이 낡음만으로 바뀌었는지 가릴 때(12-03 전수 조사 L10)."""
@@ -12741,8 +12798,8 @@ class Conductor(rea_host.ReaHost):
             return "unknown"                              # 창이 새로 시작됐다 — 옛 값은 버린다
         hold, stop = self._marks(limit.engine)
         mode = limits_mod.mode(limit.engine)
-        # 크레딧까지 쓰기: GPT(계정 크레딧)는 100% 까지 끝까지 쓰기와 같다 · Claude(API 키)는 아껴 쓰기의 기준(보류 기준에서 API 로 넘어간다)
-        full = mode == "full" or (mode == "credits" and limits_mod.CREDIT_PATHS.get(limit.engine) == "account")
+        # 크레딧까지 쓰기는 아껴 쓰기의 기준이다 — 보류 기준에서 API 길로 넘어간다(Claude 는 API 키 · GPT 는 codex-api)
+        full = mode == "full"
         # 끝까지 쓰기(1.18.0 — 이 PC 에 사람이 정한다): 보류가 없다 · 멈춤 기준 · 거절에서 멈춘다
         base = limits_mod.judge(limit, stop if full else hold, stop)
         if resets is not None and (base in ("hold", "stop")
@@ -12817,7 +12874,8 @@ class Conductor(rea_host.ReaHost):
             if unused or not limits_mod.gates(limit, model):
                 continue
             if for_notice and limits_mod.per_model(limit.window, engine) and not any(
-                    not role.off and role.engine == engine and limits_mod.gates(limit, self._gate_model(engine, role.model))
+                    not role.off and _base_engine(role.engine) == engine
+                    and limits_mod.gates(limit, self._gate_model(engine, role.model))
                     for role in self.roles.values()):
                 continue
             status = self._judge(limit, now, stale=stale)
@@ -12835,109 +12893,210 @@ class Conductor(rea_host.ReaHost):
                 details.append({"window": name, "label": WINDOW_WORDS.get(name, name), "pct": item.pct,
                                 "status": self._judge(item, now, stale=stale), "who": f"{who} 쓰는 역할" if who else None})
             marks["windows_detail"] = details
-        marks.update(self._credit_marks(engine))
         if best is None:
             return {"window": "seven_day", "pct": None, "status": "unknown", "resets_at": None,
                     "observed_at": None, "source": "unknown", "windows": windows, "label": WINDOW_WORDS["seven_day"], "who": None,
-                    **marks, **self._api_marks(engine, "unknown")}
+                    **marks, **self._api_marks(engine, "unknown", model)}
         _, limit, status = best
         who = WINDOW_WHO.get(limit.window) if limits_mod.per_model(limit.window, engine) else None
         return {"window": limit.window, "pct": limit.pct, "status": status, "resets_at": limit.resets_at,
                 "observed_at": self._iso(limit.observed_at) if limit.observed_at is not None else None,
                 "source": limit.source, "windows": windows,
                 "label": WINDOW_WORDS.get(limit.window, limit.window), "who": f"{who} 쓰는 역할" if who else None, **marks,
-                **self._api_marks(engine, status)}
+                **self._api_marks(engine, status, model)}
 
-    def _credit_marks(self, engine: str) -> dict[str, Any]:
-        """화면이 그릴 계정 크레딧(GPT · 1.31.0): 상태 · 잔액 글(엔진이 준 그대로). 그 길이 아닌 엔진은 빈 dict."""
-        if limits_mod.CREDIT_PATHS.get(engine) != "account":
-            return {}
-        credit = self._credit(engine)
-        return {"credit": None if credit is None else {"state": credit.credits, "balance": credit.credit_balance,
-                                                       "reason": credit.credit_reason}}
+    def _api_ready(self, engine: str = "claude") -> bool:
+        """크레딧까지 쓰기의 API 길을 지금 쓸 수 있나 — 모드가 credits · 사람이 넣은 키가 있다 · 거절되지 않았다(GPT 는 장부도)."""
+        return limits_mod.mode(engine) == "credits" and not self._api_out_reason(engine)
 
-    def _api_ready(self) -> bool:
-        """크레딧까지 쓰기의 Claude 쪽을 지금 쓸 수 있나 — 모드가 credits · 사람이 넣은 키가 있다 · 잔액 부족으로 거절되지 않았다."""
-        return limits_mod.mode("claude") == "credits" and claudekey.has_key() and not self._api_out_now()
-
-    def _api_out_now(self) -> str:
+    def _api_out_now(self, engine: str = "claude") -> str:
         """API 로 못 넘어가는 까닭(_api_out). 「키 없음」은 키 파일을 다시 읽을 수 있게 되면 지운다(두 번째 검토 3 — 한 번 못 읽은 것이
         구독 리셋 · 키 다시 넣기까지 막지 않게)."""
-        if self._api_out == "nokey" and claudekey.read_key():
-            self._api_out = ""
+        why = self._api_out.get(engine, "")
+        if (why == "nokey" and self._api_key(engine)) or (engine == "codex" and why in GPT_LEDGER_KEYS and self._gpt_retry_due()):
+            self._api_out.pop(engine, None)
+            self._api_out_at.pop(engine, None)
+            why = ""
             # 알림 · 화면 · 기다리는 줄은 _limit_changed 가 맞춘다 — 판정을 세는 중(보기 · 문)에 부르지 않고 바로 뒤에 돌린다
             with contextlib.suppress(RuntimeError):
-                asyncio.get_running_loop().call_soon(self._limit_changed, "claude")
-        return self._api_out
+                asyncio.get_running_loop().call_soon(self._limit_changed, engine)
+        return why
 
-    def _api_out_reason(self) -> str:
-        """API 로 넘어가지 못하는 까닭 낱말(off · API_OUT_WORDS 의 열쇠: nokey · credits · auth · unused) — 쓸 수 있으면 빈 글."""
-        if limits_mod.mode("claude") != "credits":
+    def _api_out_reason(self, engine: str = "claude") -> str:
+        """API 로 넘어가지 못하는 까닭 낱말(off · API_WORDS[엔진] 의 열쇠) — 쓸 수 있으면 빈 글.
+        1.33.0(GPT): 이 PC 의 장부가 닫혔으면(멈춤 · $100 · 못 읽음) 「credits」 · 「budget」 · 「ledger」."""
+        if limits_mod.mode(engine) != "credits" or engine not in API_WORDS:
             return "off"
-        if not claudekey.has_key():
+        if not self._api_has_key(engine):
             return "nokey"
-        why = self._api_out_now()
-        return why if why in API_OUT_WORDS else ""
+        if engine in API_ENGINES:
+            api_engine = self.engines.get(API_ENGINES[engine])
+            if api_engine is None or not api_engine.available()[0]:
+                return "parts"
+        why = self._api_out_now(engine)
+        if not why and engine == "codex":
+            why = self._gpt_stop_out() or self._gpt_ledger_out()
+        return why if why in API_WORDS[engine] else ""
 
-    def _api_marks(self, engine: str, status: str) -> dict[str, Any]:
-        """화면이 그릴 Claude 의 API 크레딧 길(1.31.0): api = 지금 API 키로 이어 가는 중 · api_out = 넘어가야 하는데 못 가는 까닭 ·
-        api_key = 사람이 키를 넣었나(값은 싣지 않는다)."""
-        if limits_mod.CREDIT_PATHS.get(engine) != "api":
+    def _gpt_ledger(self) -> openai_spend.Ledger:
+        return openai_spend.Ledger()
+
+    def _gpt_stamp(self, ledger: openai_spend.Ledger | None = None) -> tuple:
+        """장부 파일의 표(자리 · 수정 시각 · 크기) — 바뀌었나만 본다."""
+        ledger = ledger or self._gpt_ledger()
+        try:
+            info = ledger.path.stat()
+            return (str(ledger.path), info.st_mtime_ns, info.st_size)
+        except OSError:
+            return (str(ledger.path), None, None)
+
+    def _gpt_retry_due(self) -> bool:
+        """장부에서 온 GPT 거절(GPT_LEDGER_KEYS)을 다시 해 볼 때인가 — 장부가 지금 비었고(이 PC 셈 · 멈춤 · 깨짐 없음) 거절 뒤 장부 파일이
+        바뀌었거나 GPT_LEDGER_RETRY 초가 지났다(1.33.0 다른 눈 검토 4)."""
+        look = self._gpt_spend()
+        if look.get("broken") or look.get("why"):
+            return False
+        stamp, at = self._api_out_at.get("codex", (None, 0.0))
+        return self._gpt_stamp() != stamp or time.monotonic() - at >= GPT_LEDGER_RETRY
+
+    def _gpt_spend(self) -> dict[str, Any]:
+        """이 PC 의 GPT API 장부를 잠그지 않고 본 값(openai_spend.Ledger.look) — 파일의 표가 그대로면 30초까지 다시 읽지 않는다(문 · 화면이
+        자주 부른다). 보낼지의 마지막 판정은 엔진의 전송층(미리 잡기)이 잠근 채 한다."""
+        ledger = self._gpt_ledger()
+        stamp = self._gpt_stamp(ledger)
+        now = time.monotonic()
+        seen = self._gpt_spend_seen
+        if seen is not None and seen[0] == stamp and now - seen[1] < 30:
+            return dict(seen[2])
+        look = ledger.look()
+        self._gpt_spend_seen = (stamp, now, look)
+        return dict(look)
+
+    def _gpt_stop_out(self) -> str:
+        """이 지휘자가 쥔 GPT 멈춤(OpenAI 가 크레딧이 다 됐다고 했다) — 「credits」 · 풀렸으면 빈 글."""
+        at = self._gpt_stopped_at
+        if at is None:
+            return ""
+        if time.monotonic() - at >= openai_spend.HOLD.total_seconds():       # 장부의 멈춤과 같이 31일 창에서 빠졌다
+            self._gpt_stopped_at = None
+            return ""
+        return "credits"
+
+    def _gpt_ledger_out(self) -> str:
+        look = self._gpt_spend()
+        if look.get("broken"):
+            return "ledger"
+        if look.get("stopped"):
+            return "credits"
+        why = openai_spend.why_key(look.get("why") or "")
+        return why if why in ("budget", "busy", "clock") else ("budget" if why else "")
+
+    def _gpt_history(self, role: str) -> Path:
+        """GPT API 역할의 대화 기록(SQLite) — 접근 값 폴더의 이 프로젝트 칸 · 역할마다 하나."""
+        digest = hashlib.sha256(role.encode("utf-8")).hexdigest()[:16]
+        folder = run_dir() / "gpt-api" / self._key_tag
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder / f"{digest}.sqlite"
+
+    def _api_marks(self, engine: str, status: str, model: str | None = None) -> dict[str, Any]:
+        """화면이 그릴 API 크레딧 길(1.31.0): api = 지금 API 키로 이어 가는 중 · api_out = 넘어가야 하는데 못 가는 까닭 ·
+        api_key = 사람이 키를 넣었나(값은 싣지 않는다). 1.33.0 GPT: api_spend = 이 PC 의 장부(지난 31일 쓴 돈 · 미리 잡은 돈 · 한도)."""
+        if limits_mod.CREDIT_PATHS.get(engine) != "api" or engine not in API_WORDS:
             return {}
         credits = limits_mod.mode(engine) == "credits"
         blocked = credits and status in ("hold", "stop")
-        why = self._api_out_reason() if blocked else ""
-        return {"api": blocked and not why, "api_out": why or None, "api_key": claudekey.has_key()}
+        why = self._api_out_reason(engine) if blocked else ""
+        model_why, shown = "", model
+        if blocked and not why and model is not None:
+            model_why = self._api_model_out(engine, model)
+        elif blocked and not why:
+            # 1.33.0 다른 눈 검토 5: 엔진 전체의 보기(사용량 줄 · 알림)는 이 엔진을 쓰는 켜진 역할의 모델이 모두 못 넘어가면
+            # 「API 로 이어 가는 중」이라 하지 않는다 — 넘어갈 역할이 하나라도 있으면 이어 가는 중이다
+            held = [(each, self._api_model_out(engine, each)) for each in self._engine_models(engine)]
+            if held and all(reason for _, reason in held):
+                shown, model_why = held[0]
+        marks: dict[str, Any] = {"api": blocked and not why and not model_why, "api_out": why or None,
+                                 "api_key": self._api_has_key(engine)}
+        if model_why:
+            marks["api_model_out"] = API_MODEL_WORDS[model_why].format(model=shown or gptapi_mod.DEFAULT_MODEL)
+        if engine == "codex" and credits:            # 장부는 크레딧까지 쓰기일 때만 싣는다(그 밖에는 돈이 드는 길이 닫혀 있다)
+            look = self._gpt_spend()
+            marks["api_spend"] = ({"broken": True, "limit": look.get("limit")} if look.get("broken") else
+                                  {key: look.get(key) for key in ("spent", "reserved", "limit", "window_days")})
+        return marks
+
+    def _engine_models(self, engine: str) -> list[str | None]:
+        """이 엔진을 쓰는 켜진 역할(역할 글 · 대체)의 모델 — 빈 모델은 None(엔진 기본)."""
+        models: list[str | None] = []
+        for name, role in self.roles.items():
+            worker = self._workers.get(name)
+            each = worker.role_file if worker is not None and worker.role_file is not None else role
+            if each.off:
+                continue
+            if _base_engine(each.engine) == engine:
+                models.append(each.model or None)
+            elif isinstance(each.fallback, dict) and _base_engine(str(each.fallback.get("engine"))) == engine:
+                models.append(each.fallback.get("model", roles_mod.default_model(self.config, engine)) or None)
+        return list(dict.fromkeys(models))
 
     def _api_reason(self, role: Role) -> str:
         """구독에서 API 키로 넘어간 까닭 한 줄(역할의 대화 · 바뀜 사건)."""
-        view = self._limit_view("claude", role.model)
+        view = self._limit_view(role.engine, role.model)
         window = WINDOW_WORDS.get(view["window"], view["window"])
         pct = "?" if view["pct"] is None else f"{view['pct']:g}"
+        if role.engine == "codex":
+            return f"GPT {window} {pct}% — OpenAI API 크레딧으로 바꿨어요(이 PC 의 지난 31일 $100 까지) · 리셋되면 구독으로 돌아와요"
         return f"Claude {window} {pct}% — API 크레딧(Claude Console)으로 바꿨어요 · 리셋되면 구독으로 돌아와요"
 
-    def _api_spent(self, why: str) -> None:
-        """API 키 길을 쓸 수 없다(1.31.0 — 잔액 부족 · 키가 틀림 · 키로 안 열림 · 키를 못 읽음) — 구독이 풀리거나 사람이 키를 다시 넣을
-        때까지 API 로 넘어가지 않는다."""
-        if self._api_out == why:
+    def _api_spent(self, why: str, engine: str = "claude") -> None:
+        """API 키 길을 쓸 수 없다(1.31.0 — 잔액 부족 · 키가 틀림 · 키로 안 열림 · 키를 못 읽음 · 1.33.0 권한 · 장부) — 구독이 풀리거나
+        사람이 키를 다시 넣을 때까지 API 로 넘어가지 않는다."""
+        if self._api_out.get(engine) == why:
             return
-        self._api_out = why
-        self._limit_changed("claude")
+        self._api_out[engine] = why
+        if engine == "codex" and why in GPT_LEDGER_KEYS:
+            self._api_out_at[engine] = (self._gpt_stamp(), time.monotonic())
+        self._limit_changed(engine)
         self._poke()
         self._touch()
 
-    def api_key_changed(self) -> None:
-        """사람이 화면에서 Claude API 키를 넣거나 지웠다(gaf/server.py) — 거절 표시를 풀고 문을 바로 다시 본다."""
-        self._api_out = ""
-        self._limit_changed("claude")
+    def api_key_changed(self, engine: str = "claude", *, entered: bool = False) -> None:
+        """사람이 화면에서 API 키를 넣거나 지웠다(gaf/server.py — Claude 키 · 1.33.0 OpenAI 키) — 거절 표시를 풀고 문을 바로 다시 본다.
+        entered: 사람이 PC 화면에서 OpenAI 키를 다시 넣었다 — 그때만 OpenAI 의 「크레딧 다 됨」 멈춤(메모리)을 푼다(세 번째 확인 1 · 키
+        지우기는 풀지 않는다)."""
+        self._api_out.pop(engine, None)
+        self._api_out_at.pop(engine, None)
+        self._api_models_out.pop(engine, None)
+        if engine == "codex":
+            if entered:
+                self._gpt_stopped_at = None
+            self._gpt_spend_seen = None                   # 장부의 멈춤을 푼 뒤(서버) 다시 읽는다
+        self._limit_changed(engine)
         self._poke()
         self._touch()
 
     @staticmethod
     def _past_hold(view: dict[str, Any]) -> bool:
-        """끝까지 쓰기(또는 GPT 의 크레딧까지 쓰기 — 100% 까지는 같다)로 보류 기준을 넘어 일하는 중인가(막지 않는다 — 알림은 정보로)."""
-        # Claude 의 크레딧까지 쓰기는 아껴 쓰기의 기준으로 판정해(보류 기준에서 API 로 넘어간다) 여기 들지 않는다
-        return (view.get("mode") in ("full", "credits") and view["status"] == "ok" and view["pct"] is not None
+        """끝까지 쓰기로 보류 기준을 넘어 일하는 중인가(막지 않는다 — 알림은 정보로)."""
+        # 크레딧까지 쓰기는 아껴 쓰기의 기준으로 판정해(보류 기준에서 API 로 넘어간다) 여기 들지 않는다
+        return (view.get("mode") == "full" and view["status"] == "ok" and view["pct"] is not None
                 and view["pct"] >= view["hold_pct"])
 
     def _limit_text(self, engine: str, view: dict[str, Any]) -> str:
         window = WINDOW_WORDS.get(view["window"], view["window"])
         pct = "?" if view["pct"] is None else f"{view['pct']:g}"
         who = view.get("who")                         # 모델마다의 창이면 누구의 일이 막히는지 밝힌다(2026-11-30)
-        credit = view.get("credit") or {}
         if view.get("api"):                           # 1.31.0: 구독이 보류 기준에 닿아 API 키로 이어 간다(막지 않는다)
             tail = "API 크레딧으로 이어 가요 · 크레딧이 떨어지면 보류해요"
-        elif view["status"] == "credit":              # 1.31.0: 한도 뒤 계정 크레딧으로 이어 간다(막지 않는다)
-            tail = "크레딧으로 이어 가요 · 크레딧이 떨어지면 멈춰요"
+            spend = view.get("api_spend") or {}
+            if type(spend.get("spent")) in (int, float) and type(spend.get("limit")) in (int, float):
+                tail += "(" + openai_spend.spent_words(spend) + ")"
         elif view["status"] == "hold":
             tail = f"{who}의 새 일을 보류해요" if who else "새 일을 보류해요"
         elif view["status"] == "ok":                  # 끝까지 쓰기로 보류 기준을 넘었다(_past_hold) — 막지 않는다는 것을 밝힌다
-            tail = (f"크레딧까지 쓰기로 계속해요({view['stop_pct']:g}% 뒤 크레딧으로 이어 가요)" if view.get("mode") == "credits"
-                    else f"끝까지 쓰기로 계속해요({view['stop_pct']:g}% 에서 멈춰요)")
+            tail = f"끝까지 쓰기로 계속해요({view['stop_pct']:g}% 에서 멈춰요)"
         else:
             tail = f"{who}은 리셋까지 멈춰요" if who else "리셋까지 멈춰요"
-            if view.get("mode") == "credits" and "credit" in view:          # 크레딧까지 쓰기인데 멈췄다 — 그 까닭
-                tail = ("크레딧이 떨어져 " if credit.get("state") == "out" else "크레딧을 쓸 수 있다는 신호가 없어 ") + tail
         reset = ""
         moment = self._reset_time(view["resets_at"])
         if moment is not None:
@@ -12948,22 +13107,30 @@ class Conductor(rea_host.ReaHost):
     def _limit_gate(self, engine: str, model: str | None = None, *, api: bool | None = None) -> tuple[str, str]:
         """그 엔진 · 모델의 새 일 문(보류 · 멈춤)과 기다리는 줄의 글. 역할은 제 모델을 넘긴다.
 
-        1.31.0 크레딧까지 쓰기(Claude — API 키 길): api=None(새 일 · 새 세션을 고를 때)이면 구독 창이 보류 · 멈춤이어도 API 키로 넘어갈 수
+        1.31.0 크레딧까지 쓰기(API 키 길): api=None(새 일 · 새 세션을 고를 때)이면 구독 창이 보류 · 멈춤이어도 API 키로 넘어갈 수
         있으면 「api」(막지 않는다 — _effective 가 그 세션을 키로 연다). api=True(API 키로 연 세션)는 구독 창을 보지 않고 API 길만 본다 —
         쓸 수 없으면(키 없음 · 잔액 부족 · 모드를 끔) 「stop」(보내지 않는다 · 다음 경계에서 구독으로 다시 연다). api=False(구독으로 연 세션)는
-        구독 창 그대로다. 크레딧까지 쓰기의 GPT 쪽(계정 크레딧)은 판정(_judge)이 「credit」으로 열어 둔다."""
-        if limits_mod.CREDIT_PATHS.get(engine) == "api":
+        구독 창 그대로다. 1.33.0: GPT 의 API 길 엔진(codex-api)은 codex 의 API 길(api=True)로 본다 — 장부 · OpenAI 키 · 역할 모델."""
+        if engine in API_BASES:
+            engine, api = API_BASES[engine], True
+        words = API_WORDS.get(engine, {})
+        if limits_mod.CREDIT_PATHS.get(engine) == "api" and words:
             if api:
-                why = self._api_out_reason()
+                why = self._api_out_reason(engine)
                 if not why:
-                    return "ok", ""
-                return "stop", ("크레딧까지 쓰기가 꺼져 API 키 세션을 닫아요" if why == "off" else API_OUT_WORDS[why])
+                    model_why = self._api_model_out(engine, model)
+                    if not model_why:
+                        return "ok", ""
+                    return "stop", API_MODEL_WORDS[model_why].format(model=model or gptapi_mod.DEFAULT_MODEL)
+                return "stop", ("크레딧까지 쓰기가 꺼져 API 키 세션을 닫아요" if why == "off" else words[why])
             if api is None and limits_mod.mode(engine) == "credits":
                 view = self._limit_view(engine, model)
                 if view["status"] in ("hold", "stop") and view.get("api"):
                     return "api", ""
-                if view["status"] in ("hold", "stop") and view.get("api_out") in API_OUT_WORDS:
-                    return view["status"], API_OUT_WORDS[view["api_out"]]     # 기다리는 까닭은 API 로 못 넘어간 까닭(키 없음 · 잔액 부족)
+                if view["status"] in ("hold", "stop") and view.get("api_out") in words:
+                    return view["status"], words[view["api_out"]]     # 기다리는 까닭은 API 로 못 넘어간 까닭(키 없음 · 잔액 부족)
+                if view["status"] in ("hold", "stop") and view.get("api_model_out"):
+                    return view["status"], view["api_model_out"]
         view = self._limit_view(engine, model)
         if view["status"] in ("hold", "stop"):
             return view["status"], self._limit_text(engine, view)
@@ -12985,10 +13152,14 @@ class Conductor(rea_host.ReaHost):
         # 한도 모드(1.18.0)도 같이 쥔다 — 판정이 그대로인 자리(보류 기준 아래)에서 바뀌어도 상태를 새로 써 화면의 스위치가 따른다.
         # 다른 프로젝트의 지휘자가 바꾼 것은 주기 점검(check_once)이 이 함수를 불러 알아챈다 — 다시 켜지 않아도 된다.
         now = self.clock()
-        api_path = limits_mod.CREDIT_PATHS.get(engine) == "api"
-        if api_path and self._api_out and steady["status"] not in ("hold", "stop"):
-            self._api_out = ""                        # 1.31.0: 구독이 풀렸다 — 다음에 막히면 API 키를 다시 해 본다
-        gates = (limits_mod.mode(engine), self._api_out_reason() if api_path else None,
+        api_path = limits_mod.CREDIT_PATHS.get(engine) == "api" and engine in API_WORDS
+        if api_path and steady["status"] not in ("hold", "stop"):
+            # 1.31.0: 구독이 풀렸다 — 다음에 막히면 API 키를 다시 해 본다(1.33.0: API 에 없다던 역할 모델도)
+            self._api_out.pop(engine, None)
+            self._api_out_at.pop(engine, None)
+            self._api_models_out.pop(engine, None)
+        gates = (limits_mod.mode(engine), self._api_out_reason(engine) if api_path else None,
+                 tuple(sorted(self._api_models_out.get(engine, {}).items())),
                  tuple(sorted((name, self._judge(item, now, stale=False)) for name, item in self._limits.get(engine, {}).items())))
         notice_view = self._limit_view(engine, for_notice=True)
         self._mode_notice(engine, notice_view)        # 끝까지 쓰기의 한 줄은 판정이 그대로여도 모드 · 사용률을 따라 고친다
@@ -12998,10 +13169,11 @@ class Conductor(rea_host.ReaHost):
         else:                                         # 끝까지 쓰기로 보류 기준을 넘은 것(_past_hold) · 크레딧으로 이어 가는 것은 모드의 한 줄이 싣는다
             self._clear_notice(f"limit:{engine}")
         if api_path:                                  # 1.31.0: API 로 넘어가야 하는데 못 간다 — 키가 없거나 잔액이 떨어졌다
-            if notice_view.get("api_out") in API_OUT_WORDS:
-                self._notice(API_OUT_NOTICE, "warn", API_OUT_WORDS[notice_view["api_out"]])
+            key = f"api-out:{engine}"                 # API_OUT_NOTICE 는 Claude 의 것
+            if notice_view.get("api_out") in API_WORDS[engine]:
+                self._notice(key, "warn", API_WORDS[engine][notice_view["api_out"]])
             else:
-                self._clear_notice(API_OUT_NOTICE)
+                self._clear_notice(key)
         if engine == "claude":
             self._refresh_models_if_blocked()         # 12-03 전수 조사 N5: 막히는 때 목록을 다시 읽으러 간다
         if self._limit_shown.get(engine) == shown:
@@ -13021,7 +13193,6 @@ class Conductor(rea_host.ReaHost):
 
     def limit_mode_changed(self) -> None:
         """사람이 화면에서 한도 모드를 바꿨다(gaf/server.py) — 이 지휘자는 점검(1분)을 기다리지 않고 바로 따른다."""
-        self._credit_blocked.clear()                  # 1.31.0: 잔액이 늘었는데 모드를 못 내려 막았던 크레딧 — 사람이 다시 정했다
         for engine in list(self._limits):
             self._limit_changed(engine)
         self._mode_notices()
@@ -13035,9 +13206,9 @@ class Conductor(rea_host.ReaHost):
             for each in (role, worker.role_file if worker is not None else None):
                 if each is None or each.off:
                     continue
-                used.add(each.engine)
+                used.add(_base_engine(each.engine))
                 if isinstance(each.fallback, dict) and isinstance(each.fallback.get("engine"), str):
-                    used.add(each.fallback["engine"])
+                    used.add(_base_engine(each.fallback["engine"]))
         return used
 
     def _mode_notice(self, engine: str, view: dict[str, Any] | None = None) -> None:
@@ -13056,8 +13227,8 @@ class Conductor(rea_host.ReaHost):
             self._clear_notice(key)
             return
         view = self._limit_view(engine, for_notice=True) if view is None else view
-        if mode == "credits" and (view.get("api") or view["status"] == "credit" or self._past_hold(view)):
-            # 1.31.0 크레딧까지 쓰기: 크레딧(GPT 계정 크레딧 · Claude API 키)으로 이어 가는 동안 · 그 앞의 100% 까지(GPT)
+        if mode == "credits" and view.get("api"):
+            # 1.31.0 크레딧까지 쓰기: API 크레딧(Claude API 키 · 1.33.0 GPT 는 codex-api)으로 이어 가는 동안
             text = f"{self._limit_text(engine, view)} · {FULL_OFF}"
         elif mode == "full" and self._past_hold(view):
             text = f"{self._limit_text(engine, view)} · {FULL_MONEY} · {FULL_OFF}"
@@ -13115,7 +13286,7 @@ class Conductor(rea_host.ReaHost):
             if limits_mod.mode(key[len(MODE_NOTICE):]) == "credits":
                 return "크레딧까지 쓰기를 끄면 사라져요"
             return "끝까지 쓰기를 끄면 사라져요"
-        if key == API_OUT_NOTICE:                     # 1.31.0: 구독이 풀리거나 키 · 크레딧이 생기면 사라진다
+        if key.startswith("api-out:"):                # 1.31.0: 구독이 풀리거나 키 · 크레딧이 생기면 사라진다(1.33.0 GPT 도 — 검토 8)
             return "구독이 풀리거나 키를 다시 넣으면 사라져요"
         if key == ENGINE_RESTART_NOTICE:              # 12-03 전수 조사 새-2: 다시 켜야 새 엔진 값을 쓴다
             return "지휘자를 다시 켜면 사라져요"

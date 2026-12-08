@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import functools
 import contextlib
 import importlib.util
 import io
@@ -374,7 +375,7 @@ class Dictation:
     def ready(self):
         return self.local_ready() or bool(self.gpt_key())
 
-    async def _gpt(self, audio: bytes, language: str):
+    async def _gpt(self, audio: bytes, language: str, seconds: float | None = None):
         """GPT 로 받아쓴다 → (글, "") · 안 되면 (None, 까닭) · GPT 를 쓰지 않으면 (None, "").
 
         「GPT」를 골랐는데 키가 없으면 (None, NO_KEY_NOTE) — 이 PC 의 것으로 받아쓰고 알린다(이 PC 의 것도 없으면 까닭 없이 전과 같이)."""
@@ -386,9 +387,10 @@ class Dictation:
             return None, NO_KEY_NOTE if use == "gpt" and self.local_ready() else ""
         from . import cloudvoice
 
+        # 1.33.0: 진짜 길은 소리 길이(WAV)를 넘겨 장부에 적을 값을 어림한다 — 장부가 닫혔으면 SpendRefused(CloudError)로 이 PC 로 받아쓴다
+        call = self._cloud or functools.partial(cloudvoice.transcribe, seconds=seconds or None)
         try:
-            return await asyncio.to_thread(self._cloud or cloudvoice.transcribe, audio, key=key,
-                                           language=_language(language), words=list(self.words())), ""
+            return await asyncio.to_thread(call, audio, key=key, language=_language(language), words=list(self.words())), ""
         except cloudvoice.CloudError as error:
             return None, str(error)
 
@@ -421,7 +423,7 @@ class Dictation:
         seconds, error = check_audio(wav)
         if error:
             return {"ok": False, "error": error}
-        text, note = await self._gpt(wav, language)
+        text, note = await self._gpt(wav, language, seconds)
         if text is not None:
             return {"ok": True, "text": text, "seconds": seconds, "engine": "gpt"}
         if note and not self.local_ready():

@@ -623,14 +623,13 @@ def _rea(args):
 
 
 LIMIT_MODE_WORDS = {"save": "아껴 쓰기", "full": "끝까지 쓰기", "credits": "크레딧까지 쓰기"}
-LIMIT_WORDS = {"ok": "여유 있음", "hold": "새 일 보류", "stop": "멈춤", "unknown": "모름",
-               "credit": "크레딧으로 이어 가는 중"}     # 화면의 사용량 줄과 같은 말
+LIMIT_WORDS = {"ok": "여유 있음", "hold": "새 일 보류", "stop": "멈춤", "unknown": "모름"}     # 화면의 사용량 줄과 같은 말
 CREDIT_WARNING = "계정에 사용 크레딧이 켜져 있으면 100% 뒤에 돈이 들 수 있다"
 # 크레딧까지 쓰기(1.31.0)의 엔진마다 뜻 — 화면의 설정 「사용량」 설명과 같은 뜻
 CREDITS_WORDS = {"claude": "보류 기준({hold:g}%)에서 새 Claude 세션을 API 키(Claude Console 크레딧)로 띄운다 · 프로그램은 크레딧을 사지 않는다 · "
                            "Console 의 자동 충전은 꺼 둔다",
-                 "codex": "한도가 찰 때까지 쓰고({stop:g}%) 그 뒤 계정 크레딧으로 이어 간다 · 크레딧이 떨어지면 멈춘다 · 프로그램은 크레딧을 "
-                          "사지 않는다 · 자동 충전이 켜져 있으면 계정이 카드로 산다"}
+                 "codex": "보류 기준({hold:g}%)에서 새 GPT 세션을 OpenAI API 크레딧(엔진 codex-api · 이 PC 의 지난 31일 $100 까지)으로 "
+                          "띄운다 · 프로그램은 크레딧을 사지 않는다 · OpenAI 의 자동 충전은 꺼 둔다"}
 
 
 def _limits(paths, args):
@@ -643,7 +642,8 @@ def _limits(paths, args):
         limits_mod.set_mode(args.engine, args.value)
         word = f"{args.engine} 를 {LIMIT_MODE_WORDS[args.value]}({args.value})로 바꿨다"
         credits = ("보류 기준에서 새 Claude 세션을 API 키로 띄운다 · 키는 PC 화면의 설정 「사용량」에서 넣는다" if args.engine == "claude"
-                   else "한도가 찬 뒤 계정 크레딧으로 이어 간다")
+                   else "보류 기준에서 새 GPT 세션을 OpenAI API 크레딧으로 띄운다(이 PC 의 지난 31일 $100 까지) · 키는 PC 화면의 설정 "
+                        "「음성 입력」의 OpenAI 키를 같이 쓴다")
         print(word + (f" — {CREDIT_WARNING}" if args.value == "full"
                       else f" — {credits} · 프로그램은 크레딧을 사지 않는다" if args.value == "credits" else ""))
         print("이 PC 의 모든 프로젝트에 걸린다 — 떠 있는 지휘자는 다음 점검(1분 안)에 따른다")
@@ -666,17 +666,19 @@ def _limits(paths, args):
         if engine == "claude" and current == "credits":
             from . import claudekey
             line += " · API 키: " + ("넣음" if claudekey.has_key() else "없음(PC 화면의 설정 「사용량」에서 넣는다)")
+        elif engine == "codex" and current == "credits":
+            from . import cloudvoice, openai_spend
+            look = openai_spend.Ledger().look()
+            line += " · OpenAI 키: " + ("넣음" if cloudvoice.read_key() else "없음(PC 화면의 설정 「음성 입력」에서 넣는다)")
+            line += " · " + openai_spend.spent_words(look)
         view = shown.get(engine)
         if isinstance(view, dict):                    # 그 엔진을 쓰는 역할이 없거나 지휘자를 띄운 적이 없으면 한도는 적지 않는다
             pct, status = view.get("pct"), view.get("status")
             if type(pct) in (int, float):
-                over = current in ("full", "credits") and status == "ok" and pct >= hold
+                over = current == "full" and status == "ok" and pct >= hold
                 window = view.get("label") or {"seven_day": "주간", "five_hour": "5시간"}.get(view.get("window"), view.get("window"))
                 said = ("API 크레딧으로 이어 가는 중" if view.get("api") is True else "끝까지 쓰는 중" if over
                         else LIMIT_WORDS.get(status, status))
-                credit = view.get("credit") if isinstance(view.get("credit"), dict) else {}
-                if status == "credit" and isinstance(credit.get("balance"), str):
-                    said += f" · 잔액 {credit['balance']}"
                 line += f" · {window} {pct:g}%({said})"
             else:
                 line += " · 한도는 아직 못 읽음"

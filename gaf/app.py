@@ -37,6 +37,7 @@ def build(root: Path, *, engines: dict | None = None, clock=time.time,
         from .engines.claude import ClaudeEngine, ClaudeEngineOptions
 
         from .engines.codex import CodexEngine, CodexEngineOptions
+        from .engines.gptapi import GptApiEngine
 
         # 12-03 전수 조사 E1(GPT 교차 검토 뒤): gaf.json 의 엔진 실행 파일 · 설정 출처는 이 PC 의 사람이 믿은 값만 쓴다 — 믿지 않았거나
         # 못 쓰는 꼴이면 기본값(설정 출처 없음 · PATH 다음 딸린 Codex)으로 열고 지휘자가 알림 한 줄을 띄운다(hooks.engine_choice)
@@ -48,6 +49,9 @@ def build(root: Path, *, engines: dict | None = None, clock=time.time,
             # Codex SDK 는 세션을 열 때 불러온다 — 안 깔려 있으면 그 엔진을 쓰는 역할에만 「쓸 수 없다」가 뜬다.
             # 12-03 전수 조사 E1-a: 믿은 내용 지문도 넘긴다 — 엔진이 띄우기 직전마다 대조한다(켠 뒤 같은 자리의 파일이 바뀌면 쓰지 않는다)
             "codex": CodexEngine(CodexEngineOptions(codex_bin=choice["codex_bin"], codex_sha256=choice["codex_sha256"])),
+            # 1.33.0: codex 역할의 크레딧까지 쓰기 길(OpenAI Responses API · 우리가 만든 실행기) — 고르는 자리에는 내놓지 않는다(credit_only).
+            # openai-agents 는 세션을 열 때 불러온다 — 안 깔려 있으면 API 길로 넘어가지 않고 보류한다(지휘자의 「parts」)
+            "codex-api": GptApiEngine(),
             # 역할 글에 `engine: fake` 라고 적은 역할(시험 · 탐침)이 돌게 붙여 둔다 — 시험 전용 엔진이라 고르는 자리(set_role · 새 역할 ·
             # 화면의 엔진 칸)에는 내놓지 않는다(engines/base.py 의 selectable · GAF_TEST_ENGINES=1 이면 내놓는다 · 1.18.0 검수 M2).
             "fake": FakeEngine(),

@@ -10,6 +10,7 @@ import signal
 import subprocess
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 
@@ -450,20 +451,22 @@ def _decode_line(raw: bytes) -> str:
             return raw.decode("utf-8", "replace")
 
 
-def run_tree(argv, *, cwd, timeout: float, on_line, env=None) -> int | None:
-    """명령 하나를 창 없이 돌려 출력을 줄마다 on_line 에 넘긴다 → 끝 코드 · 시간을 넘겨 끊었으면 None(1.32.0 다른 눈 검토 3).
+NO_JOB = "Job 을 만들지 못해 돌리지 않았다(끝난 뒤 남는 자손을 끊을 수 없다)"
 
-    그 명령만의 Job(Windows — 손잡이를 닫으면 안이 다 끝난다)에 멈춰 만든 뒤 넣고 깨운다 — 시간을 넘기거나 Ctrl+C(KeyboardInterrupt 는
-    끊은 뒤 그대로 올린다)면 손자(pip · winget)까지 한 번에 끊는다. 번호로 끄지 않는다(쥔 Job · 프로세스 손잡이만)."""
-    import queue
 
-    options: dict = {"cwd": str(cwd), "env": env, "stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE,
-                     "stderr": subprocess.STDOUT}
+def _start_in_job(argv, options: dict, *, require_job: bool = False):
+    """창 없이 · 그 명령만의 Job(Windows — 손잡이를 닫으면 안이 다 끝난다)에 멈춰 만든 뒤 넣고 깨운다 → (프로세스, kernel, job).
+    Job 에 넣기 전에 손자를 띄우지 못하게 멈춰 만든다. Job 을 못 만들면 job 은 None(POSIX 는 제 세션 무리로 끊는다).
+    require_job(GPT API 엔진의 셸 · 1.33.0 다른 눈)이면 Windows 에서 Job 을 못 만들거나 못 넣을 때 깨우지 않고 끊은 뒤 OSError —
+    Job 밖에서 돌면 끝난 뒤 남은 자손 · 시간 넘김을 나무째 끊지 못한다."""
     kernel = job = resume = None
+    options = dict(options)
     if os.name == "nt":
-        options["creationflags"] = subprocess.CREATE_NO_WINDOW
+        options["creationflags"] = options.get("creationflags", 0) | subprocess.CREATE_NO_WINDOW
         with contextlib.suppress(OSError, AttributeError):
             kernel, job = _windows_job()
+        if job is None and require_job:
+            raise OSError(NO_JOB)
         if job is not None:
             _job_calls(kernel)
             resume = ctypes.WinDLL("ntdll").NtResumeProcess
@@ -482,13 +485,40 @@ def run_tree(argv, *, cwd, timeout: float, on_line, env=None) -> int | None:
         if not kernel.AssignProcessToJobObject(job, int(process._handle)):
             kernel.CloseHandle(job)
             job = None
+            if require_job:                              # 멈춰 만든 채라 아무것도 돌지 않았다 — 쥔 손잡이로 끊는다
+                process.kill()
+                process.wait()
+                raise OSError(NO_JOB)
         if resume(int(process._handle)) < 0:
             process.kill()
             process.wait()
             if job is not None:
                 kernel.CloseHandle(job)
             raise OSError("멈춰 만든 프로세스를 깨우지 못했다")
+    return process, kernel, job
 
+
+def _end_tree(process, kernel, job) -> None:
+    """그 명령의 나무를 한 번에 끊는다 — 쥔 Job(Windows) · 띄운 무리(POSIX)만. 번호로 끄지 않는다."""
+    if job is not None:
+        kernel.TerminateJobObject(job, 1)
+    elif os.name != "nt":
+        with contextlib.suppress(OSError):
+            os.killpg(process.pid, signal.SIGKILL)       # 띄운 무리(제 세션 · 쥔 자식의 무리)만
+    with contextlib.suppress(OSError):
+        process.kill()
+    process.wait()
+
+
+def run_tree(argv, *, cwd, timeout: float, on_line, env=None) -> int | None:
+    """명령 하나를 창 없이 돌려 출력을 줄마다 on_line 에 넘긴다 → 끝 코드 · 시간을 넘겨 끊었으면 None(1.32.0 다른 눈 검토 3).
+
+    그 명령만의 Job(Windows — 손잡이를 닫으면 안이 다 끝난다)에 멈춰 만든 뒤 넣고 깨운다 — 시간을 넘기거나 Ctrl+C(KeyboardInterrupt 는
+    끊은 뒤 그대로 올린다)면 손자(pip · winget)까지 한 번에 끊는다. 번호로 끄지 않는다(쥔 Job · 프로세스 손잡이만)."""
+    import queue
+
+    process, kernel, job = _start_in_job(argv, {"cwd": str(cwd), "env": env, "stdin": subprocess.DEVNULL,
+                                                "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT})
     lines: queue.Queue = queue.Queue()
 
     def read():
@@ -500,14 +530,7 @@ def run_tree(argv, *, cwd, timeout: float, on_line, env=None) -> int | None:
     reader.start()
 
     def stop():
-        if job is not None:
-            kernel.TerminateJobObject(job, 1)
-        elif os.name != "nt":
-            with contextlib.suppress(OSError):
-                os.killpg(process.pid, signal.SIGKILL)       # 띄운 무리(제 세션 · 쥔 자식의 무리)만
-        with contextlib.suppress(OSError):
-            process.kill()
-        process.wait()
+        _end_tree(process, kernel, job)
 
     end = time.monotonic() + timeout
     try:
@@ -537,6 +560,88 @@ def run_tree(argv, *, cwd, timeout: float, on_line, env=None) -> int | None:
             process.stdout.close()
         if job is not None:
             kernel.CloseHandle(job)
+
+
+@dataclass
+class Captured:
+    """run_capture 의 결과. code 가 None 이면 끊었다(timed_out · cancelled). 출력은 앞(head) · 뒤(tail)만 쥐고 total 은 온 바이트 수."""
+
+    code: int | None
+    head: bytes
+    tail: bytes
+    total: int
+    timed_out: bool = False
+    cancelled: bool = False
+
+
+def run_capture(argv, *, cwd, env, timeout: float, limit: int, cancel: threading.Event | None = None) -> Captured:
+    """명령 하나를 창 없이 돌려 출력(표준 출력 + 오류)을 모은다 — GPT API 엔진의 셸(1.33.0 · gaf/engines/gptapi_tools.py).
+
+    run_tree 와 같은 Job 에 넣되, 본 프로세스가 끝나면 남은 자손(배경으로 띄운 것)도 그 자리에서 끊는다 — 명령이 끝난 뒤에 도는 것을
+    남기지 않는다. 시간을 넘기거나 cancel 이 서면 나무째 끊는다. 출력은 앞 60% · 뒤 40% 만 쥔다(합쳐 limit 바이트 안)."""
+    process, kernel, job = _start_in_job(argv, {"cwd": str(cwd), "env": env, "stdin": subprocess.DEVNULL,
+                                                "stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}, require_job=True)
+    keep_head = max(0, limit * 3 // 5)
+    keep_tail = max(0, limit - keep_head)
+    head, tail = bytearray(), bytearray()
+    total = [0]
+
+    def read():
+        stream = process.stdout
+        while True:
+            try:
+                chunk = stream.read1(65536)
+            except (OSError, ValueError):
+                return
+            if not chunk:
+                return
+            total[0] += len(chunk)
+            room = keep_head - len(head)
+            if room > 0:
+                head.extend(chunk[:room])
+                chunk = chunk[room:]
+            if chunk and keep_tail:
+                tail.extend(chunk)
+                if len(tail) > keep_tail:
+                    del tail[:len(tail) - keep_tail]
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    code: int | None = None
+    timed_out = cancelled = False
+    end = time.monotonic() + timeout
+    try:
+        while True:
+            try:
+                code = process.wait(timeout=0.1)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            if cancel is not None and cancel.is_set():
+                cancelled = True
+                break
+            if time.monotonic() >= end:
+                timed_out = True
+                break
+    finally:
+        # 끝났든 끊든 나무에 남은 것(배경 자손)까지 끊는다 — 그래야 출력 관이 닫혀 읽기가 끝난다
+        if job is not None:
+            kernel.TerminateJobObject(job, 1)
+        elif os.name != "nt":
+            with contextlib.suppress(OSError):
+                os.killpg(process.pid, signal.SIGKILL)
+        with contextlib.suppress(OSError):
+            process.kill()
+        process.wait()
+        reader.join(timeout=5)
+        if not reader.is_alive():
+            with contextlib.suppress(OSError):
+                process.stdout.close()
+        if job is not None:
+            kernel.CloseHandle(job)
+    if timed_out or cancelled:
+        code = None
+    return Captured(code=code, head=bytes(head), tail=bytes(tail), total=total[0], timed_out=timed_out, cancelled=cancelled)
 
 
 def tail_text(log_path, lines, chars) -> str:

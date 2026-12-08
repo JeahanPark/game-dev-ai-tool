@@ -365,6 +365,20 @@ def _parts_fix(off) -> str:
     return "python -m gaf parts sync"
 
 
+def _gpt_api(find_spec) -> Check:
+    """1.33.0: GPT 역할의 크레딧까지 쓰기 길(엔진 codex-api) — 알리기만 한다(켜는 것은 사람 · 돈이 드는 길이다)."""
+    from . import cloudvoice, limits, openai_spend
+    if limits.mode("codex") != "credits":
+        return Check("GPT API 길", "skip", "크레딧까지 쓰기가 꺼져 있다")
+    parts = all(find_spec(name) is not None for name in ("agents", "openai", "httpx2"))
+    key = bool(cloudvoice.read_key())
+    look = openai_spend.Ledger().look()
+    ledger = openai_spend.spent_words(look)
+    detail = " · ".join(("켜짐", "OpenAI 키 " + ("있음" if key else "없음(PC 화면의 설정 「음성 입력」에서 넣는다)"), ledger,
+                         "부품 " + ("있음" if parts else "없음(python -m gaf parts sync)")))
+    return Check("GPT API 길", "ok" if parts and key and not look.get("broken") else "skip", detail)
+
+
 def checks(paths: Paths | None = None, *, run=subprocess.run, which=shutil.which,
            find_spec=importlib.util.find_spec, version=importlib.metadata.version, python=None) -> list[Check]:
     results = [_python(python)]
@@ -381,7 +395,7 @@ def checks(paths: Paths | None = None, *, run=subprocess.run, which=shutil.which
         results.append(Check("Claude", "ok", "고르지 않음"))
     if not selected or _codex_used(paths):
         engine, cli = _codex_engine(paths, which, find_spec, version, run)
-        results += [engine, _codex_login(run, cli)]
+        results += [engine, _codex_login(run, cli), _gpt_api(find_spec)]
     else:
         results.append(Check("Codex", "ok", "고르지 않음"))
     if paths is not None:

@@ -7,6 +7,8 @@ ChatGPT Pro 구독에는 달마다 API 크레딧이 들어 있다(help.openai.co
 키는 접근 값 폴더(프로젝트 밖 — 세션(AI 역할)이 읽지 못한다)의 파일 하나에 둔다. 키 값은 답 · 기록 · 까닭 글 어디에도 싣지 않는다.
 이 길을 쓰면 녹음한 소리가 OpenAI 로 간다 — 키를 넣는 사람이 정하는 일이다.
 1.31.0: 사람이 GPT · 이 PC 가운데 고를 수 있다(고른 것은 키 파일 옆 `voice-use.json`) — 「이 PC」면 키가 있어도 소리를 보내지 않는다.
+1.33.0(두 번째 다른 눈 · 돈 2): 같은 키로 GPT 역할(codex-api)이 같은 $100 을 쓴다 — 받아쓰기도 이 PC 의 장부(openai_spend)에 보내기 전에
+미리 잡고 끝나면 적는다. 장부가 닫혔으면 보내지 않는다(SpendRefused — dictation 이 이 PC 의 음성 인식으로 받아쓰며 알린다).
 """
 from __future__ import annotations
 
@@ -17,6 +19,7 @@ import secrets
 import urllib.error
 import urllib.request
 
+from . import openai_spend
 from .paths import _atomic_json, _atomic_text, _read_json, run_dir
 
 URL = "https://api.openai.com/v1/audio/transcriptions"
@@ -30,10 +33,19 @@ LIMIT = 25 * 1024 * 1024          # API 가 받는 파일 크기
 TIMEOUT = 60
 WORDS_MAX, WORD_CHARS = 30, 60
 _TYPES = {"wav": "audio/wav", "webm": "audio/webm", "ogg": "audio/ogg", "mp4": "audio/mp4"}
+LOW_BITRATE = 16_000              # 길이를 모르는 압축 소리의 길이 어림(바이트 × 8 ÷ 이 값 — 브라우저 녹음보다 낮게 잡아 길게 · 덜 세지 않게)
 
 
 class CloudError(RuntimeError):
-    """GPT 로 받아쓰지 못한 까닭 — 글을 그대로 화면에 보인다(키 값은 들어 있지 않다)."""
+    """GPT 로 받아쓰지 못한 까닭 — 글을 그대로 화면에 보인다(키 값은 들어 있지 않다). charged: 돈이 들었을 수 있다(5xx · 끊김)."""
+
+    def __init__(self, message: str, *, charged: bool = False):
+        super().__init__(message)
+        self.charged = charged
+
+
+class SpendRefused(CloudError):
+    """이 PC 의 GPT API 장부가 닫혀 보내지 않았다($100 · 멈춤 · 못 읽음 · 못 쥠)."""
 
 
 def key_path():
@@ -136,12 +148,17 @@ def body(audio: bytes, *, language: str = "ko", words=(), prompt: str = "") -> t
     return b"".join(parts), "multipart/form-data; boundary=" + boundary
 
 
-def _reason(error: Exception, key: str) -> str:
+def _payload(error: urllib.error.HTTPError):
+    with contextlib.suppress(Exception):
+        return json.loads(error.read().decode("utf-8", "replace"))
+    return None
+
+
+def _reason(error: Exception, key: str, payload=None) -> str:
     """사람이 볼 까닭 — 서버가 준 글을 실어도 키는 가린다."""
     if isinstance(error, urllib.error.HTTPError):
         detail = ""
         with contextlib.suppress(Exception):
-            payload = json.loads(error.read().decode("utf-8", "replace"))
             message = payload.get("error", {}).get("message") if isinstance(payload, dict) else None
             # 12-03 전수 조사 S9: 키를 먼저 가린 뒤 자른다 — 먼저 자르면 200자 경계에 걸친 키의 앞부분이 가려지지 않고 남았다
             detail = str(message or "")
@@ -155,25 +172,75 @@ def _reason(error: Exception, key: str) -> str:
     return "OpenAI 에 연결하지 못했어요. 인터넷을 확인하세요"
 
 
-def _send(request, key: str, opener, timeout):
+def _send(request, key: str, opener, timeout, *, ledger: openai_spend.Ledger | None = None):
     try:
         with (opener or urllib.request.urlopen)(request, timeout=timeout) as response:
             return response.read()
+    except urllib.error.HTTPError as error:
+        payload = _payload(error)
+        code = (payload.get("error") or {}).get("code") if isinstance(payload, dict) and isinstance(payload.get("error"), dict) else None
+        if ledger is not None and error.code == 429 and code in openai_spend.CREDIT_CODES:
+            with contextlib.suppress(OSError):
+                ledger.stop(code)                     # 같은 계정의 크레딧이 다 됐다 — GPT 역할의 API 길도 멈춘다
+        raise CloudError(_reason(error, key, payload), charged=error.code >= 500) from None
     except (urllib.error.URLError, TimeoutError, OSError) as error:
-        raise CloudError(_reason(error, key)) from None
+        raise CloudError(_reason(error, key), charged=True) from None
+
+
+def _guess_seconds(audio: bytes) -> float:
+    """길이를 모르는 소리의 어림(초) — 낮은 비트율로 나눠 길게 잡는다(덜 세지 않게)."""
+    return max(1.0, len(audio) * 8 / LOW_BITRATE)
+
+
+def _settle(ledger: openai_spend.Ledger, ticket: str, usd: float | None) -> None:
+    """맞추기 — usd 가 None 이면 미리 잡은 값을 쓴 돈으로. 장부를 못 쓰면 미리 잡기가 남아 6시간 뒤 쓴 돈이 된다(덜 세지 않는 쪽)."""
+    with contextlib.suppress(OSError, ValueError):
+        if usd is None:
+            ledger.abandon(ticket)
+        else:
+            ledger.commit(ticket, usd)
+
+
+def _used(raw: bytes) -> float | None:
+    """답의 usage 가 길이(초)면 그 값으로 센 값 — 아니면 None(어림으로 적는다)."""
+    with contextlib.suppress(ValueError, TypeError, AttributeError, UnicodeDecodeError):
+        usage = json.loads(raw.decode("utf-8")).get("usage")
+        if isinstance(usage, dict) and usage.get("type") == "duration":
+            seconds = usage.get("seconds")
+            if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) and seconds >= 0:
+                return openai_spend.audio_cost(MODEL, seconds)
+    return None
 
 
 def transcribe(audio: bytes, *, key: str, language: str = "ko", words=(), prompt: str = "", opener=None,
-               timeout: float = TIMEOUT) -> str:
-    """녹음 하나를 글로 바꾼다 → 받아쓴 글. 안 되면 CloudError(까닭)."""
+               timeout: float = TIMEOUT, seconds: float | None = None, ledger: openai_spend.Ledger | None = None) -> str:
+    """녹음 하나를 글로 바꾼다 → 받아쓴 글. 안 되면 CloudError(까닭) · 장부가 닫혔으면 SpendRefused(보내지 않았다).
+    seconds: 소리 길이(WAV 는 dictation 이 안다) — 없으면 바이트로 어림한다."""
     if not key:
         raise CloudError("GPT 받아쓰기 키가 없어요")
     if len(audio) > LIMIT:
         raise CloudError("소리가 너무 커요. GPT 받아쓰기는 25MB까지 받아요")
     data, content_type = body(audio, language=language, words=words, prompt=prompt)
+    book = ledger if ledger is not None else openai_spend.Ledger()
+    guess = openai_spend.audio_cost(MODEL, seconds if seconds else _guess_seconds(audio))
+    if guess is None:
+        raise SpendRefused("GPT 받아쓰기를 보내지 않았어요 — " + openai_spend.UNKNOWN_PRICE)
+    ticket = "voice-" + secrets.token_hex(8)
+    why = book.reserve(ticket, guess)
+    if why:
+        raise SpendRefused("GPT 받아쓰기를 보내지 않았어요 — " + why)
     request = urllib.request.Request(URL, data=data, method="POST",
                                      headers={"Authorization": "Bearer " + key, "Content-Type": content_type})
-    raw = _send(request, key, opener, timeout)
+    try:
+        raw = _send(request, key, opener, timeout, ledger=book)
+    except CloudError as error:
+        _settle(book, ticket, None if error.charged else 0.0)
+        raise
+    except BaseException:
+        _settle(book, ticket, None)
+        raise
+    used = _used(raw)
+    _settle(book, ticket, used if used is not None else guess)
     try:
         text = json.loads(raw.decode("utf-8"))["text"]
         if not isinstance(text, str):

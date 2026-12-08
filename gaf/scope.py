@@ -40,7 +40,18 @@ _SECRET_IN_COMMAND = re.compile(r"server\.json", re.IGNORECASE)
 # 1.31.0 크레딧까지 쓰기(검토 1): Claude API 키의 도우미(gaf/apikey_helper.py)와 키 파일(접근 값 폴더의 claude-api-key · 세션별
 # claude-api-key.session-…)은 셸 명령에서 이름으로 막는다 — 접근 값 폴더 경로 막기와 겹쳐, 경로를 변수로 잇거나 다른 폴더에서 이름만
 # 적어도 걸린다(이름만 본다 — 끝까지 막지는 못한다)
-_API_KEY_IN_COMMAND = re.compile(r"apikey_helper|claude-api-key", re.IGNORECASE)
+# 1.33.0(두 번째 다른 눈 · 6): GPT API 장부(openai-spend.json — 접근 값 폴더 · 옛 자리 ~/.gaf)도 이름으로 막는다 — 지워 셈을 되돌리지 못하게
+_API_KEY_IN_COMMAND = re.compile(r"apikey_helper|claude-api-key|openai-spend", re.IGNORECASE)
+# 1.33.0(12-08 다른 눈 · 총괄 결정): 다른 프로그램의 로그인 · 비밀 파일(집 폴더 기준)도 세션이 읽지 않는다 — 문은 gaf 의 비밀만 알아
+# 역할이 ~/.codex/auth.json · ~/.claude/.credentials.json 을 Read · Grep 으로 읽으면 내용이 그대로 모델 쪽으로 갔다. 엔진이 스스로 읽는 로그인
+# 파일은 엔진 프로세스가 읽는다(세션의 도구가 아니다) — 막혀도 엔진은 그대로 돈다. 셸은 이름으로 본다(끝까지 막지는 못한다)
+OTHER_SECRET_FILES = (".codex/auth.json", ".claude/.credentials.json", ".git-credentials", ".netrc", "_netrc", ".npmrc", ".pypirc",
+                      ".docker/config.json", ".kube/config", ".aws/credentials", ".config/gh/hosts.yml", ".azure/msal_token_cache.json")
+OTHER_SECRET_DIRS = (".ssh", ".gnupg", "AppData/Roaming/gcloud", ".config/gcloud", "AppData/Roaming/GitHub CLI")
+_OTHER_SECRET_IN_COMMAND = re.compile(
+    r"\.codex[\\/]+auth\.json|\.credentials\.json|\.git-credentials|(?<![\w.])[._]netrc\b|\.ssh[\\/]|\.gnupg[\\/]"
+    r"|\.aws[\\/]+credentials|\.docker[\\/]+config\.json|\.kube[\\/]+config|gh[\\/]+hosts\.yml|msal_token_cache", re.IGNORECASE)
+OTHER_SECRET_REASON = "다른 프로그램의 로그인 · 비밀 파일(~/.codex/auth.json · ~/.claude/.credentials.json · ~/.ssh 등)은 세션이 읽지 않는다"
 _NAME_END = r"(?![\w.\-])"                        # 이름이 더 이어지지 않는 자리(`…/gaf-old` · `…/run.py` 는 다른 이름이다)
 
 
@@ -359,6 +370,14 @@ def glob_match(path_posix: str, pattern: str) -> bool:
     return _glob_regex(pattern).fullmatch(path) is not None
 
 
+
+def _denied_here(relative: str, pattern: str) -> bool:
+    """늘 막는 글롭에 그 경로나 그 윗폴더가 맞는가 — 파일 이름을 폴더로 쓴 꼴(`team/QA/역할.md/x.md`)도 막는다. 그대로 두면 그 이름의 폴더가
+    생겨 지휘자가 그 파일을 못 쓴다(12-08 1.33.0 다른 눈). 쓰기 범위(globs)에는 쓰지 않는다 — 범위를 넓히게 된다."""
+    parts = relative.replace("\\", "/").split("/")
+    return any(glob_match("/".join(parts[:count]), pattern) for count in range(len(parts), 0, -1))
+
+
 def can_write(path, globs, root, *, library_raw=False) -> tuple[bool, str]:
     """쓸 수 있는가. 도구가 이 경로를 읽을 수 있는 꼴마다 다 범위 안이어야 한다 — `~/x` 는 뿌리 아래의 `~/x` 로도, 집 폴더의 `x` 로도 본다."""
     if os.name == "nt" and _DEVICE_HEAD.match(str(path)):
@@ -441,7 +460,7 @@ def _can_write_place(full: str, globs, base: Path, *, library_raw=False) -> tupl
         # 지휘자의 서랍 복사만 예외다. 세션 도구는 이 값을 넘기지 않는다. 다른 금지와 쓰기 범위는 그대로 본다.
         if library_raw and pattern == "wiki/raw/**" and inside and glob_match(relative, "wiki/raw/서랍/**"):
             continue
-        if glob_match(relative, pattern):
+        if _denied_here(relative, pattern):
             return False, f"늘 막는 곳이다: {relative}"
     for pattern in globs:
         pattern = plain_glob(pattern)                # `./` 는 뜻 없는 앞머리다 — 쓰기 폴더 계산은 떼고 문은 안 떼어 둘이 어긋났다(11-26 GPT 검토)
@@ -3867,6 +3886,42 @@ def _runs_in_closed(command, root, rea=None, cwd=None, mode="bash", ps5=False) -
     return False
 
 
+@lru_cache(maxsize=8)
+def _other_secret_places(homes: tuple[str, ...]) -> tuple[tuple[str, bool], ...]:
+    """집 폴더들 아래 다른 프로그램의 비밀 자리 → ((정리된 경로, 폴더인가), …)."""
+    base = Path(homes[0]) if homes else Path.home()
+    return tuple(dict.fromkeys((_canon(os.path.join(home, name), base), folder)
+                               for home in homes for names, folder in ((OTHER_SECRET_FILES, False), (OTHER_SECRET_DIRS, True))
+                               for name in names))
+
+
+def other_secret_path(path, base=None, *, search: bool = False) -> bool:
+    """경로가 다른 프로그램의 로그인 · 비밀 파일(OTHER_SECRET_*)을 가리키는가. search(뒤지는 도구)면 그것을 품은 윗폴더도 친다."""
+    base = _root(base) if base is not None else Path.home()
+    for full in _readings(path, base):
+        for place, folder in _other_secret_places(tuple(_homes())):
+            if (_reaches(full, place, search=search) if folder or search else _same_place(full, place)):
+                return True
+    return False
+
+
+def reads_other_secret(tool_name, tool_input, root, cwd=None) -> bool:
+    """읽기 도구 · 셸 명령이 다른 프로그램의 로그인 · 비밀 파일을 가리키는가(1.33.0 — 모든 엔진). 셸은 이름만 본다."""
+    if tool_name in ("Read", "Grep", "Glob"):
+        search = tool_name != "Read"
+        values = [_from(value, cwd) for value in (tool_input.get(key) for key in ("file_path", "path"))
+                  if isinstance(value, (str, Path)) and str(value)]
+        if search and not values:
+            values = [cwd or "."]
+        return any(other_secret_path(value, root, search=search) for value in values)
+    if tool_name in ("Bash", "PowerShell"):
+        command = str(tool_input.get("command") or "")
+        if tool_name == "Bash":
+            command = command_part(command)
+        return not text_only(command, tool_name) and bool(_OTHER_SECRET_IN_COMMAND.search(command))
+    return False
+
+
 def reads_secret(tool_name, tool_input, root, rea: str | None = None, cwd=None) -> bool:
     """읽기 도구 · 셸 명령이 접근 값 파일 · 지휘자 폴더를 가리키는가(알아볼 수 있는 모양만 본다). rea 는 이 세션의 역할이 REA 를
     쥐었을 때의 그 역할 이름 — 그 역할은 제 REA 작업 폴더(`.gaf/rea/<역할>/`)를 읽는다. 다른 세션에게 그 폴더들은 닫혀 있다.
@@ -4042,11 +4097,21 @@ def start_dir(tool_input, cwd):
     return cwd
 
 
-def check_tool(tool_name, tool_input, *, write, root, bash_deny, rea: str | None = None, cwd=None) -> tuple[bool, str]:
+# 1.33.0 GPT API 엔진(codex-api): 우리가 만든 실행기는 OS 샌드박스 없이 돈다 — 그 세션의 문은 엄격하게(strict) 본다: 문이 아는 이름의
+# 도구만 지난다. 엄격하지 않은 문(Claude · Codex)은 셸 글이 없는 모르는 도구를 지나 보낸다(엔진이 붙인 제 도구 — 아래 _check_tool).
+STRICT_TOOLS = ("Bash", "PowerShell", "Read", "Grep", "Glob", "Write", "Edit", "MultiEdit", "NotebookEdit")
+STRICT_REASON = "이 세션은 문이 아는 도구만 쓴다(PowerShell · Read · Write · Edit · Grep · Glob) — 모르는 이름의 도구는 막는다"
+
+
+def check_tool(tool_name, tool_input, *, write, root, bash_deny, rea: str | None = None, cwd=None,
+               strict: bool = False) -> tuple[bool, str]:
     """세션의 도구 하나를 들일지 본다. rea 는 이 세션의 역할이 REA 를 쥐었을 때의 그 역할 이름(지휘자가 넘긴다 — 제 REA 작업 폴더를 읽게).
     cwd 는 그 도구가 도는 폴더(엔진이 알려 준 세션의 지금 폴더 · 셸의 시작 폴더) — 상대 경로를 거기서 푼다(12-03 전수 조사 G1 · 모르면
     뿌리). 쓰기 범위의 기준은 늘 뿌리다.
-    12-03 두 번째 검토 E1: 운영체제가 풀지 못한 경로(파일 이름이 될 수 없는 낱말 말고)는 까닭과 함께 막는다(PATH_REASON)."""
+    12-03 두 번째 검토 E1: 운영체제가 풀지 못한 경로(파일 이름이 될 수 없는 낱말 말고)는 까닭과 함께 막는다(PATH_REASON).
+    strict(1.33.0 — GPT API 엔진의 세션)면 STRICT_TOOLS 밖의 이름을 막는다."""
+    if strict and tool_name not in STRICT_TOOLS:
+        return False, STRICT_REASON
     try:
         return _check_tool(tool_name, tool_input, write=write, root=root, bash_deny=bash_deny, rea=rea, cwd=cwd)
     except OSError:
@@ -4086,6 +4151,8 @@ def _check_tool(tool_name, tool_input, *, write, root, bash_deny, rea, cwd) -> t
             return False, SECRET_REASON
     except _Unmodeled as exc:
         return False, exc.reason
+    if reads_other_secret(tool_name, tool_input, root, cwd):
+        return False, OTHER_SECRET_REASON
     if tool_name in ("Bash", "PowerShell"):
         command = str(tool_input.get("command") or "")
         if text_only(command, tool_name):
