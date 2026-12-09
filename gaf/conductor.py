@@ -38,11 +38,11 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from . import __version__, commits, default_review, hooks, outside, outside_run, external_tools, model_names, release_notes
-from . import claudekey, cloudvoice, openai_spend
+from . import claudekey, cloudvoice, newversion, openai_spend
 from . import limits as limits_mod
 from . import machine
 from . import roles as roles_mod
-from . import library, followthrough
+from . import library, followthrough, originals
 from . import globs, scope
 from .config import (Config, ConfigError, JOB_COMMAND_MAX, VersionError, load_config, validate_checks, change_check,
                      validate_reviews, change_review, LIVE_LIMITS, change_limit, change_default)
@@ -109,6 +109,11 @@ STOP_HOLD_SECONDS = {"five_hour": 5 * 3600}
 # 끝까지 쓰기(한도 모드 full)가 켜져 있는 동안 서는 알림(Conductor._mode_notice — 1.18.0 다른 눈의 검수 H1 · H2)
 MODE_NOTICE = "limit-mode:"             # 알림의 열쇠 앞머리 + 엔진 이름
 ENGINE_RESTART_NOTICE = "engines:restart"  # 12-03 전수 조사 새-2: 켤 때 쓴 엔진 값과 지금이 다르다 — 다시 켤 때까지 선다
+PROGRAM_NOTICE = "program:new"              # 1.34.0 B: 프로그램 새 판 — PC 화면에 [업데이트] [나중에] · 지우면 그 판을 숨긴다
+PROGRAM_RESULT = "program:result"           # 1.34.0 B: 화면의 [업데이트]가 떼어 띄운 올림의 끝
+ORIGINALS_NOTICE = "originals:new"          # 1.34.0 C1: 서랍 원문 새 판 — PC 화면에 [업데이트] [나중에] · 지우면 그 판을 숨긴다
+ORIGINALS_BROKEN = "originals:broken"       # 1.34.0 C1: 받은 판의 읽는 원문이 없거나 바뀌어 묶음 판을 읽는다(12-09 다른 눈 검토 6)
+PROGRAM_BUSY_SECONDS = 180                  # [업데이트]를 누른 뒤 올림이 대기를 걸 때까지 두 번 누르지 않게
 FULL_MONEY = "계정에 사용 크레딧이 켜졌으면 100% 뒤 돈이 들 수 있어요"
 FULL_OFF = "끄기: 설정 「사용량」"
 # 크레딧까지 쓰기(1.31.0) — 크레딧으로 이어 가는 동안의 띠 · 못 넘어갈 때의 알림 · GPT 잔액이 늘어 모드를 내렸을 때의 알림
@@ -216,6 +221,9 @@ SHOW_CAPTION_MAX = 2000
 UPLOADS_MAX = 2 * 1024**3
 UPLOADS_KEEP = 3 * 1024**3 // 2
 STATUS_WORDS = {"done": "끝", "problem": "문제 있음", "blocked": "막힘", "stopped": "멈춤", "interrupted": "중단"}
+# 1.34.0: 계정이 구독 100% 뒤 돈으로 이어 가는지 알리는 한도 사건의 칸 — 엔진 → (칸, 돈으로 잇는 값, 받지 않는 값)
+PAID_SIGNALS = {"claude": ("overage", ("allowed", "allowed_warning"), ("rejected",)),
+                "codex": ("credits", ("usable", "using"), ("out",))}
 WINDOW_WORDS = {"seven_day": "주간", "five_hour": "5시간", "overage": "사용 크레딧", "seven_day_opus": "Opus 주간",
                 "seven_day_sonnet": "Sonnet 주간", "seven_day_overage_included": "Fable 주간"}
 # 모델마다의 창(gaf/limits.py 의 MODEL_WINDOWS)이 누구의 새 일을 막는지 — 보류 · 알림 글에 밝힌다(2026-11-30: Fable 주간 96% 가
@@ -1110,13 +1118,13 @@ class _Outcome:
     compacted: bool = False                    # 이 턴 안에서 엔진이 대화를 압축했다(12-03 전수 조사 L2)
 
     def absorb(self, other: "_Outcome") -> None:
-        """다른 턴의 비용 · 턴 수 · 시간을 더한다. 뒷정리 턴의 한도 멈춤도 잃지 않는다."""
+        """다른 턴의 비용 · 턴 수 · 시간을 더한다. 뒷정리 턴의 한도 멈춤(유료 신호로 끊은 것 포함 — 12-09 다른 눈 검토 N2)도 잃지 않는다."""
         self.turns += other.turns
         self.cost_usd += other.cost_usd
         self.seconds += other.seconds
         for key, value in other.usage.items():
             self.usage[key] = self.usage.get(key, 0) + value
-        if other.stop == "limit":
+        if other.stop in ("limit", "paid"):
             self.ok, self.error, self.stop = False, other.error, other.stop
 
 
@@ -1215,6 +1223,7 @@ class _Worker:
     held: int | None = None         # 멈춘 때의 「사람 말 번호」 — 그 뒤 사람의 새 말이 있기 전에는 에이전트의 글 · 일을 받지 않는다(None = 멈춤 없음)
     held_by: str | None = None      # 멈춘 이(None = 사람 · 아니면 총괄의 이름) — 총괄이 멈춘 역할은 총괄의 새 글 · 일로도 풀린다
     evict: bool = False             # 메모리가 모자라니 쉬는 세션을 닫아라
+    paid_cut: bool = False          # 12-09 다른 눈 검토 N2: 이 구독 세션의 턴을 유료 신호로 끊었다 — 글의 일이 끝나면 닫는다
     narrowed: bool = False          # 열린 세션의 쓰기 범위를 좁혔다(프로젝트 밖 폴더의 승인을 거둠) — 다음 글에서 새로 연다(OS 쓰기 폴더까지 좁히게)
     idle_since: float = 0.0
     last: dict | None = None
@@ -1312,7 +1321,18 @@ class Conductor(rea_host.ReaHost):
         self._update_timer: asyncio.TimerHandle | None = None
         self._update_check: asyncio.Handle | None = None
         self._update_shutdown_sent = False
+        self._update_cancelled: set[str] = set()     # 사람이 대기를 푼 올림의 번호(12-09 다른 눈 검토 B1 · 다시 켜면 비운다)
         self.update_shutdown = None                 # 서버의 shutdown 이벤트를 여는 콜백
+        # 1.34.0 B: 프로그램 새 판 — 하루 한 번 읽기(serve 가 newversion.check 를 준다 · 시험은 None 이라 GitHub 을 부르지 않는다)
+        self.program_check = None
+        self._program_task: asyncio.Task | None = None
+        self._program_started: float | None = None    # [업데이트]를 누른 때(monotonic)
+        self._program_result_seen: float | None = None
+        self._originals_seen: str | None = None            # 1.34.0 C1: 이 지휘자가 마지막으로 본 서랍 원문 판(바뀌면 총괄에게 한 줄)
+        self._originals_broken: tuple[str, str] = ("", "")  # 받은 판의 깨진 원문 (지금 표 · 사람이 지운 표) — 같은 것은 다시 띄우지 않는다
+        self._program_watch_task: asyncio.Task | None = None    # 판이 바뀌어 켜진 뒤 잠깐 올림 결과를 본다
+        self._install = Path(__file__).resolve().parent.parent
+        self._install_kind = newversion.install_kind(self._install)
         self._compactions: dict[str, dict] = {}      # 역할마다 성공한 압축 시각과 마지막 알림 시각이다
         self._role_hints: dict[str, float] = {}       # 역할 틀 id → 마지막 배정 알림 시각(다시 켜도 잇는다)
         self._compaction_threshold = self.config.session["compact_above_pct"]
@@ -1407,6 +1427,7 @@ class Conductor(rea_host.ReaHost):
         self._run_id, self._stop_note = secrets.token_hex(4), None
         self._team_queues.clear()                # 팀 줄은 아래 _recover에서 우편과 일 기록으로 다시 만든다.
         self._update = None
+        self._update_cancelled = set()
         self._update_shutdown_sent = False
         self._clear_notice("update")
         self._login_starting = True
@@ -1500,6 +1521,7 @@ class Conductor(rea_host.ReaHost):
         watches = self._restore_jobs(previous.get("jobs"))
         shutil.rmtree(self.paths.state_dir / "research" / "tmp", ignore_errors=True)     # 꺼지며 중단된 조사가 일하던 폴더
         await self._restart_watches(watches)
+        self._check_program()                    # 1.34.0 B: 켤 때 하루가 지났으면 새 판을 읽고 · 앞의 올림 결과를 알린다
         self._write_state()
         # 12-03 GPT 검토 W7: 위키 목록 · 원본 점검은 배경 일까지 되살려 적은 뒤에 일꾼 스레드에서 한다(켜는 도중에 쉬면 그 틈의
         # state.json 쓰기가 아직 되살리지 않은 배경 일 목록을 빼고 썼다 — 그래서 전에는 루프에서 그 자리에서 훑었다)
@@ -1569,6 +1591,16 @@ class Conductor(rea_host.ReaHost):
             with contextlib.suppress(asyncio.CancelledError):
                 await self._claude_account_task
             self._claude_account_task = None
+        if self._program_task is not None:       # 1.34.0 B: 새 판 읽기(스레드의 읽기는 제 20초 상한으로 끝난다 — 기다리지 않는다)
+            self._program_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._program_task
+            self._program_task = None
+        if self._program_watch_task is not None:
+            self._program_watch_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._program_watch_task
+            self._program_watch_task = None
         if self._account_task is not None:
             self._account_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -1649,6 +1681,7 @@ class Conductor(rea_host.ReaHost):
         self._refresh_models_if_blocked()        # 12-03 전수 조사 N5: 기본 모델의 창에 막힌 채면 간격마다 목록을 다시 읽는다
         self._check_machine()
         self._check_update()
+        self._check_program()
         self._check_engines()
         self._check_idle_slots()
         await self._wiki_check()
@@ -7611,9 +7644,9 @@ class Conductor(rea_host.ReaHost):
         self._talk(w, "in", **{"from": letter.sender}, **data)
 
     def observe_limit(self, engine: str, pct: float | None, status: str = "allowed", *,
-                      window: str = "seven_day", resets_at: int | None = None) -> None:
-        """한도 관찰 하나를 넣는다(엔진 이벤트와 같은 길 · 시험과 명령줄에서도 쓴다)."""
-        self._on_limit(engine, {"pct": pct, "status": status, "window": window, "resets_at": resets_at, "windows": {}})
+                      window: str = "seven_day", resets_at: int | None = None, **extra: Any) -> None:
+        """한도 관찰 하나를 넣는다(엔진 이벤트와 같은 길 · 시험과 명령줄에서도 쓴다). extra 는 사건의 다른 칸(1.34.0 overage · credits)."""
+        self._on_limit(engine, {"pct": pct, "status": status, "window": window, "resets_at": resets_at, "windows": {}, **extra})
 
     async def wait_idle(self, timeout: float = 30.0, *, settled: bool = False) -> bool:
         """시험용: 모든 줄이 비고 도는 턴이 없으면 True(「정할 것」을 기다리는 턴은 쉬는 것으로 친다).
@@ -7702,7 +7735,10 @@ class Conductor(rea_host.ReaHost):
         return (f"새 판 {self._update['to']}으로 올리려고 새 일을 잠시 멈췄어요. "
                 "도는 일이 끝나면 껐다 켜고 줄에 선 일부터 이어 가요")
 
-    def update_hold(self, to: str, *, lease: float | None, then: str = "") -> dict:
+    def update_hold(self, to: str, *, lease: float | None, then: str = "", run: str = "") -> dict:
+        """run = 그 올림(gaf update)의 번호. 사람이 대기를 푼 올림의 번호면 걸지 않고 「취소됨」으로 답한다(12-09 다른 눈 검토 B1)."""
+        if run and run in self._update_cancelled:
+            return {**self.update_view(), "cancelled": True}
         if not isinstance(to, str) or len(to) > 100 or (not to.strip() and then != "shutdown") or any(ord(c) < 32 for c in to):
             raise ValueError("to는 올릴 판을 한 줄로 적어 주세요")
         if then not in ("", "shutdown"):
@@ -7715,7 +7751,7 @@ class Conductor(rea_host.ReaHost):
         if first or self._update["then"] != then:
             self._update_shutdown_sent = False
         self._update = {"to": to.strip(), "since": since, "then": then,
-                        "until": self.clock() + lease if lease is not None else None}
+                        "until": self.clock() + lease if lease is not None else None, "run": run}
         if self._update_timer is not None:
             self._update_timer.cancel()
         self._update_timer = (asyncio.get_running_loop().call_later(lease, self._check_update)
@@ -7727,7 +7763,14 @@ class Conductor(rea_host.ReaHost):
         self._check_update()
         return self.update_view()
 
-    def update_release(self, reason="") -> dict:
+    def update_release(self, reason="", *, run: str | None = None) -> dict:
+        """대기를 푼다. run = 올림이 제 손으로 푼 것(그 번호) · None = 사람(화면 「취소」 · `gaf update --cancel`) — 사람이 푼 올림의 번호는
+        적어 두고 그 올림이 다시 청하는 대기에 「취소됨」으로 답한다(12-09 다른 눈 검토 B1)."""
+        if run is None and self._update is not None and self._update.get("run"):
+            if len(self._update_cancelled) >= 32:
+                self._update_cancelled.clear()
+            self._update_cancelled.add(self._update["run"])
+            self._program_started = None             # [업데이트]를 다시 누를 수 있게
         held, self._update = self._update, None
         if self._update_timer is not None:
             self._update_timer.cancel()
@@ -7748,7 +7791,9 @@ class Conductor(rea_host.ReaHost):
 
     def _expire_update(self) -> None:
         if self._update is not None and self._update["until"] is not None and self.clock() >= self._update["until"]:
-            self.update_release("올림이 오지 않아서 다시 일해요")
+            # 12-09 다른 눈 검토 N3: 만료는 사람의 취소가 아니다 — 그 올림의 번호를 실어 풀어 취소 목록에 넣지 않는다(PC 가 잠들었다
+            # 깨면 아무도 누르지 않았는데 「취소했어요」로 멈췄다)
+            self.update_release("올림이 오지 않아서 다시 일해요", run=self._update.get("run") or "")
 
     def update_view(self) -> dict:
         self._expire_update()
@@ -7782,6 +7827,158 @@ class Conductor(rea_host.ReaHost):
             self._update_shutdown_sent = True
             self.note_stop("올림 대기", to=view["to"])     # 12-03 전수 조사 L15
             self.update_shutdown()
+
+    # ------------------------------------------------------------------ 프로그램 새 판(1.34.0 B)
+    def _check_program(self) -> None:
+        """하루 한 번(PC 하나에 한 번) 공개 릴리스를 읽게 하고, 기록대로 위 알림을 세우거나 거두며, 떼어 띄운 올림의 끝을 알린다."""
+        try:
+            if (self.program_check is not None and not self._closing and newversion.enabled()
+                    and (self._program_task is None or self._program_task.done())
+                    and newversion.due(newversion.seen(), self.clock())):
+                self._program_task = asyncio.get_running_loop().create_task(self._program_fetch(), name="gaf-program-check")
+            self._program_notice()
+        except OSError:
+            pass                                 # 접근 값 폴더를 못 읽으면 이번은 건너뛴다(다음 점검에 다시)
+
+    async def _program_fetch(self) -> None:
+        try:
+            await asyncio.wait_for(asyncio.to_thread(self.program_check), newversion.TIMEOUT + 10)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — 새 판 확인이 죽어도 지휘자는 돈다
+            self.store.emit("error", message=f"새 판 확인 실패: {type(exc).__name__}")
+            return
+        with contextlib.suppress(OSError):
+            self._program_notice()
+
+    async def _program_watch(self, *, every: float = 3.0, tries: int = 40) -> None:
+        """판이 바뀌어 켜진 뒤 잠깐(기본 2분) 올림 결과 파일을 본다 — 올림 명령은 지휘자를 다시 켠 뒤에 결과를 적어, 60초 점검까지
+        「올렸어요」 알림이 늦었다(12-09 update_live). 결과를 보면 알리고 멈춘다."""
+        for _ in range(tries):
+            await asyncio.sleep(every)
+            try:
+                if newversion.result_since(self._started_at or 0) is not None:
+                    self._program_notice()
+                    return
+            except OSError:
+                pass
+
+    def program_view(self) -> dict:
+        """화면 설정 「프로그램」 · 위 알림이 쓰는 것(newversion.view + 올리는 중인가)."""
+        view = newversion.view(newversion.seen(), current=__version__, kind=self._install_kind)
+        view["updating"] = self._program_updating()
+        try:
+            view["originals"] = originals.view()            # 1.34.0 C1: 서랍 원문의 판(이 PC)
+        except (OSError, ValueError):
+            view["originals"] = None
+        return view
+
+    def _program_updating(self) -> bool:
+        if self._update is not None and self._update.get("then") != "shutdown":
+            return True                          # 올림(gaf update)이 이 지휘자에 대기를 걸었다
+        return self._program_started is not None and time.monotonic() - self._program_started < PROGRAM_BUSY_SECONDS
+
+    def _program_notice(self) -> None:
+        view = self.program_view()
+        if view["newer"] and not view["dismissed"]:
+            when = f"({view['published']})" if view["published"] else ""
+            self._notice(PROGRAM_NOTICE, "info", f"프로그램 새 판 {view['latest']} 이 있어요{when} · 지금 {view['current']} — "
+                                                 "올리면 이 PC 의 모든 프로젝트가 같이 바뀌어요")
+        else:
+            self._clear_notice(PROGRAM_NOTICE)
+        self._originals_notice()
+        result = newversion.result_since(self._started_at or 0)
+        if result is not None and result["at"] != self._program_result_seen:
+            self._program_result_seen = result["at"]
+            level, text = newversion.result_text(result)
+            self._notice(PROGRAM_RESULT, level, text)
+
+    # ------------------------------------------------------------------ 서랍 원문(1.34.0 C1)
+    def _originals_notice(self) -> None:
+        """서랍 원문 새 판 알림(PC 화면에 [업데이트] [나중에])을 세우거나 거두고, 이 PC 가 읽는 원문 판이 바뀌었으면(다른 지휘자의 화면 ·
+        `gaf library origin`) 총괄에게 한 줄 알린다. 원문 기록을 못 읽으면 이번은 건너뛴다."""
+        try:
+            mine = originals.view()
+        except (OSError, ValueError):
+            return
+        if mine["newer"] and not mine["dismissed"]:
+            when = f"({mine['published']})" if mine["published"] else ""
+            self._notice(ORIGINALS_NOTICE, "info", f"서랍 원문에 새 판이 있어요 — {mine['name']} {mine['latest']}{when} · "
+                                                   f"지금 {mine['current']}")
+        else:
+            self._clear_notice(ORIGINALS_NOTICE)
+        # 받은 판의 읽는 원문이 없거나 바뀌었으면 그 글은 묶음 판으로 읽는다 — 사람에게 알린다(지우면 같은 것은 다시 띄우지 않는다)
+        try:
+            bad = originals.broken() if mine["where"] == "downloaded" else []
+        except (OSError, ValueError):
+            bad = []
+        mark = f"{mine['current']}:{','.join(bad)}" if bad else ""
+        self._originals_broken = (mark, self._originals_broken[1])
+        if bad and mark != self._originals_broken[1]:
+            self._notice(ORIGINALS_BROKEN, "warn", f"이 PC 가 받은 서랍 원문 {mine['current']} 의 글 {len(bad)}개가 없거나 바뀌어 그 글은 "
+                                                   f"프로그램에 실린 판({mine['bundled']})을 읽어요 — 설정 「프로그램」에서 다시 받거나 실린 판으로 돌려 주세요")
+        else:
+            self._clear_notice(ORIGINALS_BROKEN)
+        now = originals.label({"version": mine["current"], "where": mine["where"]})
+        if self._originals_seen is None:
+            self._originals_seen = now                  # 켤 때 본 판 — 알리지 않는다
+        elif now != self._originals_seen:
+            self._originals_moved(self._originals_seen, mine)
+
+    def _originals_moved(self, before: str, mine: dict) -> None:
+        self._originals_seen = originals.label({"version": mine["current"], "where": mine["where"]})
+        place = "이 PC 가 받은 판" if mine["where"] == "downloaded" else "프로그램에 실린 판"
+        text = (f"서랍 원문이 {mine['current']} 이 됐다(이 PC 의 모든 프로젝트 · {place} · 앞 판 {before}) — 새로 만드는 역할 · "
+                "꺼내는 서랍 글부터 이 판의 원문을 읽는다(도는 역할의 글은 그대로). 사람이 PC 화면 · 명령으로 바꿨다 — 할 일은 없다")
+        self.store.emit("originals", to=mine["current"], where=mine["where"], text=text)
+        self._lead_notice(text, ref=f"originals:{self._originals_seen}")
+
+    async def originals_action(self, data: dict) -> dict:
+        """화면(PC 만)의 서랍 원문 — {"preview": 판} 받아서 견주기(네트워크 · 올리지 않는다) · {"apply": 열쇠 · 판 · bundled} 올리기 ·
+        {"rollback": true} 되돌리기 · {"dismiss": true} 나중에. 못 하면 newversion.Failed(까닭 · 해요체)."""
+        if "preview" in data:
+            return {"preview": await asyncio.to_thread(originals.preview, data["preview"])}
+        if "dismiss" in data:
+            latest = originals.view()["latest"]
+            if latest:
+                originals.dismiss(latest)
+        else:
+            moved = await asyncio.to_thread(originals.apply, data["apply"]) if "apply" in data \
+                else await asyncio.to_thread(originals.rollback)
+            self._originals_moved(moved["from"], originals.view())
+        with contextlib.suppress(OSError):
+            self._program_notice()
+        return {"program": self.program_view()}
+
+    def program_dismiss(self) -> dict:
+        """「나중에」 — 지금 알린 판의 알림만 숨긴다(이 PC 의 모든 프로젝트)."""
+        latest = self.program_view()["latest"]
+        if latest:
+            newversion.dismiss(latest)
+        self._program_notice()
+        return self.program_view()
+
+    def program_update(self, *, base_env=None, popen=None) -> dict:
+        """[업데이트] — git 으로 받은 설치면 올림을 사람 프로세스로 떼어 띄운다. 못 하면 ValueError(까닭 · 해요체)."""
+        view = self.program_view()
+        if view["kind"] != "git":
+            raise ValueError("zip 으로 받은 설치예요 — 받는 곳에서 새 zip 을 받아 같은 폴더에 덮어 풀어 주세요")
+        if not view["newer"]:
+            raise ValueError("올릴 새 판이 없어요")
+        if view["updating"]:
+            raise ValueError("이미 올리는 중이에요")
+        if self._update is not None:
+            raise ValueError("「일이 끝나면 끄기」를 기다리는 중이에요 — 취소한 뒤 눌러 주세요")
+        extra = {} if popen is None else {"popen": popen}
+        try:
+            newversion.start_update(self._install, view["latest"], base_env=base_env, **extra)
+        except OSError:
+            raise ValueError(f"올림을 띄우지 못했어요 — 터미널에서 python -m gaf update --tag v{view['latest']} --fetch 로 올려 "
+                             "주세요") from None
+        self._program_started = time.monotonic()
+        self.store.emit("program.update", to=view["latest"])
+        self._touch()
+        return self.program_view()
 
     # ================================================================== 줄과 일꾼
     def _enqueue(self, w: _Worker, letter: Letter) -> None:
@@ -8448,8 +8645,16 @@ class Conductor(rea_host.ReaHost):
             second.absorb(outcome)
             second.wrote = {**outcome.wrote, **second.wrote}
             outcome = second
+        switch_to = self._credit_cut(w, outcome)
+        if switch_to is not None:
+            # 12-09 다른 눈 검토 A2 · 총괄 결정: 저절로 잇는 것은 같은 대화로 이을 수 있을 때(Claude 의 같은 세션을 API 키로)의 총괄이
+            # 아닌 역할의 일 턴뿐이다 — 엔진이 바뀌거나(GPT → codex-api · 대체 엔진) 총괄 · 글 턴이면 다시 보내지 않고 알린다
+            if record is not None and not w.role.lead and self._same_talk(w, switch_to):
+                outcome = await self._credit_continue(w, letter, record, outcome, switch_to)
+            else:
+                self._credit_handback(w, record, outcome)
         if (outcome.error and not outcome.got_result and w.resumed and not w.proven and not first_timed_out
-                and not outcome.worked and not outcome.timed_out and outcome.stop != "limit"
+                and not outcome.worked and not outcome.timed_out and outcome.stop not in ("limit", "paid")
                 and not w.stop_requested and not self._closing):
             # 이어 가려던 세션이 턴을 시작도 못 했다(기록이 없음 등) — 새 세션으로 한 번만 다시 한다. 일을 시작한 뒤에
             # 죽었거나 시간을 넘긴 턴은 다시 돌리지 않는다: 같은 일을 두 번 하게 된다(11-16 최종 검수).
@@ -8535,7 +8740,68 @@ class Conductor(rea_host.ReaHost):
             self._followthrough_turn_finished(w, letter, outcome)
         else:
             self._note_answer(w, letter, outcome)
+        if w.paid_cut and w.session is not None:
+            # 12-09 다른 눈 검토 N2: 이 글의 턴(뒷정리 턴 포함)을 유료 신호로 끊은 구독 세션 — 쉼 시간까지 두지 않고, 압축도 보내지 않고 닫는다
+            await self._close_session(w, "limit")
         await self._roll_session(w, letter)
+
+    def _credit_cut(self, w: _Worker, out: _Outcome) -> Role | None:
+        """1.34.0: 크레딧까지 쓰기에서 구독으로 일하던 턴이 한도 거절(100% 등) · 유료 신호(_paid_signal)에 끊겼고 지금 문이 다른 길(API 크레딧 ·
+        대체 엔진의 구독)로 열 수 있는가 → 그 역할(아니면 None). 같은 대화로 이을 수 있는 역할의 일 턴이면 한 번 이어 부르고, 아니면 일을
+        되돌린다(_credit_handback). 일을 시작하기 전에 끊긴 턴은 _refused_before_work 가 줄 앞에 되돌린다. 아껴 쓰기 · 끝까지 쓰기는
+        그대로다(돈이 드는 길을 새로 열지 않는다)."""
+        if w.stop_requested or self._closing or w.session is None or w.session_api or not out.limit_refused:
+            return None
+        if out.got_result and out.ok:
+            return None
+        if limits_mod.mode(_base_engine(w.session_engine or w.role.engine)) != "credits":
+            return None
+        role, _ = self._effective(w.role_file or w.role)
+        if role.engine == (w.session_engine or w.role.engine) and role.api == w.session_api:
+            return None                                   # 넘어갈 길이 없다(키 없음 · 장부 · 대체도 막힘) — 끝난 턴 그대로
+        return role
+
+    @staticmethod
+    def _same_talk(w: _Worker, role: Role) -> bool:
+        """넘어갈 길이 같은 대화를 이을 수 있는가 — Claude 구독 세션 → 같은 엔진의 API 키 세션(_resume_id 로 같은 대화를 연다). GPT 의
+        codex-api · 대체 엔진은 대화를 옮기지 못한다(12-09 다른 눈 검토 A2)."""
+        engine = w.session_engine or w.role.engine
+        return engine == "claude" and role.engine == engine and role.api and not w.session_api
+
+    async def _credit_continue(self, w: _Worker, letter: Letter, record: dict | None, outcome: _Outcome, role: Role) -> _Outcome:
+        """끊긴 일 턴을 같은 대화의 API 키 세션(_same_talk)으로 한 번 이어 부른다. 같은 대화로 열리지 않으면 다시 보내지 않고 일을
+        되돌린다(_credit_handback — 새 대화에 일 글을 다시 실으면 시작한 일을 두 번 한다 · 12-09 다른 눈 검토 A2)."""
+        await self._after_turn(w, record)                 # 끊긴 대화의 기록(세션.json) — 막 연 세션의 첫 턴이어도 같은 대화를 잇게
+        self._talk(w, "system", text="지휘자: 일하던 턴이 구독 한도에 끊겨 API 크레딧 세션으로 한 번 이어 불러요")
+        await self._close_session(w, "engine-switch")
+        if await self._ensure_session(w, letter) or w.session is None or w.stop_requested or self._closing:
+            return outcome
+        if not w.resumed:
+            self._credit_handback(w, record, outcome)
+            return outcome
+        again = ("[지휘자 알림 — 사람의 말이 아니다] 앞 턴이 구독 한도에 끊겼다. 같은 대화를 API 크레딧 세션으로 이어 간다. "
+                 "한 것과 남은 것을 확인하고(바뀐 파일 · 인계) 이어서 마친다.")
+        second = await self._turn(w, letter, again, [], joinable=True)
+        outcome.stop = ""                  # 이어 부른 턴이 끊긴 턴을 잇는다 — 앞 턴의 유료 끊김(paid)을 이 턴의 끝으로 옮기지 않는다(absorb)
+        second.absorb(outcome)
+        second.wrote = {**outcome.wrote, **second.wrote}
+        return second
+
+    def _credit_handback(self, w: _Worker, record: dict | None, out: _Outcome) -> None:
+        """끊긴 턴을 다시 보내지 않고 알린다(12-09 다른 눈 검토 A2 · 총괄 결정) — 그 턴의 끝 글을 「100% 에서 끊김 — 이어 맡겨 주세요」와
+        그 턴에 고친 파일 목록으로 둔다. 일 턴이면 「문제」로 끝나 총괄에게 결과로 가고, 총괄의 턴이면 사람에게 알리고 총괄의 다음 턴
+        머리에 적는다."""
+        files = list(out.wrote)
+        shown = (" · ".join(files[:10]) + (f" 외 {len(files) - 10}개" if len(files) > 10 else "")) or "없음"
+        cut = "돈이 들기 전에 끊김" if out.stop == "paid" else "100% 에서 끊김"
+        out.error = f"{cut} — 이어 맡겨 주세요(이 턴에 고친 파일: {shown})"
+        if w.role.lead:
+            self._system_chat(f"지휘자: 총괄의 턴이 구독 한도에서 끊겼어요 — 이어 말해 주세요(이 턴에 고친 파일: {shown})")
+            self._lead_memo.append(f"앞 턴이 구독 한도에서 끊겼다({cut}) — 같은 일을 다시 하기 전에 이 턴에 고친 파일({shown})과 "
+                                   "인계를 확인한다.")
+        else:
+            self._talk(w, "system", text="지휘자: 구독 한도에서 끊겨 이어 부르지 않고 "
+                       + ("일을 총괄에게 되돌려요" if record is not None else "끊긴 것을 알려요"))
 
     def _refused_before_work(self, w: _Worker, out: _Outcome) -> bool:
         """12-03 전수 조사 Q1: 한도에 거절돼 일을 시작도 못 한 턴인가(거절 사건 · 도구 0 · 사용량 0 · 성공한 결과 없음) — 그 세션의
@@ -8611,7 +8877,7 @@ class Conductor(rea_host.ReaHost):
                 out = await self._turn(w, letter, ROLL_NOTE.format(role=w.name) + (" " + note if note else ""), [])
             finally:
                 w.rolling = False
-            if out.stop == "limit":
+            if out.stop in ("limit", "paid"):     # 12-09 다른 눈 검토 N2: 유료 신호로 끊은 것도 — 그 구독 세션에 압축을 보내지 않는다
                 await self._close_session(w, "limit")
                 return                          # 압축 자체도 모델을 쓸 수 있다.
             if out.compacted and w.session is not None and not w.stop_requested:
@@ -9172,6 +9438,8 @@ class Conductor(rea_host.ReaHost):
         if lead is None or not lead.role.off:
             self._system_chat(f"프로그램이 {label} → {__version__} 로 {'내려갔어요' if down else '올랐어요'}. 바뀐 것은 총괄에게 전했어요.")
         self.store.emit("program.updated", data={"from": old, "to": __version__})
+        if self._program_watch_task is None or self._program_watch_task.done():
+            self._program_watch_task = asyncio.get_running_loop().create_task(self._program_watch(), name="gaf-program-result")
 
     def _restore_split_pending(self, saved, notices=None) -> None:
         if not isinstance(saved, dict):
@@ -10023,7 +10291,7 @@ class Conductor(rea_host.ReaHost):
 
     async def _close_session(self, w: _Worker, reason: str) -> None:
         session, w.session = w.session, None
-        w.evict = False
+        w.evict = w.paid_cut = False
         key_file, w.key_file = w.key_file, None      # 1.31.0: API 키 세션의 키 파일 — 닫으면 도우미가 더는 키를 내지 않는다
         claudekey.close_session_key(key_file)
         if w.token:                              # 닫힌 세션의 표로는 명령을 못 친다
@@ -10281,6 +10549,18 @@ class Conductor(rea_host.ReaHost):
                         # 보낸 뒤에 온 한도 사건으로는 끊지 않는다(이미 시작한 턴 — 끊으면 받은 글을 다시 돌린다)
                         out.limit_refused, out.stop, out.error = True, "limit", out.error or reason
                         break
+                if event.kind == "limit" and not out.got_result and self._paid_signal(w, event.data):
+                    # 12-09 다른 눈 검토 A1: 크레딧까지 쓰기의 구독 턴인데 보류 기준 이상에서 계정이 100% 뒤 돈으로 잇는다는 신호가 왔다 —
+                    # 보낸 턴이라도 여기서 끊는다(이어 가기는 _credit_cut 이 고른다: 같은 대화를 API 키로 · 아니면 일을 되돌린다).
+                    # 답을 낸 뒤에 온 사건은 끊을 것이 없다 — 신호는 다음 경계의 문이 따른다
+                    out.limit_refused, out.stop = True, "paid"
+                    out.error = out.error or "계정이 구독 100% 뒤 돈으로 이어 가는 것을 봐 턴을 끊었다"
+                    # 12-09 다른 눈 검토 N2: 사건을 그만 읽기만 하면 엔진의 턴은 구독으로 계속 돈다 — 시간 상한 길처럼 멈추라고 하고,
+                    # 그 구독 세션은 이 글의 일이 끝나면 쉼 시간을 기다리지 않고 닫는다(이어 가기 · 되돌리기는 _credit_cut 이 고른다)
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(session.interrupt(), 10)
+                    w.paid_cut = True
+                    break
         finally:
             closer = getattr(events, "aclose", None)
             if closer is not None:
@@ -12695,7 +12975,13 @@ class Conductor(rea_host.ReaHost):
                 ("window", "pct", "status", "resets_at", "observed_at", "source")},
                 raw_status=row.get("raw_status"), credits=credits,
                 credit_balance=row.get("credit_balance") if credits and isinstance(row.get("credit_balance"), str) else None,
-                credit_reason=row.get("credit_reason") if credits == "out" and isinstance(row.get("credit_reason"), str) else None)
+                credit_reason=row.get("credit_reason") if credits == "out" and isinstance(row.get("credit_reason"), str) else None,
+                overage=row.get("overage") if row.get("overage") in limits_mod.OVERAGE_STATES else None,     # 1.34.0
+                # 12-09 다른 눈 검토 A1: 꺼진 까닭 · 그 창의 리셋
+                overage_reason=(row.get("overage_reason") if row.get("overage") == "rejected"
+                                and isinstance(row.get("overage_reason"), str) and 0 < len(row["overage_reason"]) <= 80 else None),
+                overage_resets_at=(row.get("overage_resets_at") if row.get("overage") in limits_mod.OVERAGE_STATES
+                                   and type(row.get("overage_resets_at")) is int and row["overage_resets_at"] > 0 else None))
         except (KeyError, TypeError):
             return None
         if (limit.status not in ("ok", "unknown", "hold", "stop")
@@ -12825,8 +13111,10 @@ class Conductor(rea_host.ReaHost):
             return "unknown"                              # 창이 새로 시작됐다 — 옛 값은 버린다
         hold, stop = self._marks(limit.engine)
         mode = limits_mod.mode(limit.engine)
-        # 크레딧까지 쓰기는 아껴 쓰기의 기준이다 — 보류 기준에서 API 길로 넘어간다(Claude 는 API 키 · GPT 는 codex-api)
-        full = mode == "full"
+        # 크레딧까지 쓰기는 아껴 쓰기의 기준이다 — 보류 기준에서 API 길로 넘어간다(Claude 는 API 키 · GPT 는 codex-api).
+        # 1.34.0: 사람이 100% 를 골랐고 계정이 100% 뒤 돈으로 이어 가지 않는 것을 봤으면(_credits_full) 끝까지 쓰기의 기준 — 보류 기준 ~ 멈춤
+        # 기준 사이는 구독으로 계속하고(「ok」) 멈춤 기준 · 거절에서 「stop」 → _limit_gate 가 「api」
+        full = mode == "full" or (mode == "credits" and self._credits_full(limit.engine))
         # 끝까지 쓰기(1.18.0 — 이 PC 에 사람이 정한다): 보류가 없다 · 멈춤 기준 · 거절에서 멈춘다
         base = limits_mod.judge(limit, stop if full else hold, stop)
         if resets is not None and (base in ("hold", "stop")
@@ -12895,7 +13183,7 @@ class Conductor(rea_host.ReaHost):
         hold, stop = self._marks(engine)
         model = self._gate_model(engine, model)       # 12-03 전수 조사 L1: 빈 모델은 실제로 쓰는 모델로
         # 모드(1.18.0)는 화면이 스위치를 그리게 싣는다 · 기준은 아껴 쓰기의 것 그대로(끝까지 쓰기에서 보류 기준을 넘었는지 보인다)
-        marks = {"mode": limits_mod.mode(engine), "hold_pct": hold, "stop_pct": stop}
+        marks = {"mode": limits_mod.mode(engine), "hold_pct": hold, "stop_pct": stop, **self._switch_marks(engine)}
         unused = for_notice and engine not in self._mode_engines()
         for limit in observed.values():
             if unused or not limits_mod.gates(limit, model):
@@ -12931,6 +13219,66 @@ class Conductor(rea_host.ReaHost):
                 "source": limit.source, "windows": windows,
                 "label": WINDOW_WORDS.get(limit.window, limit.window), "who": f"{who} 쓰는 역할" if who else None, **marks,
                 **self._api_marks(engine, status, model)}
+
+    def _paid_after(self, engine: str) -> str:
+        """구독 100% 뒤 계정이 돈으로 이어 가나(1.34.0 · 크레딧까지 쓰기의 100% 고름 — 12-08 사용자 「결제는 막아주고」): on · off · unknown.
+
+        Claude: 한도 사건의 유료 추가 사용(overage — SDK RateLimitInfo.overage_status · allowed · allowed_warning 이면 넘침을 유료로 받는다).
+        GPT: Codex 의 계정 크레딧(credits — usable · using 이면 한도 뒤 저절로 크레딧을 쓴다(끄는 설정이 없다)). 그 엔진의 창 관찰 가운데 그
+        칸이 실린 가장 늦은 것을 쓴다(계정의 설정이라 창과 무관하다) · 없으면 unknown.
+        12-09 다른 눈 검토 A1: 받지 않는다(rejected · out)는 까닭이 풀리지 않는 것이고(limits.overage_fixed · credit_fixed) 그 창의 리셋 전일
+        때만 off 다 — 사람이 정한 월 상한 · 크레딧 떨어짐 · 지출 상한 · 못 읽음은 풀리면 100% 뒤 돈이 든다(unknown → 95%).
+        낡음으로 버리지 않는다 — 쉬는 사이 사건이 없으면 매번 95% 로 돌아 100% 고름이 뜻을 잃는다. 사람이 그사이 켜면 다음 사건에 따른다
+        (도는 구독 턴에 온 그 사건은 턴을 끊는다 — _paid_signal)."""
+        field, paid, free = PAID_SIGNALS.get(engine, ("", (), ()))
+        seen = [limit for limit in self._limits.get(engine, {}).values()
+                if field and getattr(limit, field) is not None and type(limit.observed_at) in (int, float)]
+        if not seen:
+            return "unknown"
+        latest = max(limit.observed_at for limit in seen)
+        rows = [limit for limit in seen if limit.observed_at == latest]
+        if {getattr(limit, field) for limit in rows} & set(paid):
+            return "on"                                   # 같은 때 본 것이 엇갈리면 돈이 드는 쪽으로 본다(닫힌 쪽)
+        now = self.clock()
+        if all(getattr(limit, field) in free and self._paid_closed(limit, now) for limit in rows):
+            return "off"
+        return "unknown"
+
+    def _paid_closed(self, limit: limits_mod.Limit, now: float) -> bool:
+        """받지 않는다는 관찰이 지금도 믿을 만한가(12-09 다른 눈 검토 A1) — 풀리지 않는 까닭이고 · (Claude 는) 그 창의 리셋 전이다."""
+        if limit.engine == "codex":
+            return limits_mod.credit_fixed(limit.credit_reason)
+        if not limits_mod.overage_fixed(limit.overage_reason):
+            return False
+        resets = self._reset_time(limit.overage_resets_at)
+        return resets is None or now < resets
+
+    def _paid_signal(self, w: _Worker, data: dict) -> bool:
+        """크레딧까지 쓰기에서 구독으로 도는 턴에 온 한도 사건이 「100% 뒤 돈으로 잇는다」이고, 그 세션의 문이 보류 기준 이상인가(12-09 다른 눈
+        검토 A1) — 그러면 보낸 턴이라도 끊는다. 끊지 않으면 그 턴이 100% 를 넘어 돈이 든다(97% · 꺼짐으로 연 세션에서 월 상한이 풀린 때 등)."""
+        if w.session_api or w.stop_requested or self._closing:
+            return False
+        engine = _base_engine(w.session_engine or w.role.engine)
+        field, paid, _ = PAID_SIGNALS.get(engine, ("", (), ()))
+        if not field or data.get(field) not in paid or limits_mod.mode(engine) != "credits":
+            return False
+        return self._session_gate(w)[0] in ("hold", "stop")
+
+    def _credits_full(self, engine: str) -> bool:
+        """크레딧까지 쓰기에서 구독을 멈춤 기준(기본 100%)까지 쓰는가(1.34.0) — 사람이 100% 를 골랐고(limits.switch) 계정이 100% 뒤 돈으로
+        이어 가지 않는 것을 봤을 때만. 켜져 있거나 모르면 보류 기준(기본 95%)에서 넘어간다."""
+        return (limits_mod.mode(engine) == "credits" and limits_mod.switch(engine) == "stop"
+                and self._paid_after(engine) == "off")
+
+    def _switch_marks(self, engine: str) -> dict[str, Any]:
+        """화면 · 명령줄이 그릴 크레딧으로 넘어가는 때(1.34.0): switch = 사람이 고른 것(hold · stop) · switch_on = 지금 멈춤 기준까지 구독을
+        쓴다 · switch_held = 100% 를 골랐지만 보류 기준에서 넘어가는 까닭(paid = 계정이 100% 뒤 돈으로 이어 간다 · unknown = 그것을 모른다)."""
+        picked = limits_mod.switch(engine)
+        held = None
+        if limits_mod.mode(engine) == "credits" and picked == "stop":
+            held = {"on": "paid", "unknown": "unknown"}.get(self._paid_after(engine))
+        return {"switch": picked, "switch_on": limits_mod.mode(engine) == "credits" and picked == "stop" and held is None,
+                "switch_held": held}
 
     def _api_ready(self, engine: str = "claude") -> bool:
         """크레딧까지 쓰기의 API 길을 지금 쓸 수 있나 — 모드가 credits · 사람이 넣은 키가 있다 · 거절되지 않았다(GPT 는 장부도)."""
@@ -13109,8 +13457,9 @@ class Conductor(rea_host.ReaHost):
     @staticmethod
     def _past_hold(view: dict[str, Any]) -> bool:
         """끝까지 쓰기로 보류 기준을 넘어 일하는 중인가(막지 않는다 — 알림은 정보로)."""
-        # 크레딧까지 쓰기는 아껴 쓰기의 기준으로 판정해(보류 기준에서 API 로 넘어간다) 여기 들지 않는다
-        return (view.get("mode") == "full" and view["status"] == "ok" and view["pct"] is not None
+        # 크레딧까지 쓰기는 아껴 쓰기의 기준으로 판정해(보류 기준에서 API 로 넘어간다) 여기 들지 않는다 — 1.34.0: 100% 를 골라
+        # 멈춤 기준까지 구독을 쓰는 동안(switch_on)은 든다
+        return ((view.get("mode") == "full" or bool(view.get("switch_on"))) and view["status"] == "ok" and view["pct"] is not None
                 and view["pct"] >= view["hold_pct"])
 
     def _limit_text(self, engine: str, view: dict[str, Any]) -> str:
@@ -13124,6 +13473,8 @@ class Conductor(rea_host.ReaHost):
                 tail += "(" + openai_spend.spent_words(spend) + ")"
         elif view["status"] == "hold":
             tail = f"{who}의 새 일을 보류해요" if who else "새 일을 보류해요"
+        elif view["status"] == "ok" and view.get("mode") == "credits":
+            tail = f"구독을 {view['stop_pct']:g}% 까지 쓰고 API 크레딧으로 넘어가요"     # 1.34.0: 100% 를 골라 보류 기준을 넘었다(_past_hold)
         elif view["status"] == "ok":                  # 끝까지 쓰기로 보류 기준을 넘었다(_past_hold) — 막지 않는다는 것을 밝힌다
             tail = f"끝까지 쓰기로 계속해요({view['stop_pct']:g}% 에서 멈춰요)"
         else:
@@ -13189,7 +13540,8 @@ class Conductor(rea_host.ReaHost):
             self._api_out.pop(engine, None)
             self._api_out_at.pop(engine, None)
             self._api_models_out.pop(engine, None)
-        gates = (limits_mod.mode(engine), self._api_out_reason(engine) if api_path else None,
+        gates = (limits_mod.mode(engine), limits_mod.switch(engine), self._paid_after(engine),      # 1.34.0 넘어가는 때 · 유료 이어 쓰기
+                 self._api_out_reason(engine) if api_path else None,
                  tuple(sorted(self._api_models_out.get(engine, {}).items())),
                  tuple(sorted((name, self._judge(item, now, stale=False)) for name, item in self._limits.get(engine, {}).items())))
         notice_view = self._limit_view(engine, for_notice=True)
@@ -13258,8 +13610,9 @@ class Conductor(rea_host.ReaHost):
             self._clear_notice(key)
             return
         view = self._limit_view(engine, for_notice=True) if view is None else view
-        if mode == "credits" and view.get("api"):
-            # 1.31.0 크레딧까지 쓰기: API 크레딧(Claude API 키 · 1.33.0 GPT 는 codex-api)으로 이어 가는 동안
+        if mode == "credits" and (view.get("api") or self._past_hold(view)):
+            # 1.31.0 크레딧까지 쓰기: API 크레딧(Claude API 키 · 1.33.0 GPT 는 codex-api)으로 이어 가는 동안 · 1.34.0: 100% 를 골라 보류
+            # 기준을 넘어 구독으로 계속하는 동안(「구독을 100% 까지 쓰고 API 크레딧으로 넘어가요」)
             text = f"{self._limit_text(engine, view)} · {FULL_OFF}"
         elif mode == "full" and self._past_hold(view):
             text = f"{self._limit_text(engine, view)} · {FULL_MONEY} · {FULL_OFF}"
@@ -13321,6 +13674,8 @@ class Conductor(rea_host.ReaHost):
             return "구독이 풀리거나 키를 다시 넣으면 사라져요"
         if key == ENGINE_RESTART_NOTICE:              # 12-03 전수 조사 새-2: 다시 켜야 새 엔진 값을 쓴다
             return "지휘자를 다시 켜면 사라져요"
+        if remote and key in (PROGRAM_NOTICE, ORIGINALS_NOTICE):   # 1.34.0 B · C1: 올리기 · 「나중에」는 PC 화면에서
+            return "PC 화면에서 올려요"
         if remote and key.startswith("remote:"):
             return "PC 화면에서만 지워요"
         return ""
@@ -13333,16 +13688,36 @@ class Conductor(rea_host.ReaHost):
         """
         # 12-03 전수 조사 S18: 화면이 펼친 알림을 기억할 열쇠 — 글(한도 % 등)이 바뀌어도 같다. 안의 이름(폴더 경로가 들 수 있다)은
         # 싣지 않고 그 해시만 싣는다.
+        # 1.34.0 B: 단추가 붙는 알림(actions — 화면이 do 로 할 일을 고른다) — 프로그램 새 판은 PC 화면에만
         return [{**{key: item[key] for key in ("level", "text", "since")},
-                 "key": hashlib.sha256(item["key"].encode("utf-8")).hexdigest()[:12], "hold": self._notice_hold(item["key"], remote)}
+                 "key": hashlib.sha256(item["key"].encode("utf-8")).hexdigest()[:12], "hold": self._notice_hold(item["key"], remote),
+                 **({"actions": [{"label": "업데이트", "do": "program"}, {"label": "나중에", "do": "program-later"}]}
+                    if item["key"] == PROGRAM_NOTICE and not remote else {}),
+                 **({"actions": [{"label": "업데이트", "do": "originals"}, {"label": "나중에", "do": "originals-later"}]}
+                    if item["key"] == ORIGINALS_NOTICE and not remote else {})}
                 for item in self._notices if not (remote and item["key"].startswith("remote:"))]
 
     def clear_notices(self, prefix: str = "", *, remote: bool = False) -> None:
         """사람이 본 알림을 치운다(한도 알림은 한도가 풀릴 때 스스로 사라진다)."""
         shown = any(item["key"] == LOST_NOTICE for item in self._notices)
+        program = any(item["key"] == PROGRAM_NOTICE for item in self._notices)
+        upstream = any(item["key"] == ORIGINALS_NOTICE for item in self._notices)
+        broken = any(item["key"] == ORIGINALS_BROKEN for item in self._notices)
         self._notices = [item for item in self._notices
                          if self._notice_hold(item["key"], remote)
                          or not item["key"].startswith(prefix)]
+        if broken and not any(item["key"] == ORIGINALS_BROKEN for item in self._notices):
+            self._originals_broken = (self._originals_broken[0], self._originals_broken[0])      # 사람이 봤다 — 같은 것은 다시 띄우지 않는다
+        if program and not any(item["key"] == PROGRAM_NOTICE for item in self._notices):
+            with contextlib.suppress(OSError):   # 1.34.0 B: 사람이 지웠다 — 그 판은 「나중에」와 같다(다음 점검에 다시 띄우지 않는다)
+                latest = self.program_view()["latest"]
+                if latest:
+                    newversion.dismiss(latest)
+        if upstream and not any(item["key"] == ORIGINALS_NOTICE for item in self._notices):
+            with contextlib.suppress(OSError, ValueError):   # 1.34.0 C1: 서랍 원문 알림도 지우면 그 판은 「나중에」
+                latest = originals.view()["latest"]
+                if latest:
+                    originals.dismiss(latest)
         if shown and not any(item["key"] == LOST_NOTICE for item in self._notices):
             self._lost_actions = []                  # 사람이 보고 지웠다 — 다음에 켤 때 다시 띄우지 않는다(밀려나 못 본 것은 남긴다)
         self._touch()

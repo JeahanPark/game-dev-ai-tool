@@ -490,7 +490,7 @@ def create_role(paths: Paths, config: Config, name: str, *, duty="", engine=None
             raise RoleError("총괄 역할에는 서랍 template 을 쓸 수 없다")
         template = library.role_id(template)
         try:
-            _, body = library.load("roles", template)
+            template_meta, body = library.load("roles", template)
         except library.LibraryError as exc:
             raise RoleError(f"{exc} · python -m gaf library list --kind roles 로 찾는다") from exc
         header_end = _header_end(text.splitlines(keepends=True))
@@ -500,7 +500,10 @@ def create_role(paths: Paths, config: Config, name: str, *, duty="", engine=None
             header = f"{before}\nrea: true\n{closing}\n"
         text = (header + f"# {name}\n\n" + (f"{duty}\n\n" if duty else "") + body.strip("\n") + "\n\n"
                 + render_template(base[base.index("## 일하는 법"):], **values).rstrip() + "\n\n"
-                + f"<!-- 역할 서랍 roles/{template} 에서 꺼냄 · 출처와 라이선스: 프레임워크의 gaf/library/NOTICE.md -->\n")
+                + f"<!-- 역할 서랍 roles/{template} 에서 꺼냄 · "
+                # 1.34.0 C1: 원문과 합친 역할 글이면 읽은 원문의 판(이 PC 마다 다를 수 있다)
+                + (f"원문 {library.originals.NAME} {template_meta['origin']} · " if template_meta.get("origin") else "")
+                + "출처와 라이선스: 프레임워크의 gaf/library/NOTICE.md -->\n")
     if isinstance(fallback, dict) and not lead_template:
         # 1.30.0: 서랍 역할 글이 권한 대체 엔진(그 글의 머리말 fallback — 지휘자의 new_role 이 권한 엔진으로 만들 때만 준다).
         # 총괄 틀과 같이 세기 바로 뒤에 둔다. 꼴은 아래 parse_role_text 가 폴더를 만들기 전에 본다

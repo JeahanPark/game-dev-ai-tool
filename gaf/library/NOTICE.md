@@ -8,6 +8,13 @@
 | 판 | v1.3.0 · 커밋 `abc0de79d6ceb0b5d7aa693945849b3937afbe6a`(2026-11-09) |
 | 라이선스 | MIT — 아래 전문 |
 | 받은 날 | 2026-11-16(읽기만 했다 — 그 저장소의 스크립트 · 훅 · 설정은 넣지 않았고 돌리지도 않았다) |
+| 원문 그대로 | `gaf/upstream/claude-code-game-studios/v1.3.0/` — 아래 「원문 그대로 + 덧붙임」 |
+
+## 원문 그대로 + 덧붙임(1.34.0)
+
+- 그 저장소의 글(`.md`) 가운데 서랍이 쓰는 폴더(`.claude/agents` · `.claude/skills` · `.claude/docs/templates` · `.claude/rules` · `.claude/docs/director-gates` · `.claude/genres` · `docs/engine-reference`)의 것 495개와 `LICENSE` 를 **받은 그대로** `gaf/upstream/claude-code-game-studios/v1.3.0/` 에 싣는다. 맨 앞 `.claude` 는 `claude` 로 두었다(배포 묶음이 `.claude` 폴더를 빼서). 파일마다의 git 지문과 원래 경로는 그 폴더의 `source.json` 에 있다. 남의 글 인용 모음(`.claude/genres/sources.md`)은 싣지 않는다.
+- 서랍 글의 머리말 `mode` 가 `append` 인 글은 읽을 때 그 원문 + 이 틀의 덧붙임으로 합쳐진다(`mode` 가 없거나 `replace` 면 아래 「칸마다」처럼 고쳐 쓴 한국어 글 그대로). 1.34.0 에서 원문 길을 타는 것은 엔진 참조 48개와 역할 둘(`creative-director` · `godot-specialist` — 원문 + 한국어 덧붙임)이다.
+- 이 PC 의 사람이 화면(PC)에서 그 저장소의 새 판을 받아 올릴 수 있다 — 받은 판은 이 프로그램의 사용자 폴더(`~/.gaf/upstream/`)에 두고, 라이선스가 이 고지와 같은 MIT 일 때만 올린다.
 
 ## 칸마다 — 무엇을 어떻게 옮겼나
 
@@ -20,7 +27,7 @@
 | `templates/` 문서 틀 | 70 | `.claude/docs/templates/` 의 파일 74개(글 70개 + 웹 게임 시작 틀의 코드 · 설정 파일 4개) 가운데 글 67개 | 한국어로 고쳐 썼다. `feature-map` · `research-brief` · `teardown-brief` 셋은 이 틀에서 쓴 글이다 |
 | `rules/` 규칙 | 21 | `.claude/rules/*.md` 14개 · `.claude/docs/director-gates.md` 와 `director-gates/` 의 28개 | 한국어로 고쳐 썼다(검토 질문 28개는 분야 일곱으로 묶었다) |
 | `genres/` 장르 시트 | 72 | `.claude/genres/chipsets/*.md` 69개 · `.claude/genres/` 의 공통 글 3개 | 한국어로 고쳐 썼다 |
-| `engines/` 엔진 참조 | 56 | `docs/engine-reference/<godot·unity·unreal·web>/` 의 글 48개와 이 틀에서 쓴 웹 글 4개 | **받은 그대로 둔 영어 글 48개**는 머리말과 알림 한 줄만 붙였다. `read-first` 넷은 원문 `VERSION.md` 와 전수검사의 지적을 한국어로 정리했다. 웹 권장 구조 글 넷은 이 틀에서 썼다 |
+| `engines/` 엔진 참조 | 56 | `docs/engine-reference/<godot·unity·unreal·web>/` 의 글 48개와 이 틀에서 쓴 웹 글 4개 | **받은 그대로 둔 영어 글 48개**는 머리말만 두고 읽을 때 원문(`gaf/upstream/…`)에 알림 한 줄을 붙인다(칸의 `_읽는법.md`). `read-first` 넷은 원문 `VERSION.md` 와 전수검사의 지적을 한국어로 정리했다. 웹 권장 구조 글 넷은 이 틀에서 썼다 |
 
 ## 고친 것
 

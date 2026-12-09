@@ -72,6 +72,7 @@ _RUN_HOME_IN_COMMAND = re.compile(rf"(?:appdata[\\/]+local|localappdata[%}}]?|\.
 # `mygaf-rea`) 다른 이름이다.
 _REA_TEMP_IN_TEXT = re.compile(r"(?<![\w.\-])" + re.escape(gaf_paths.REA_TEMP_FOLDER) + _NAME_END, re.IGNORECASE)
 REA_TEMP_REASON = "늘 막는 곳이다: REA 의 임시 자리(PC 의 임시 폴더의 gaf-rea — 지휘자가 띄운 REA 만 쓴다)"
+UPSTREAM_REASON = "늘 막는 곳이다: 사람이 받은 서랍 원문의 자리(~/.gaf/upstream — 총괄 · 새 역할이 읽는 글이다)"
 SECRET_REASON = "접근 값 파일과 이 도구가 제한하는 지휘자 경로는 세션이 읽지 않는다 — 결과는 도구 `result`(없으면 셸 명령 `gaf result`), 올린 그림은 Read 로 본다"
 # 세션의 표(GAF_SESSION)를 지우거나 비운 채 `gaf …` 를 치면 사람이 친 명령으로 통한다(11-12 QA 명령-019) — 그 이름이 든 셸 명령을 막는다.
 # 알아볼 수 있는 꼴만 막는다(`env -i` · 스크립트로 지우는 것은 못 막는다 — 설계 §7 의 한계).
@@ -103,6 +104,12 @@ _LIMITS_SWITCH = re.compile(r"\bgaf\b[\s\S]{0,40}\blimits\b[\s\S]{0,60}\bset_mod
                             r"|\bgaf\b[\s\S]{0,20}\blimits\b[\"']?\s+[\"']?mode\b"
                             r"|\b_limits\s*\(", re.IGNORECASE)
 LIMITS_REASON = "한도 모드(끝까지 쓰기 · 아껴 쓰기)는 사람이 바꾼다(PC 화면의 설정 · 사람의 터미널) — 세션은 바꾸지 않는다"
+# 서랍 원문을 받고 올리고 되돌리는 것(1.34.0 C1)도 사람이 한다 — 이 PC 의 모든 프로젝트가 읽는 역할 글이 바뀐다. 한도 모드와 같은 꼴로
+# 이름만 본다(12-09 다른 눈 검토 2). 하는 쪽(gaf/originals.py 의 _refuse_session · gaf/cli.py 의 origin)도 세션이 띄운 프로세스면 거절한다.
+_ORIGINALS_SWITCH = re.compile(r"\bgaf\b[\s\S]{0,20}\blibrary\b[\"']?\s+[\"']?origin\b"
+                               r"|\bgaf\b[\s\S]{0,40}\boriginals\b[\s\S]{0,60}\b(?:apply|rollback|prepare|preview|dismiss)\b"
+                               r"|\b_origin\s*\(", re.IGNORECASE)
+ORIGINALS_REASON = "서랍 원문을 받고 올리고 되돌리는 것은 사람이 한다(PC 화면의 설정 「프로그램」 · 사람의 터미널) — 세션은 서랍 글을 읽기만 한다"
 # PC 를 사설망 · 인터넷에 여는 일(Tailscale 의 serve · funnel · 설정)은 사람이 한다(11-16 공개 길) — 세션이 스스로 넘김을 걸면
 # 등록한 기기만 들이는 문은 그대로여도, 공개 문의 따로 둔 한도를 비켜 지휘자의 본 포트가 인터넷에 놓인다.
 # 읽기만 하는 것(`tailscale status` · `ip` · `version`)은 그대로 둔다. 알아볼 수 있는 꼴만 막는다(스크립트 속의 호출은 못 막는다).
@@ -443,6 +450,9 @@ def _can_write_place(full: str, globs, base: Path, *, library_raw=False) -> tupl
     # 이 프로그램이 받아 둔 도구(REA · 그 Node — 1.17.0)는 지휘자가 샌드박스 밖에서 돌린다 — 세션이 고칠 수 있으면 무엇이든 돌리게 된다.
     if _reaches(full, _canon(user_dir() / "tools", base), search=False):
         return False, "늘 막는 곳이다: 이 프로그램이 받아 둔 도구의 자리(~/.gaf/tools — 지휘자가 돌리는 프로그램이다)"
+    # 1.34.0 C1: 사람이 받은 서랍 원문(~/.gaf/upstream) — 총괄 · 새 역할이 읽는 글이라 세션이 고치면 글을 심게 된다(지문은 접근 값 폴더)
+    if _reaches(full, _canon(user_dir() / "upstream", base), search=False):
+        return False, UPSTREAM_REASON
     # REA 의 임시 자리(1.17.1)에 쓰는 것은 지휘자가 띄운 REA 뿐이다 — `.gaf/rea/` 와 같은 뜻. 프로젝트 밖이라 ALWAYS_DENY 가 닿지 않고, 프로젝트
     # 밖 폴더 승인이 PC 의 임시 폴더를 열면 쓰기 범위 안이 된다 — 그래서 범위보다 먼저 본다.
     temp = _rea_temp_place()
@@ -4169,6 +4179,8 @@ def _check_tool(tool_name, tool_input, *, write, root, bash_deny, rea, cwd) -> t
             return False, PARTS_REASON
         if _LIMITS_SWITCH.search(command):
             return False, LIMITS_REASON
+        if _ORIGINALS_SWITCH.search(command):
+            return False, ORIGINALS_REASON
         if _TAILNET_COMMAND.search(command):
             return False, TAILNET_REASON
         if _changes_git_config(command, _tool_mode(tool_name, tool_input)):

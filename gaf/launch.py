@@ -181,15 +181,20 @@ def keep_env(environ) -> None:
     _KEPT_ENV = dict(environ)
 
 
-def spawn(root, *, popen=subprocess.Popen):
-    """`python -m gaf serve --root <폴더>` 를 창 없이 띄운다 → 띄운 프로세스."""
+KEEP_ORDER = "GAF_KEEP_ORDER"         # 올림이 다시 켠 지휘자 — 목록 차례를 바꾸지 않는다(1.34.0 · 옛 판은 모르는 환경변수라 지나친다)
+
+
+def spawn(root, *, popen=subprocess.Popen, keep_order: bool = False):
+    """`python -m gaf serve --root <폴더>` 를 창 없이 띄운다 → 띄운 프로세스. keep_order 는 올림이 다시 켤 때(목록 차례를 그대로)."""
     root = Path(root).resolve()
     state = Paths(root).state_dir
     state.mkdir(parents=True, exist_ok=True)
     command = [_python(), "-X", "utf8", "-m", "gaf", "serve", "--root", str(root)]
     # 세션 안에서 띄워도 사람이 띄운 지휘자여야 한다 — 세션에 준 값은 물려주지 않는다.
     base = os.environ if _KEPT_ENV is None else _KEPT_ENV
-    env = {key: value for key, value in base.items() if key not in SESSION_ENV}
+    env = {key: value for key, value in base.items() if key not in SESSION_ENV and key != KEEP_ORDER}
+    if keep_order:
+        env[KEEP_ORDER] = "1"
     # 1.32.0 다른 눈 검토 1: 설치가 방금 winget 으로 깐 Git · Unity CLI 의 자리는 레지스트리에만 있다 — 지휘자가 찾게 물려준다
     winpath.refresh(env)
     options = dict(cwd=str(Path(__file__).resolve().parent.parent), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -231,7 +236,7 @@ def _log_tail(paths: Paths) -> str:
 
 
 def start(root, *, popen=subprocess.Popen, probe=probe, sleep=time.sleep, clock=time.monotonic,
-          timeout: float = READY_SECONDS) -> tuple[dict | None, str, bool]:
+          timeout: float = READY_SECONDS, keep_order: bool = False) -> tuple[dict | None, str, bool]:
     """떠 있으면 그 기록을, 꺼져 있으면 띄워서 준비된 기록을 준다 → (기록, 오류 글, 이번에 띄웠나)."""
     paths = Paths(Path(root).resolve())
     record = read_server(paths)
@@ -246,7 +251,7 @@ def start(root, *, popen=subprocess.Popen, probe=probe, sleep=time.sleep, clock=
     if not paths.config.is_file():
         return None, f"gaf 프로젝트가 아니에요: {paths.root}. 먼저 python -m gaf init --root <폴더> 를 실행해 주세요", False
     try:
-        process = spawn(paths.root, popen=popen)
+        process = spawn(paths.root, popen=popen, keep_order=keep_order)
     except OSError as error:
         return None, f"지휘자를 띄우지 못했어요: {error}", False
     deadline = clock() + timeout

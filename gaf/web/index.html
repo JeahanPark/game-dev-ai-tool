@@ -61,6 +61,7 @@ pre{font-size:calc(13px*var(--u));white-space:pre-wrap;overflow-wrap:anywhere;ba
 .bar-title{flex:1;min-width:0;display:flex;align-items:baseline;gap:10px;padding:0 6px}.bar-title h2{flex:none;max-width:60%}.bar-title h2,.bar-title span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 #side-open{position:relative}.badge{position:absolute;top:5px;right:5px;width:8px;height:8px;border-radius:50%;background:var(--need)}
 .notices{padding:0 16px;max-height:30dvh;overflow:auto}.notices:empty{display:none}
+.notice-actions{display:flex;gap:8px;margin:-4px 0 8px}
 .notice{color:var(--warn);background:#2A2114;border:1px solid #6B5320;border-radius:8px;padding:8px 12px;margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere}
 #chat{flex:1;min-height:0;overflow:auto;overflow-anchor:none;display:flex;flex-direction:column}
 .column{width:100%;max-width:calc(820px*var(--u));margin:0 auto;padding:0 20px}
@@ -105,7 +106,7 @@ video,audio{display:block;width:100%;max-width:100%;min-width:0}video{max-height
 .options{display:flex;flex-wrap:wrap;gap:8px}.option{text-align:left;display:flex;flex-direction:column;gap:2px;flex:1 1 150px;min-height:44px}.option[aria-pressed=true]{border-color:var(--need);background:#2A2114}
 .composer{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:10px 12px 8px;display:grid;gap:6px}.composer.drag,.composer:focus-within{border-color:var(--focus)}
 #text{width:100%;border:0;background:none;resize:none;padding:4px;min-height:32px;max-height:40dvh;outline:none;display:block}
-.mic-control{display:flex;align-items:center;gap:6px;margin-left:auto}.composer-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
+.mic-control{display:flex;align-items:center;gap:6px;margin-left:auto;min-width:0}.composer-row{display:flex;flex-wrap:nowrap;align-items:center;gap:8px;min-width:0}
 .round{width:calc(34px*var(--u));height:calc(34px*var(--u));padding:0;border-radius:50%;display:inline-grid;place-items:center;flex:none}
 .send{background:var(--text);border-color:var(--text);color:#111}.send:hover:not(:disabled){background:#fff;border-color:#fff}
 .stop{background:var(--bad);border-color:var(--bad);color:#fff}.stop:hover:not(:disabled){background:#F2555A;border-color:#F2555A}
@@ -140,10 +141,11 @@ video,audio{display:block;width:100%;max-width:100%;min-width:0}video{max-height
 .menu-chip{border-radius:999px;padding:2px 10px;min-height:calc(30px*var(--u));font-size:calc(13px*var(--u))}
 .menu-chip.on{background:var(--text);border-color:var(--text);color:#111}
 .menu-chip small{margin-left:4px;font-size:.8em}
-.model-slot{flex:1 1 0;min-width:0;display:flex}
+.model-slot{flex:1 1 auto;min-width:calc(96px*var(--u));display:flex}.composer-row:has(#mic-status:not([hidden])) .model-slot{min-width:0;flex-shrink:1000}
 .model-pill{flex:0 1 auto;min-width:0;display:inline-flex;align-items:center;gap:4px;border-radius:999px;padding:2px 10px;min-height:calc(30px*var(--u));font-size:calc(12px*var(--u));color:var(--muted);background:none}
 .model-pill::after{content:'▾';flex:none}
 .model-pill span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.mode-chip{justify-self:start;max-width:100%;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--warn);border-color:currentColor;border-radius:999px;background:none;padding:2px 12px;min-height:calc(30px*var(--u));font-size:calc(12px*var(--u))}
 #menu-items{display:grid}.role-info .path{margin:0 0 6px;color:var(--muted);font-size:calc(12px*var(--u))}.role-info .prose+.path{margin-top:16px}.role-info .prose{margin-top:8px}
 dialog{color:var(--text);background:var(--card);border:1px solid var(--edge);border-radius:14px;width:min(calc(640px*var(--u)),95vw);max-width:95vw;max-height:92dvh;padding:0;overflow:hidden}dialog::backdrop{background:#0009}
 dialog[open]{display:flex;flex-direction:column}.dialog-head{display:flex;align-items:center;gap:16px;padding:14px 20px;flex:none;border-bottom:1px solid var(--line)}.dialog-head button{margin-left:auto}
@@ -191,7 +193,7 @@ dialog[open]{display:flex;flex-direction:column}.dialog-head{display:flex;align-
 @media(max-width:899px){:root{font-size:15px}.app{display:block}.side,.main,.panel{display:none;height:100dvh;border:0}
 .app[data-view=list] .side,.app[data-view=chat] .main,.app[data-view=panel] .panel{display:flex}
 .phone-only{display:inline-grid}.tabs{gap:2px}.tabs button{padding:6px 7px}.tabs .wide{display:none}.column{padding:0 14px}.bar-title{display:grid;gap:0}.bar-title h2{max-width:100%}.side-list{padding-bottom:20px}}
-@media(max-width:899px),(pointer:coarse){button,.link,.tools>summary,input,select,.model-pill,.menu-chip{min-height:44px}button{min-width:44px}.icon-button,.round{width:44px;height:44px}.tools>summary{padding:0}#text{min-height:44px;padding:10px 4px}.change>summary{min-height:44px}}
+@media(max-width:899px),(pointer:coarse){button,.link,.tools>summary,input,select,.model-pill,.mode-chip,.menu-chip{min-height:44px}button{min-width:44px}.icon-button,.round{width:44px;height:44px}.tools>summary{padding:0}#text{min-height:44px;padding:10px 4px}.change>summary{min-height:44px}}
 @media(max-width:899px),(pointer:coarse){.row .pick,.attention{min-height:44px}.row .more,.row .team-toggle{width:44px;min-width:44px;height:44px;min-height:44px}}  /* 1.25.3 시안 A 의 32px 줄도 폰 · 터치에서는 44px(탐침 「폰: 단추가 44px 이상」) */
 @media(max-width:899px){#notices>.notice{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}#notices>.notice[aria-expanded=true]{white-space:pre-wrap}}  /* 1.27.1: 폰은 알림 한 줄 · 눌러 펼침 · 12-03 전수 조사 S17: 로그인 띠는 접지 않는다 */
 </style>
@@ -238,7 +240,7 @@ dialog[open]{display:flex;flex-direction:column}.dialog-head{display:flex;align-
 <div class="dock"><div class="column">
 <section id="decisions" hidden aria-label="내가 정할 것"><div id="decision-list"></div></section>
 <div id="live" class="live" hidden><span class="live-dots" aria-hidden="true"><i>•</i><i>•</i><i>•</i></span><span id="live-text"></span></div>
-<form id="composer" class="composer"><label id="text-label" for="text" class="sr">총괄에게</label><textarea id="text" rows="1" placeholder="맡길 일이나 보탤 말을 적어 주세요"></textarea><div id="attachments"></div><input id="image-files" type="file" accept="image/*" multiple hidden><div class="composer-row"><button id="image-add" type="button" class="icon-button" aria-label="그림 넣기" data-icon="image"></button><span class="model-slot"><button id="model-edit" type="button" class="model-pill" aria-haspopup="menu" aria-expanded="false" aria-label="모델 · 세기 바꾸기" hidden><span id="model"></span></button></span><span id="full-mode" class="tag warn" hidden></span><div class="mic-control"><span id="mic-status" class="live" hidden><span id="mic-meter" aria-hidden="true"></span><span id="mic-dots" class="live-dots" aria-hidden="true" hidden><i>•</i><i>•</i><i>•</i></span><span id="mic-text"></span></span><button id="mic" type="button" class="icon-button" aria-label="음성 입력" aria-pressed="false" data-icon="mic" hidden></button></div><button id="stop" type="button" class="round stop" aria-label="멈춤" data-icon="stop" hidden></button><button id="send" type="submit" class="round send" aria-label="보내기" data-icon="up"></button></div></form>
+<form id="composer" class="composer"><label id="text-label" for="text" class="sr">총괄에게</label><textarea id="text" rows="1" placeholder="맡길 일이나 보탤 말을 적어 주세요"></textarea><div id="attachments"></div><input id="image-files" type="file" accept="image/*" multiple hidden><button id="full-mode" type="button" class="mode-chip" aria-label="한도 모드" hidden></button><div class="composer-row"><button id="image-add" type="button" class="icon-button" aria-label="그림 넣기" data-icon="image"></button><span class="model-slot"><button id="model-edit" type="button" class="model-pill" aria-haspopup="menu" aria-expanded="false" aria-label="모델 · 세기 바꾸기" hidden><span id="model"></span></button></span><div class="mic-control"><span id="mic-status" class="live" hidden><span id="mic-meter" aria-hidden="true"></span><span id="mic-dots" class="live-dots" aria-hidden="true" hidden><i>•</i><i>•</i><i>•</i></span><span id="mic-text"></span></span><button id="mic" type="button" class="icon-button" aria-label="음성 입력" aria-pressed="false" data-icon="mic" hidden></button></div><button id="stop" type="button" class="round stop" aria-label="멈춤" data-icon="stop" hidden></button><button id="send" type="submit" class="round send" aria-label="보내기" data-icon="up"></button></div></form>
 <p id="message" class="message" role="status"></p>
 </div></div>
 </section>
@@ -253,7 +255,7 @@ dialog[open]{display:flex;flex-direction:column}.dialog-head{display:flex;align-
 </aside>
 </div>
 <div id="menu" class="menu" hidden><div id="menu-items" role="menu" aria-label="세션 메뉴"></div></div>
-<dialog id="settings" aria-labelledby="settings-title"><div class="dialog-head"><button id="settings-back" type="button" class="icon-button" aria-label="설정 갈래 목록으로" hidden>‹</button><h2 id="settings-title">설정</h2><button type="button" data-close="settings">닫기</button></div><div class="dialog-body settings-split"><p id="settings-error" class="message" role="status"></p><div id="settings-nav" role="tablist" aria-orientation="vertical" aria-label="설정 갈래"><button type="button" role="tab" data-tab="login">AI 로그인</button><button type="button" role="tab" data-tab="limits">사용량</button><button type="button" role="tab" data-tab="roles">역할</button><button type="button" role="tab" data-tab="outside">프로젝트 밖 폴더</button><button type="button" role="tab" data-tab="remote">원격 기기</button><button type="button" role="tab" data-tab="voice">음성 입력</button><button type="button" role="tab" data-tab="tools">외부 도구</button><button type="button" role="tab" data-tab="program">프로그램</button></div><p id="settings-version" class="muted"></p><div class="settings-pane" role="tabpanel"><section id="settings-login-section" data-tab="login" hidden><h3>AI 로그인</h3><div id="settings-login"></div></section><section id="settings-limits-section" data-tab="limits"><h3>사용량</h3><div id="settings-limits"></div><form id="claude-key-form" class="form" hidden><label for="claude-key">Claude API 키(크레딧까지 쓰기에서 써요 · 넣은 값은 다시 보이지 않아요)</label><div class="pick-row"><input id="claude-key" type="password" autocomplete="off" placeholder="sk-ant-…"><button id="claude-key-save" type="submit">저장</button><button id="claude-key-clear" type="button" hidden>지우기</button></div><p id="claude-key-error" class="message" role="status"></p></form></section><section id="settings-roles-section" data-tab="roles"><h3>역할</h3><div id="settings-roles"></div></section><section id="settings-outside-section" data-tab="outside" hidden><h3>프로젝트 밖 폴더</h3><p id="settings-outside-note" class="muted"></p><div id="settings-outside"></div><form id="outside-form" class="form" hidden><div class="pick-row"><input id="outside-name" maxlength="30" placeholder="이름(예: 그림)" aria-label="프로젝트 밖 폴더의 이름"><input id="outside-about" maxlength="200" placeholder="설명(선택)" aria-label="이름의 설명"><button type="submit">이름 더하기</button></div></form></section><section id="settings-remote-section" data-tab="remote"><h3>원격 기기</h3><div id="settings-remote"></div></section><section id="settings-voice" data-tab="voice"><h3>음성 입력</h3><p id="voice-status"></p><div id="voice-use" class="form" role="radiogroup" aria-label="받아쓰기에 쓸 것"><label class="kind"><input id="voice-use-gpt" type="radio" name="voice-use">GPT</label><label class="kind"><input id="voice-use-local" type="radio" name="voice-use">이 PC</label></div><p id="voice-use-text" class="muted" hidden></p><form id="voice-form" class="form"><label for="voice-key">GPT 받아쓰기용 OpenAI API 키(넣은 값은 다시 보이지 않아요)</label><div class="pick-row"><input id="voice-key" type="password" autocomplete="off" placeholder="sk-…"><button id="voice-save" type="submit">저장</button><button id="voice-clear" type="button" hidden>지우기</button></div><p class="muted">ChatGPT Pro 구독이면 ChatGPT 설정 → Billing 에서 API 크레딧을 받고 API 키를 만들어 주세요. 키를 넣으면 말을 마칠 때 목소리를 OpenAI 로 보내 받아써요.</p><p id="voice-error" class="message" role="status"></p></form></section><section id="settings-app" data-tab="remote" hidden><h3 class="sub">앱으로 쓰기</h3><p id="app-status" role="status"></p><button id="app-install" type="button" hidden>홈 화면에 앱으로 설치</button></section><section id="settings-program" data-tab="program" hidden><h3>프로그램</h3><p>창을 닫아도 AI 는 뒤에서 계속 일해요. 다 끄려면 아래 단추를 눌러 주세요.</p><button id="program-shutdown" type="button" class="danger">프로그램 끄기</button><button id="program-after-work" type="button">일이 끝나면 끄기</button><p id="program-update" role="status" hidden></p><button id="program-cancel" type="button" hidden>취소</button></section><section id="settings-tools-section" data-tab="tools" hidden><h3>외부 도구</h3><div id="settings-tools"></div><div id="tool-editor"></div><p id="tools-error" class="message" role="status"></p></section></div></div></dialog>
+<dialog id="settings" aria-labelledby="settings-title"><div class="dialog-head"><button id="settings-back" type="button" class="icon-button" aria-label="설정 갈래 목록으로" hidden>‹</button><h2 id="settings-title">설정</h2><button type="button" data-close="settings">닫기</button></div><div class="dialog-body settings-split"><p id="settings-error" class="message" role="status"></p><div id="settings-nav" role="tablist" aria-orientation="vertical" aria-label="설정 갈래"><button type="button" role="tab" data-tab="login">AI 로그인</button><button type="button" role="tab" data-tab="limits">사용량</button><button type="button" role="tab" data-tab="roles">역할</button><button type="button" role="tab" data-tab="outside">프로젝트 밖 폴더</button><button type="button" role="tab" data-tab="remote">원격 기기</button><button type="button" role="tab" data-tab="voice">음성 입력</button><button type="button" role="tab" data-tab="tools">외부 도구</button><button type="button" role="tab" data-tab="program">프로그램</button></div><p id="settings-version" class="muted"></p><div class="settings-pane" role="tabpanel"><section id="settings-login-section" data-tab="login" hidden><h3>AI 로그인</h3><div id="settings-login"></div></section><section id="settings-limits-section" data-tab="limits"><h3>사용량</h3><div id="settings-limits"></div><form id="claude-key-form" class="form" hidden><label for="claude-key">Claude API 키(크레딧까지 쓰기에서 써요 · 넣은 값은 다시 보이지 않아요)</label><div class="pick-row"><input id="claude-key" type="password" autocomplete="off" placeholder="sk-ant-…"><button id="claude-key-save" type="submit">저장</button><button id="claude-key-clear" type="button" hidden>지우기</button></div><p id="claude-key-error" class="message" role="status"></p></form></section><section id="settings-roles-section" data-tab="roles"><h3>역할</h3><div id="settings-roles"></div></section><section id="settings-outside-section" data-tab="outside" hidden><h3>프로젝트 밖 폴더</h3><p id="settings-outside-note" class="muted"></p><div id="settings-outside"></div><form id="outside-form" class="form" hidden><div class="pick-row"><input id="outside-name" maxlength="30" placeholder="이름(예: 그림)" aria-label="프로젝트 밖 폴더의 이름"><input id="outside-about" maxlength="200" placeholder="설명(선택)" aria-label="이름의 설명"><button type="submit">이름 더하기</button></div></form></section><section id="settings-remote-section" data-tab="remote"><h3>원격 기기</h3><div id="settings-remote"></div></section><section id="settings-voice" data-tab="voice"><h3>음성 입력</h3><p id="voice-status"></p><div id="voice-use" class="form" role="radiogroup" aria-label="받아쓰기에 쓸 것"><label class="kind"><input id="voice-use-gpt" type="radio" name="voice-use">GPT</label><label class="kind"><input id="voice-use-local" type="radio" name="voice-use">이 PC</label></div><p id="voice-use-text" class="muted" hidden></p><form id="voice-form" class="form"><label for="voice-key">GPT 받아쓰기용 OpenAI API 키(넣은 값은 다시 보이지 않아요)</label><div class="pick-row"><input id="voice-key" type="password" autocomplete="off" placeholder="sk-…"><button id="voice-save" type="submit">저장</button><button id="voice-clear" type="button" hidden>지우기</button></div><p class="muted">ChatGPT Pro 구독이면 ChatGPT 설정 → Billing 에서 API 크레딧을 받고 API 키를 만들어 주세요. 키를 넣으면 말을 마칠 때 목소리를 OpenAI 로 보내 받아써요.</p><p id="voice-error" class="message" role="status"></p></form></section><section id="settings-app" data-tab="remote" hidden><h3 class="sub">앱으로 쓰기</h3><p id="app-status" role="status"></p><button id="app-install" type="button" hidden>홈 화면에 앱으로 설치</button></section><section id="settings-program" data-tab="program" hidden><h3>프로그램</h3><div id="program-version" class="form" hidden></div><p>창을 닫아도 AI 는 뒤에서 계속 일해요. 다 끄려면 아래 단추를 눌러 주세요.</p><button id="program-shutdown" type="button" class="danger">프로그램 끄기</button><button id="program-after-work" type="button">일이 끝나면 끄기</button><p id="program-update" role="status" hidden></p><button id="program-cancel" type="button" hidden>취소</button></section><section id="settings-tools-section" data-tab="tools" hidden><h3>외부 도구</h3><div id="settings-tools"></div><div id="tool-editor"></div><p id="tools-error" class="message" role="status"></p></section></div></div></dialog>
 <dialog id="custom-edit" aria-labelledby="custom-title"><div class="dialog-head"><h2 id="custom-title">Custom</h2><button id="custom-close" type="button">닫기</button></div><form id="custom-form" class="dialog-body form"><p id="custom-path" class="muted"></p><p>도구 이름 대신 할 일만 적어 주세요(예: 배경음악은 Suno 로). 그래야 Claude 와 GPT 가 둘 다 알아들어요</p><label for="custom-text">추가할 글(20,000자까지)</label><textarea id="custom-text" maxlength="20000"></textarea><p class="muted">비우고 저장하면 Custom 파일을 지워요.</p><p id="custom-error" class="message" role="status"></p><div class="actions"><button id="custom-save" type="submit" class="primary">저장</button></div></form></dialog>
 <dialog id="projects" aria-labelledby="projects-title"><div class="dialog-head"><h2 id="projects-title">프로젝트</h2><button type="button" data-close="projects">닫기</button></div><div class="dialog-body"><p id="projects-error" class="message" role="status"></p><div id="project-list"></div><button id="project-new-open" type="button" hidden>+ 새 프로젝트</button><form id="project-new-form" class="form" hidden><h3>새 프로젝트</h3><label class="kind"><input id="project-new-existing" type="radio" name="project-new-kind" checked>이미 있는 게임 폴더</label><label class="kind"><input id="project-new-fresh" type="radio" name="project-new-kind">새 폴더로 시작</label><div id="project-new-name-box" class="form" hidden><label for="project-new-name">프로젝트 이름(폴더 이름이 돼요)</label><input id="project-new-name" maxlength="60" autocomplete="off" placeholder="예: 내게임"></div><label id="project-new-path-label" for="project-new-path">게임 폴더</label><div class="pick-row"><input id="project-new-path" autocomplete="off" placeholder="예: C:\Games\내게임"><button id="project-new-pick" type="button">폴더 고르기</button></div><p class="muted">이 폴더 안에서 AI 가 파일을 읽고 고쳐요. gaf.json · team · wiki 가 생겨요. 이미 준비된 폴더면 그대로 열어요.</p><p id="project-new-error" class="message" role="status"></p><div class="actions"><button id="project-new-save" type="submit" class="primary">만들기</button></div></form></div></dialog>
 <dialog id="model-set" aria-labelledby="model-set-title"><div class="dialog-head"><h2 id="model-set-title">모델 · 세기</h2><button type="button" data-close="model-set">닫기</button></div><form id="model-set-form" class="dialog-body form"><p id="model-set-fallback" class="muted" hidden></p><label for="model-set-text">모델</label><input id="model-set-text" maxlength="80" autocomplete="off" placeholder="모델 이름(비우면 엔진 기본)"><label for="model-set-effort">세기(effort)</label><select id="model-set-effort"></select><p class="muted">다음 답부터 써요. 모델을 바꾸면 그 역할은 새 대화로 시작해요.</p><p id="model-set-error" class="message" role="status"></p><button id="model-set-save" type="submit" class="primary">저장</button></form></dialog><dialog id="role-new" aria-labelledby="role-new-title"><div class="dialog-head"><h2 id="role-new-title">새 역할</h2><button type="button" data-close="role-new">닫기</button></div><form id="role-new-form" class="dialog-body form"><label for="role-new-name">이름</label><input id="role-new-name" maxlength="40" autocomplete="off" placeholder="예: 레벨"><label id="role-new-template-label" for="role-new-template">서랍에서 고르기</label><select id="role-new-template"><option value="">직접 쓰기</option></select><label for="role-new-duty">하는 일</label><textarea id="role-new-duty" placeholder="예: 스테이지 배치와 난이도 곡선을 만든다"></textarea><details><summary>더 정하기(비워 두면 기본값)</summary><div><label for="role-new-engine">엔진</label><select id="role-new-engine"></select><label for="role-new-model">모델</label><input id="role-new-model" autocomplete="off"><label for="role-new-effort">세기</label><select id="role-new-effort"></select><label for="role-new-write">쓰기 범위(한 줄에 하나 · 예: docs/레벨/**)</label><textarea id="role-new-write"></textarea></div></details><p id="role-new-error" class="message" role="status"></p><div class="actions"><button class="primary" type="submit">만들기</button></div></form></dialog>
@@ -1056,7 +1058,7 @@ function updateClock() {
 }
 function updateLimits() {
   // 1.31.0: 한도 모드 낱말(켜진 것만 — 아껴 쓰기는 보이지 않는다)
-  const limitModes = {full:'끝까지 쓰기', credits:'크레딧까지 쓰기'}, limitModeTitles = {full:'한도가 찰 때까지 계속해요. 계정에 사용 크레딧이 켜져 있으면 100% 뒤 돈이 들 수 있어요',
+  const limitModes = {full:'끝까지 쓰기', credits:'크레딧까지 쓰기'}, limitShort = {full:'끝까지', credits:'크레딧'}, limitModeTitles = {full:'한도가 찰 때까지 계속해요. 계정에 사용 크레딧이 켜져 있으면 100% 뒤 돈이 들 수 있어요',
     credits:'구독이 보류 기준에 닿으면 API 크레딧으로 이어 가요. 프로그램은 크레딧을 사지 않아요'};
   // 1.28.3: 남은 양만(설정 「사용량」과 같게)
   const leftText = w => w.pct == null ? '?% 남음' : Math.max(0, Math.round(100 - w.pct)) + '% 남음', limitMarks = w => w.status === 'hold' ? ' · 보류 중' : w.status === 'stop' ? ' · 멈춤' : '';
@@ -1071,6 +1073,10 @@ function updateLimits() {
     // 1.31.0: 크레딧까지 쓰기(credits)도 끝까지 쓰기와 같은 자리에 켜짐을 보인다 · 크레딧으로 이어 가는 동안은 그 뜻을 붙인다(GPT 는 잔액도)
     const mode = limitModes[limit.mode] ? limit.mode : '', full = !!mode;
     if (full) { fulls.push([mode, name]); titles.push(name + ' ' + limitModes[mode] + ' 켜짐. ' + limitModeTitles[mode] + ' · ' + off); }
+    // 1.34.0: 100% 를 골랐는데 보류 기준에서 넘어가면 그 까닭(계정이 100% 뒤 돈으로 이어 간다 · 그것을 모른다)
+    if (mode === 'credits' && limit.switch === 'stop' && limit.switch_held) titles.push(name + ' 100% 를 골랐지만 ' + (limit.switch_held === 'paid'
+      ? (engine === 'codex' ? '계정에 크레딧이 있어' : '계정에 추가 사용(유료)이 켜져 있어') : (engine === 'codex' ? '계정 크레딧을 몰라' : '추가 사용(유료)이 꺼졌는지 몰라'))
+      + ' ' + (limit.hold_pct ?? 95) + '% 에서 넘어가요');
     const going = limit.api ? ' · API 크레딧으로 이어 가는 중' + apiSpendText(limit) : '';
     if (main.pct == null) { if (full) parts.push(name + ' ' + limitModes[mode] + going); continue; }
     parts.push(name + ' ' + (main.window === 'seven_day' ? '' : label(main) + ' ') + leftText(main) + (going ? '' : limitMarks(main)) + (full ? ' · ' + limitModes[mode] : '') + going);
@@ -1078,8 +1084,11 @@ function updateLimits() {
   }
   // 12-03 전수 조사 S13: 사용량 줄은 목록을 접거나 폰 대화 화면 · 좁은 폭에서 안 보인다 — 끝까지 쓰기는 입력칸 줄에도 둔다(돈이 들 수 있는 모드)
   const mark = $('full-mode'), shown = Object.keys(limitModes).map(m => [m, fulls.filter(([each]) => each === m).map(([, n]) => n)]).filter(([, n]) => n.length);
-  mark.hidden = !fulls.length; mark.textContent = shown.map(([m, n]) => limitModes[m] + ' · ' + n.join(' · ')).join(' · ');
-  mark.title = shown.map(([m]) => limitModeTitles[m]).join(' · ') + (fulls.length ? ' · ' + off : '');
+  // 12-09 사용자 폰 사진: 「모드 · 엔진 · 모드 · 엔진」이 길어 모델 알약을 밀었다 — 표는 「엔진 짧은 모드」 · 뜻은 title · 누르면 설정 「사용량」
+  mark.hidden = !fulls.length; mark.textContent = fulls.map(([m, n]) => n + ' ' + limitShort[m]).join(' · ');
+  mark.setAttribute('aria-label', '한도 모드: ' + (mark.textContent || '없음'));     // 속성 반영(ariaLabel)은 Firefox 119 미만에 없다
+  mark.title = shown.map(([m, n]) => n.join(' · ') + ' ' + limitModes[m] + ': ' + limitModeTitles[m]).join(' · ')
+    + (fulls.length ? ' · 누르면 설정 「사용량」을 열어요 · ' + off : '');
   $('limits').textContent = parts.join(' · '); $('limits').title = titles.join(' · '); $('limits').classList.toggle('warn', tight);
 }
 // 12-02: 한 번에 일할 수 있는 AI 수(총괄은 따로)
@@ -1278,8 +1287,22 @@ function updateNotices() {
       row.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggle(); } });
     }
     $('notices').append(row);
+    if (notice.actions?.length) {                                         // 1.34.0: 단추가 붙는 알림(프로그램 새 판 — PC 화면만)
+      const acts = node('div', null, 'notice-actions');
+      for (const action of notice.actions) acts.append(button(action.label, () => noticeAction(action)));
+      $('notices').append(acts);
+    }
   });
   if (state.notices.some(notice => !notice.hold)) $('notices').append(button('알림 지우기', () => act('/api/notices', {clear:true})));
+}
+function noticeAction(action) {
+  if (action.do === 'program') openSettings('program');
+  else if (action.do === 'program-later') act('/api/program', {dismiss:true});
+  else if (action.do === 'originals') {                                  // 1.34.0 C1: 서랍 원문 — 설정 「프로그램」을 열고 미리 보기를 띄운다
+    openSettings('program');
+    const latest = state?.program?.originals?.latest;
+    if (latest) originalsAct({preview:latest});
+  } else if (action.do === 'originals-later') act('/api/originals', {dismiss:true});
 }
 // ── 설정 · 프로젝트 ──
 async function shutdownProgram() {
@@ -1312,6 +1335,85 @@ function updateProgram() {
   $('program-after-work').hidden = !!u.holding;
   $('program-update').textContent = u.holding ? '새 일을 멈췄어요. 끝나기를 기다리는 것: 일하는 역할 '
     + left.turns.length + ' · 배경 일 ' + left.jobs.length + ' · 답을 기다리는 카드 ' + left.actions.length : '';
+  programVersion();
+}
+// 1.34.0: 프로그램 새 판 — 지금 판 · 새 판 · [업데이트](git 설치) 또는 받는 곳(zip 설치) · 마지막 확인 · [다시 보기]
+function programVersion() {
+  const p = state.program, box = $('program-version');
+  box.hidden = !p;
+  if (!p) return;                                                         // 옛 서버 · 못 읽음
+  const signature = JSON.stringify(p) + '|' + programVersion.note + '|' + !!programVersion.busy + '|'
+    + JSON.stringify(programVersion.preview || null) + '|' + (programVersion.originalsNote || '') + '|' + (state.remote || {}).via;
+  if (signature === programVersion.signature) return;
+  programVersion.signature = signature;
+  const link = (text, href) => { const a = node('a', text); a.href = href; a.target = '_blank'; a.rel = 'noopener noreferrer'; return a; };
+  const rows = [node('p', '프로그램 ' + p.current + (p.newer ? ' · 새 판 ' + p.latest + (p.published ? '(' + p.published + ')' : '') : p.latest ? ' · 최신이에요' : ''))];
+  if (p.newer && p.kind === 'git') {
+    rows.push(node('p', p.updating ? '올리는 중이에요 — 일이 끝나는 대로 꺼졌다가 새 판으로 켜져요'
+      : '누르면 일이 끝나는 대로 이 PC 의 모든 프로젝트가 꺼졌다가 새 판으로 다시 켜져요(최대 2시간 기다려요)', 'muted'));
+    const go = button('업데이트', () => programAct({update:true}));
+    go.disabled = !!p.updating || !!programVersion.busy;
+    const row = node('div', null, 'pick-row'); row.append(go, link('바뀐 것', p.url)); rows.push(row);
+  } else if (p.newer) {
+    rows.push(node('p', 'zip 으로 받은 설치예요. 「일이 끝나면 끄기」로 끈 뒤, 받는 곳에서 새 zip 을 받아 같은 폴더에 덮어 풀고 설치.cmd 를 더블클릭해 주세요', 'muted'),
+      link('받는 곳 열기', p.url));
+  }
+  const again = button('다시 보기', () => programAct({check:true})); again.disabled = !!programVersion.busy;
+  rows.push(node('p', p.error ? '마지막 확인 못 함 — ' + p.error : p.checked ? '마지막 확인 ' + p.checked : '아직 새 판을 확인하지 않았어요', 'muted'), again);
+  if (programVersion.note) rows.push(node('p', programVersion.note, 'message'));
+  if (p.originals) rows.push(...originalsRows(p.originals));
+  box.replaceChildren(...rows);
+}
+// 1.34.0 C1: 서랍 원문 — 이 PC 가 읽는 판 · 새 판 · [미리 보기](받아서 견주기) → [올리기] · [되돌리기] — 단추는 PC 화면만
+function originalsRows(o) {
+  const local = state.remote?.via !== 'remote', busy = !!programVersion.busy;
+  const rows = [node('p', '서랍 원문 ' + o.current + (o.where === 'downloaded' ? '(이 PC 가 받은 판)' : '(프로그램에 실린 판)')
+    + (o.newer ? ' · 새 판 ' + o.latest + (o.published ? '(' + o.published + ')' : '') : o.latest ? ' · 최신이에요' : ''))];
+  if (o.error) rows.push(node('p', '원문 마지막 확인 못 함 — ' + o.error, 'muted'));
+  if (!local) {
+    if (o.newer || o.back) rows.push(node('p', 'PC 화면에서 올려요', 'muted'));
+    return rows;
+  }
+  const pick = node('div', null, 'pick-row');
+  if (o.newer) { const look = button('미리 보기', () => originalsAct({preview:o.latest})); look.disabled = busy; pick.append(look); }
+  if (o.back) { const back = button('되돌리기(' + o.back + ')', () => originalsAct({rollback:true})); back.disabled = busy; pick.append(back); }
+  if (o.newer || o.back) rows.push(pick);
+  const v = programVersion.preview;
+  if (v) {
+    rows.push(node('p', v.line));
+    for (const line of v.checks) rows.push(node('p', '확인: ' + line, 'muted'));
+    for (const line of v.warnings.slice(0, 10)) rows.push(node('p', '경고: ' + line, 'muted'));
+    rows.push(node('p', '올리면 이 PC 의 모든 프로젝트가 다음에 읽는 서랍 글부터 이 판의 원문을 읽어요(도는 역할은 그대로예요)', 'muted'));
+    const go = button('올리기', () => originalsAct({apply:v.key})); go.disabled = busy;
+    rows.push(go);
+  }
+  if (programVersion.originalsNote) rows.push(node('p', programVersion.originalsNote, 'message'));
+  return rows;
+}
+async function originalsAct(data) {
+  if (programVersion.busy || !state || state.remote?.via === 'remote') return;
+  programVersion.busy = true; programVersion.preview = null;
+  programVersion.originalsNote = data.preview ? '받아서 지금 판과 견주는 중이에요' : ''; programVersion();
+  try {
+    const result = await api('/api/originals', data);
+    if (result.program) state.program = result.program;
+    if (data.preview) programVersion.preview = result.preview;
+    const now = state.program?.originals?.current || '';
+    programVersion.originalsNote = data.apply ? '올렸어요 — 서랍 원문 ' + now : data.rollback ? '되돌렸어요 — 서랍 원문 ' + now : '';
+    scheduleState();
+  } catch (error) { programVersion.originalsNote = error.message; }
+  finally { programVersion.busy = false; programVersion(); }
+}
+async function programAct(data) {
+  if (programVersion.busy || !state || state.remote?.via === 'remote') return;
+  programVersion.busy = true; programVersion.note = ''; programVersion();
+  try {
+    const result = await api('/api/program', data);
+    if (result.program) state.program = result.program;
+    programVersion.note = data.update ? '올리기를 시작했어요 — 일이 끝나는 대로 모든 프로젝트가 꺼졌다가 새 판으로 켜져요' : '';
+    scheduleState();
+  } catch (error) { programVersion.note = error.message; }
+  finally { programVersion.busy = false; programVersion(); }
 }
 async function setHold(data) {
   if (programStopped || !state || state.remote?.via === 'remote') return;
@@ -1485,6 +1587,25 @@ function updateSettings() {
   const creditWords = {claude:'보류 기준에서 API 크레딧(Claude Console)으로 넘어가요 · ' + (here ? '키는 아래 칸' : '키는 PC 화면에서 넣어요') + ' · 프로그램은 크레딧을 사지 않아요 · Console 의 자동 충전은 꺼 두세요',
     codex:'보류 기준에서 OpenAI API 크레딧으로 넘어가요(이 PC 의 지난 31일 $100 까지) · 키는 「음성 입력」의 OpenAI 키를 같이 써요 · 프로그램은 크레딧을 사지 않아요 · OpenAI 의 자동 충전은 꺼 두세요'};
   const leftText = w => Math.max(0, Math.round(100 - w.pct)) + '% 남음', limitMarks = w => w.status === 'hold' ? ' · 보류 중' : w.status === 'stop' ? ' · 멈춤' : '';
+  // 1.34.0 크레딧으로 넘어가는 때(크레딧까지 쓰기인 엔진의 첫 줄 아래): 보류 기준(95%) · 멈춤 기준(100%) — 숫자는 그 프로젝트의 기준 · 고르기는
+  // PC 화면에서만(이 PC 의 모든 프로젝트) · 100% 를 골랐어도 계정이 100% 뒤 돈으로 이어 가거나 그것을 모르면 보류 기준에서 넘어간다(까닭 한 줄)
+  const switchWho = {claude:'Claude Code', codex:'ChatGPT · Codex'};
+  const switchHeld = {claude:{paid:'계정에 추가 사용(유료)이 켜져 있어 {hold}% 에서 넘어가요 — 100% 를 넘으면 돈이 들어요', unknown:'계정의 추가 사용(유료)이 꺼졌다고 확인되지 않아 {hold}% 에서 넘어가요'},
+    codex:{paid:'GPT 계정에 크레딧이 있어 {hold}% 에서 넘어가요 — 100% 를 넘으면 그 크레딧을 저절로 써요', unknown:'GPT 계정의 크레딧이 없다고 확인되지 않아 {hold}% 에서 넘어가요'}};
+  const switchWords = (engine, pct) => pct >= 100
+    ? '구독을 다 쓰고 크레딧으로 넘어가요. 같은 계정으로 직접 쓰시는 ' + (switchWho[engine] || engine) + '도 리셋까지 못 써요 — API 크레딧은 거기에 못 써요. 일하던 턴이 ' + pct + '% 에서 끊길 수 있어요'
+    : '구독을 ' + pct + '% 까지 쓰고 크레딧으로 넘어가요. 남은 ' + Math.max(0, Math.round(100 - pct)) + '% 는 직접 쓰시는 ' + (switchWho[engine] || engine) + ' 몫이에요';
+  const switchRow = (engine, limit) => {
+    const picked = limit.switch === 'stop' ? 'stop' : 'hold', hold = limit.hold_pct ?? 95, stop = limit.stop_pct ?? 100;
+    const row = settingsRow('크레딧으로 넘어가는 때', switchWords(engine, picked === 'stop' ? stop : hold));
+    const held = picked === 'stop' && (switchHeld[engine] || {})[limit.switch_held];
+    if (held) row.children[0].append(node('p', held.replace('{hold}', hold), 'muted switch-held'));
+    if (here) for (const [value, pct] of [['hold', hold], ['stop', stop]]) {
+      const pick = button(pct + '%', async () => { pick.disabled = true; await act('/api/limits', {engine, switch:value}, 'settings-error'); pick.disabled = picked === value; });
+      pick.disabled = picked === value; row.append(pick);
+    }
+    return row;
+  };
   for (const [engine, limit] of Object.entries(state.limits || {})) {
     // 모델마다의 창(Fable · Opus · Sonnet 주간)은 그 모델을 쓰는 역할만 막는다 — 기본 주간 줄을 먼저, 다른 창은 그 아래 줄로(1.25.8)
     // 1.28.3(12-03 사용자 「…그냥 얼마남았는지만」): 「N% 남음」만 · 보류 · 멈춤 · 끝까지 쓰기(첫 줄)일 때만 붙인다
@@ -1505,6 +1626,7 @@ function updateSettings() {
         if (mode === 'credits') row.children[0].append(node('p', creditWords[engine] || '', 'muted credit-words'));
       }
       $('settings-limits').append(row);
+      if (w === first && mode === 'credits') $('settings-limits').append(switchRow(engine, limit));
     }
   }
   // 1.31.0: Claude API 키 칸(크레딧까지 쓰기의 Claude 쪽) — PC 화면에서만 넣고 지운다 · 원격 기기는 넣었는지만 본다(값은 어디에도 싣지 않는다)
@@ -1880,13 +2002,16 @@ $('settings-back').addEventListener('click', () => {
 new MutationObserver(() => { if ($('settings').open) settingsNav(); }).observe($('settings').querySelector('.settings-pane'), {subtree:true, attributes:true, attributeFilter:['hidden']});
 phone.addEventListener('change', () => { if ($('settings').open) settingsNav(); });
 // 설정을 열 때 상태를 한 번 다시 받는다 — 원격 접속은 터미널(`gaf remote on`)에서 켜고 끄므로 이벤트가 오지 않는다.
-$('settings-open').addEventListener('click', async () => {
-  resetSettings(); settingsView = phone.matches ? 'list' : 'pane'; settingsNav();
+$('settings-open').addEventListener('click', () => openSettings());
+$('full-mode').addEventListener('click', () => openSettings('limits'));
+// 1.34.0: 알림의 [업데이트]는 설정의 「프로그램」 갈래를 바로 연다(openSettings('program'))
+async function openSettings(tab) {
+  resetSettings(); settingsView = phone.matches && !tab ? 'list' : 'pane'; if (tab) settingsTab = tab; settingsNav();
   $('settings').showModal(); settingsSignature = ''; if (state) updateSettings(); settingsNav();
   // 연 때의 값을 새로 받아 한 번 더 그린다 — 밖(명령줄 · 다른 화면)에서 바꾼 원격 설정
   try { await receiveState(); } catch (error) { $('settings-error').textContent = error.message; }
   settingsSignature = ''; if (state && $('settings').open) updateSettings(); settingsNav();
-});
+}
 $('program-shutdown').addEventListener('click', shutdownProgram);
 $('program-after-work').addEventListener('click', () => setHold({hold:true, then:'shutdown'}));
 $('program-cancel').addEventListener('click', () => setHold({release:true}));

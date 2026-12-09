@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -18,7 +19,7 @@ import urllib.request
 from pathlib import Path
 
 from . import __version__, cloudvoice, desktop, doctor, firstrun, hooks, launch, library, outside, projects, remote, remote_ops, tailnet
-from . import jobs, preferences, winpath
+from . import jobs, newversion, originals, preferences, winpath
 from .remote_ops import fixed_port as _fixed_port
 from .app import (build, check_server, install_commands, pid_alive, read_server, server_state, unknown_record,
                   unknown_server_text)
@@ -107,6 +108,9 @@ def _parser():
     update_choice.add_argument("--tag", help="이미 받은 git 태그")
     update_choice.add_argument("--cancel", action="store_true", help="모든 프로젝트의 올림 대기를 푼다")
     update.add_argument("--wait", type=float, default=120, metavar="분", help="끝나기를 기다릴 분(기본 120)")
+    update.add_argument("--fetch", action="store_true", help="그 태그가 설치 폴더에 없으면 원격(origin)에서 그 태그만 받는다")
+    update.add_argument("--result", action="store_true",
+                        help="끝(끝 코드 · 까닭)을 접근 값 폴더의 update-result.json 에 적는다 — 화면의 [업데이트]가 쓴다")
     initializer = command("init", "프로젝트의 첫 파일을 만든다")
     initializer.add_argument("--engine", choices=("claude", "codex"), help="새 프로젝트에서 쓸 AI")
     wiki = commands.add_parser("wiki", help="위키 · 옵시디언 볼트를 준비한다")
@@ -347,6 +351,11 @@ def _parser():
     take = command("take", "서랍 글을 프로젝트에 꺼낸다", actions)
     take.add_argument("items", nargs="+", metavar="칸/id")
     take.add_argument("--to", metavar="폴더", help="기본: 위키가 있으면 wiki/raw/서랍, 없으면 docs/서랍")
+    origin = command("origin", "서랍 원문(claude-code-game-studios)의 판을 보고 · 받아 견주고 · 올리고 · 되돌린다(사람만 · 이 PC)", actions)
+    steps = origin.add_subparsers(dest="step", title="서랍 원문 명령")
+    command("preview", "그 판을 받아 지금 판과 견준다(받기만 — 올리지 않는다)", steps).add_argument("tag", metavar="판")
+    command("apply", "받아 둔 판(열쇠 · 판) 또는 bundled(프로그램에 실린 판)를 쓴다", steps).add_argument("which", metavar="판")
+    command("rollback", "앞 판으로 되돌린다", steps)
     job = commands.add_parser("job", help="배경 일을 다룬다")
     actions = job.add_subparsers(dest="action", required=True, title="배경 일 명령")
     run = command("run", "긴 명령을 배경 일로 띄운다(총괄 세션)", actions)
@@ -383,10 +392,11 @@ def _parser():
     usage = command("limits", "한도 모드(엔진마다 · 이 PC 의 모든 프로젝트)와 엔진마다의 한도를 본다 · "
                     "`limits mode <claude|codex> <save|full|credits>` 로 모드를 바꾼다 — save 는 아껴 쓰기(보류 기준에서 새 일을 보류) · "
                     "full 은 끝까지 쓰기(한도가 찰 때까지) · credits 는 크레딧까지 쓰기(구독 뒤 크레딧으로 이어 간다 — 프로그램은 크레딧을 "
-                    "사지 않는다) — 사람만")
-    usage.add_argument("action", nargs="?", default="status", choices=["status", "mode"], metavar="mode")
+                    "사지 않는다) · `limits switch <claude|codex> <95|100>` 로 크레딧까지 쓰기가 넘어가는 때를 고른다 — 95 는 보류 기준 · "
+                    "100 은 멈춤 기준(계정에 유료 추가 사용이 켜져 있거나 모르면 95) — 사람만")
+    usage.add_argument("action", nargs="?", default="status", choices=["status", "mode", "switch"], metavar="mode|switch")
     usage.add_argument("engine", nargs="?", choices=["claude", "codex"], metavar="엔진")
-    usage.add_argument("value", nargs="?", choices=["save", "full", "credits"], metavar="모드")
+    usage.add_argument("value", nargs="?", choices=["save", "full", "credits", *SWITCH_WORDS], metavar="모드|95|100")
     return parser
 
 
@@ -623,12 +633,22 @@ def _rea(args):
 
 
 LIMIT_MODE_WORDS = {"save": "아껴 쓰기", "full": "끝까지 쓰기", "credits": "크레딧까지 쓰기"}
+SWITCH_WORDS = {"95": "hold", "100": "stop"}     # 1.34.0 `limits switch` 의 값 → limits.SWITCHES(숫자는 기본 기준 · 뜻은 그 프로젝트의 기준)
+# 크레딧으로 넘어가는 때의 직접 쓰는 곳(같은 계정) · 100% 를 골랐지만 보류 기준에서 넘어가는 까닭 — 화면의 설정 「사용량」과 같은 뜻
+SWITCH_WHO = {"claude": "Claude Code", "codex": "ChatGPT · Codex"}
+SWITCH_HELD = {"claude": {"paid": "계정에 유료 추가 사용이 켜져 있어 보류 기준({hold:g}%)에서 넘어간다(100% 를 넘으면 돈이 든다)",
+                          "unknown": "계정의 유료 추가 사용이 꺼졌다고 확인되지 않아(신호 없음 · 크레딧 충전 · 월 상한 리셋으로 다시 켜질 수 있음) "
+                                     "보류 기준({hold:g}%)에서 넘어간다"},
+               "codex": {"paid": "GPT 계정에 크레딧이 있어 보류 기준({hold:g}%)에서 넘어간다(100% 를 넘으면 그 크레딧을 저절로 쓴다)",
+                         "unknown": "GPT 계정의 크레딧이 없다고 확인되지 않아(신호 없음 · 충전 · 지출 상한이 풀리면 다시 쓴다) "
+                                    "보류 기준({hold:g}%)에서 넘어간다"}}
 LIMIT_WORDS = {"ok": "여유 있음", "hold": "새 일 보류", "stop": "멈춤", "unknown": "모름"}     # 화면의 사용량 줄과 같은 말
 CREDIT_WARNING = "계정에 사용 크레딧이 켜져 있으면 100% 뒤에 돈이 들 수 있다"
 # 크레딧까지 쓰기(1.31.0)의 엔진마다 뜻 — 화면의 설정 「사용량」 설명과 같은 뜻
-CREDITS_WORDS = {"claude": "보류 기준({hold:g}%)에서 새 Claude 세션을 API 키(Claude Console 크레딧)로 띄운다 · 프로그램은 크레딧을 사지 않는다 · "
+# 1.34.0: {when} 은 고른 넘어가는 때 — 보류 기준(95%) · 멈춤 기준(100%)
+CREDITS_WORDS = {"claude": "{when}에서 새 Claude 세션을 API 키(Claude Console 크레딧)로 띄운다 · 프로그램은 크레딧을 사지 않는다 · "
                            "Console 의 자동 충전은 꺼 둔다",
-                 "codex": "보류 기준({hold:g}%)에서 새 GPT 세션을 OpenAI API 크레딧(엔진 codex-api · 이 PC 의 지난 31일 $100 까지)으로 "
+                 "codex": "{when}에서 새 GPT 세션을 OpenAI API 크레딧(엔진 codex-api · 이 PC 의 지난 31일 $100 까지)으로 "
                           "띄운다 · 프로그램은 크레딧을 사지 않는다 · OpenAI 의 자동 충전은 꺼 둔다"}
 
 
@@ -638,6 +658,36 @@ def _limits(paths, args):
     모드는 이 PC 의 모든 프로젝트에 걸린다(gaf/limits.py). 바꾸는 것은 사람이 터미널에서 친 이 명령이 곧 승인이다(`gaf rea on` 과 같다)
     — 세션이 띄운 프로세스면 limits.set_mode 가 거절한다. 한도는 그 프로젝트의 지휘자가 마지막에 적은 상태(state.json)에서 읽는다."""
     from . import limits as limits_mod
+
+    def marks_of(engine):
+        """그 프로젝트의 보류 · 멈춤 기준(gaf.json — 없거나 못 읽으면 기본값)."""
+        from .config import DEFAULTS
+        try:
+            marks = load_config(paths).limits if paths is not None and paths.config.is_file() else DEFAULTS["limits"]
+        except ConfigError:
+            marks = DEFAULTS["limits"]
+        return (float(marks.get(f"{engine}_hold_pct", marks["claude_hold_pct"])),
+                float(marks.get(f"{engine}_stop_pct", marks["claude_stop_pct"])))
+
+    if args.action == "switch":
+        value = SWITCH_WORDS[args.value]
+        limits_mod.set_switch(args.engine, value)
+        hold, stop = marks_of(args.engine)
+        who = SWITCH_WHO[args.engine]
+        if value == "stop":
+            used = (f"구독을 다 쓰고 API 크레딧으로 넘어간다 · 같은 계정으로 직접 쓰는 {who} 도 리셋까지 못 쓴다" if stop >= 100
+                    else f"구독을 {stop:g}% 까지 쓰고 API 크레딧으로 넘어간다")
+            paid = "계정에 유료 추가 사용이 켜져 있거나" if args.engine == "claude" else "GPT 계정에 크레딧이 있거나"
+            print(f"{args.engine} 가 크레딧으로 넘어가는 때를 {stop:g}%(멈춤 기준)로 바꿨다 — {used} · {paid} 모르면 "
+                  f"{hold:g}%(보류 기준)에서 넘어간다")
+        else:
+            print(f"{args.engine} 가 크레딧으로 넘어가는 때를 {hold:g}%(보류 기준)로 바꿨다 — 구독을 {hold:g}% 까지 쓰고 API 크레딧으로 "
+                  f"넘어간다 · 남은 {max(0.0, 100 - hold):g}% 는 직접 쓰는 {who} 몫이다")
+        current = limits_mod.mode(args.engine)
+        if current != "credits":
+            print(f"크레딧까지 쓰기(credits)에서만 쓴다 — 지금 {args.engine} 는 {LIMIT_MODE_WORDS[current]}({current})다")
+        print("이 PC 의 모든 프로젝트에 걸린다 — 떠 있는 지휘자는 다음 점검(1분 안)에 따른다")
+        return 0
     if args.action == "mode":
         limits_mod.set_mode(args.engine, args.value)
         word = f"{args.engine} 를 {LIMIT_MODE_WORDS[args.value]}({args.value})로 바꿨다"
@@ -648,20 +698,21 @@ def _limits(paths, args):
                       else f" — {credits} · 프로그램은 크레딧을 사지 않는다" if args.value == "credits" else ""))
         print("이 PC 의 모든 프로젝트에 걸린다 — 떠 있는 지휘자는 다음 점검(1분 안)에 따른다")
         return 0
-    from .config import DEFAULTS
-    try:
-        marks = load_config(paths).limits if paths.config.is_file() else DEFAULTS["limits"]
-    except ConfigError:
-        marks = DEFAULTS["limits"]
     shown = (_read_json(paths.state) or {}).get("limits")
     shown = shown if isinstance(shown, dict) else {}
     for engine in limits_mod.MODE_ENGINES:
-        hold = float(marks.get(f"{engine}_hold_pct", marks["claude_hold_pct"]))
-        stop = float(marks.get(f"{engine}_stop_pct", marks["claude_stop_pct"]))
+        hold, stop = marks_of(engine)
         current = limits_mod.mode(engine)
+        # 1.34.0: 크레딧으로 넘어가는 때 — 고른 것(이 PC) · 100% 를 골랐지만 보류 기준에서 넘어가는 까닭(지휘자가 마지막에 적은 상태)
+        view = shown.get(engine) if isinstance(shown.get(engine), dict) else {}
+        held = view.get("switch_held") if limits_mod.switch(engine) == "stop" else None
+        if limits_mod.switch(engine) == "stop" and not view:
+            held = "unknown"                      # 지휘자가 아직 신호를 적지 않았다 — 모르면 보류 기준
+        when = f"멈춤 기준({stop:g}%)" if limits_mod.switch(engine) == "stop" else f"보류 기준({hold:g}%)"
         line = f"{engine}: {LIMIT_MODE_WORDS[current]}({current}) — " + (
             f"한도가 찰 때까지 계속한다({stop:g}% 에서 멈춘다) · {CREDIT_WARNING}" if current == "full"
-            else CREDITS_WORDS[engine].format(hold=hold, stop=stop) if current == "credits"
+            else CREDITS_WORDS[engine].format(when=when) + (
+                " · " + SWITCH_HELD[engine][held].format(hold=hold) if held in SWITCH_HELD[engine] else "") if current == "credits"
             else f"{hold:g}% 에서 새 일을 보류하고 풀리면 이어 간다")
         if engine == "claude" and current == "credits":
             from . import claudekey
@@ -810,9 +861,13 @@ async def _serve_locked(paths, port, starting):
         print(unknown_server_text(paths, raw), file=sys.stderr)
         return 1
     app = build(paths.root)
+    # 1.34.0 B: 프로그램 새 판을 하루 한 번(PC 하나에 한 번) 읽는다 · C1: 서랍 원문 저장소의 최신 판도 같이
+    app.conductor.program_check = lambda: newversion.check(others=originals.checks())
     # GPT 받아쓰기의 키(1.9.0): 아래의 환경 정리는 이름에 KEY 가 든 변수를 지운다 — 그 앞에서 읽어 받아쓰기에만 쓴다(세션에는 넘기지 않는다).
     voice_key = os.environ.get(cloudvoice.ENV, "")
     winpath.refresh()                          # 1.32.0 다른 눈 검토 1: 설치가 방금 깐 Git · Unity CLI 의 자리(레지스트리의 PATH)
+    # 1.34.0: 올림이 다시 켠 지휘자면 목록 차례를 바꾸지 않는다 — 이 값은 이 지휘자가 띄우는 다른 지휘자에게 물려주지 않는다
+    keep_order = os.environ.pop(launch.KEEP_ORDER, "") == "1"
     launch.keep_env(os.environ)                # 12-03 전수 조사 S15: 이 지휘자가 띄우는 다른 프로젝트의 지휘자는 정리 전의 환경을 받는다
     # 12-03 전수 조사 밖-2(GPT 교차 검토 뒤): gaf.json 의 pass_env 는 이 PC 의 사람이 믿은 뒤에만 지우지 않고 남긴다(비밀 · 요금 길 값)
     clean_env(pass_env=(app.conductor.engine_started or hooks.engine_choice(paths.root, app.config))["pass_env"])
@@ -842,7 +897,7 @@ async def _serve_locked(paths, port, starting):
         install_commands(app, server.port)
         await app.conductor.start()
         server.watch_public_route()            # 1.28.2: 공개 길 기록과 진짜 Tailscale 설정을 켤 때 · 10분마다 견준다(알리기만)
-        if not projects.remember(paths.root, app.config.project):      # 이 PC에서 연 프로젝트 목록(프로젝트 밖)
+        if not projects.remember(paths.root, app.config.project, front=not keep_order):      # 이 PC에서 연 프로젝트 목록(프로젝트 밖)
             # 12-03 전수 조사 C10: 목록을 못 읽었으면 덮어쓰지 않고(다른 프로젝트 줄 · 원격 설정을 지키려고) 알리기만 한다
             print("이 PC 의 프로젝트 목록을 고치지 못했다 — 다른 줄은 그대로 두었다(다음에 켤 때 다시 적는다)", file=sys.stderr, flush=True)
         print(server.url, flush=True)
@@ -1147,6 +1202,8 @@ def _tool_request(args):
             return "library_list", {"kind": args.kind, "engine": args.engine, "find": args.find}
         if args.action == "show":
             return "library_show", {"item": args.item}
+        if args.action == "origin":
+            return None                          # 서랍 원문의 판은 사람만 보고 바꾼다(1.34.0 C1 — _session 이 먼저 거절한다)
         return "library_take", {"items": args.items, "to": args.to}
     if command == "show":
         return "show", {"path": str(args.path.resolve()), "caption": args.caption}
@@ -1371,6 +1428,9 @@ def _session(args):
         return None
     if args.command == "outside" and args.action == "path":      # 읽기만 하는 조회 — 지휘자가 이 세션에 준 값에서만 답한다(짝 파일을 읽지 않는다)
         return _folder_from_env(args)
+    if args.command == "library" and args.action == "origin":
+        print("오류: 서랍 원문은 사람이 PC 화면이나 터미널에서 올려요(역할 세션은 못 해요)", file=sys.stderr)
+        return 2
     request = None if args.command in ("serve", "status", "init") else _tool_request(args)
     if request is None:
         print(f"오류: 이 명령은 사람만 쓴다. 세션 안에서 되는 것: {SESSION_ONLY}", file=sys.stderr)
@@ -1381,6 +1441,44 @@ def _session(args):
         return 1
     return _show_tool(_post(int(port), "/api/tool", {"name": request[0], "args": request[1]},
                             {"X-GAF-Session": token}, TOOL_TIMEOUT))
+
+
+def _origin(args) -> int:
+    """서랍 원문(1.34.0 C1) — 사람만 · 이 PC. 지휘자 없이 접근 값 폴더의 기록만 바꾼다(켜진 지휘자들은 다음 점검에 따르고 총괄에게 알린다)."""
+    try:
+        if args.step is None:
+            view = originals.view()
+            place = "이 PC 가 받은 판" if view["where"] == "downloaded" else "프로그램에 실린 판"
+            lines = [f"서랍 원문 {view['name']} {view['current']}({place})"]
+            if view["latest"]:
+                when = f"({view['published']})" if view["published"] else ""
+                lines.append(f"최신 {view['latest']}{when}" + (f" — 새 판이다: python -m gaf library origin preview {view['latest']}"
+                                                                if view["newer"] else " — 지금 판이 최신이다"))
+            if view["back"]:
+                lines.append(f"되돌리면 {view['back']}: python -m gaf library origin rollback")
+            if view["error"]:
+                lines.append("마지막 확인 못 함 — " + view["error"])
+            print("\n".join(lines))
+            return 0
+        if args.step == "preview":
+            got = originals.preview(args.tag)
+            print(got["line"])
+            for line in got["checks"]:
+                print("  확인: " + line)
+            for line in got["warnings"][:20]:
+                print("  경고: " + line)
+            print(f"올리려면: python -m gaf library origin apply {got['key']}")
+            return 0
+        moved = originals.apply(args.which) if args.step == "apply" else originals.rollback()
+        print(f"{'올렸다' if args.step == 'apply' else '되돌렸다'}: {moved['from']} → {moved['to']} — 이 PC 의 모든 프로젝트가 다음에 "
+              "읽는 서랍 글부터 따르고, 켜진 지휘자는 1분 안에 총괄에게 알린다")
+        return 0
+    except newversion.Failed as exc:
+        print(f"오류: 하지 못했다 — {exc}")
+        return 1
+    except OSError:
+        print("오류: 하지 못했다 — 이 PC 의 접근 값 폴더를 읽거나 쓰지 못했다")
+        return 1
 
 
 def _busy_lines(view):
@@ -1451,15 +1549,43 @@ def _update_left(view):
     return text
 
 
-def _update_install(tag, *, install, current, entries, read_server, api, git, start, sleep, clock, read_version,
-                    wait=120, cancel=False, sync_parts=None):
-    """올림 순서. 바깥 호출과 시계는 모두 주입해 실제 설치를 건드리지 않고 시험한다."""
+UPDATE_LOCK = "update-run"           # 접근 값 폴더의 잠금(update-run.lock) — 이 PC 의 올림은 하나만 돈다(12-09 다른 눈 검토 작은 것 1)
+UPDATE_BUSY = 8                      # 다른 올림이 돌고 있어 거절했다 — 떼어 띄운 올림은 돌고 있는 것의 끝을 덮어쓰지 않는다
+UPDATE_CANCELLED = newversion.CANCELLED     # 사람이 대기를 풀어 올림을 멈췄다(12-09 다른 눈 검토 B1)
+
+
+def _update_install(tag, *, cancel=False, **steps):
+    """올림. 바깥 호출과 시계는 모두 주입해 실제 설치를 건드리지 않고 시험한다. 올리기는 접근 값 폴더의 잠금을 쥔 채 돈다 — 둘째는
+    바로 거절한다(wait=0). 대기 풀기(--cancel)는 잠금 없이 된다(도는 올림을 멈추는 길이다)."""
+    if "GAF_SESSION" in os.environ:
+        print("이 명령은 사람만 쓴다", file=sys.stderr)
+        return 1
+    if cancel:
+        return _update_steps(tag, cancel=True, **steps)
+    guard = file_lock(run_dir() / UPDATE_LOCK, wait=0)
+    try:
+        guard.__enter__()
+    except OSError:
+        print("다른 올림이 이미 돌고 있다 — 그 올림이 끝난 뒤 다시 한다", file=sys.stderr)
+        return UPDATE_BUSY
+    try:
+        return _update_steps(tag, **steps)
+    finally:
+        guard.__exit__(None, None, None)
+
+
+def _update_steps(tag, *, install, current, entries, read_server, api, git, start, sleep, clock, read_version,
+                  wait=120, cancel=False, sync_parts=None, fetch=False):
+    """올림 순서(_update_install 이 잠금을 쥔 뒤)."""
     if "GAF_SESSION" in os.environ:
         print("이 명령은 사람만 쓴다", file=sys.stderr)
         return 1
     if not math.isfinite(wait * 60) or wait <= 0:
         print("--wait는 0보다 큰 유한한 분이어야 한다", file=sys.stderr)
         return 1
+    # 이 올림의 번호 — 대기를 걸고 풀 때 싣는다. 번호 없는 풀기(화면 「취소」 · --cancel)는 사람이 멈춘 것이라 지휘자가 이 번호의 다음
+    # 대기에 「취소됨」으로 답한다(12-09 다른 눈 검토 B1 — 숨은 올림이 10초 안에 다시 대기를 걸었다)
+    run = secrets.token_hex(8)
     target = current
     if not cancel:
         if not isinstance(tag, str) or not tag or tag.startswith("-") or re.search(r"[\s~^:?*\[\\]|\.\.|@\{", tag):
@@ -1474,6 +1600,12 @@ def _update_install(tag, *, install, current, entries, read_server, api, git, st
             if status.returncode or status.stdout.strip():
                 raise InputError("추적 파일에 고친 것이 있거나 상태를 읽지 못했다 — 올리지 않았다")
             commit = git(["rev-parse", "--verify", ref + "^{commit}"])
+            if commit.returncode and fetch:
+                # 1.34.0: 화면의 [업데이트] — 공개 저장소를 clone 한 설치에는 새 판의 태그가 아직 없다. 그 태그 하나만 받는다(묻는 창 없이)
+                got = git(["fetch", "--no-tags", "origin", f"{ref}:{ref}"])
+                if got.returncode:
+                    raise InputError("그 태그를 원격(origin)에서 받지 못했다 — 인터넷 · 원격 저장소를 확인한다")
+                commit = git(["rev-parse", "--verify", ref + "^{commit}"])
             if commit.returncode:
                 raise InputError("설치 폴더에 그 태그가 없다")
             source = git(["show", ref + ":gaf/__init__.py"])
@@ -1500,7 +1632,7 @@ def _update_install(tag, *, install, current, entries, read_server, api, git, st
             if row in stopped:
                 continue
             try:
-                result = api(row["record"], "/api/update", {"release": True})
+                result = api(row["record"], "/api/update", {"release": True, "run": run})
                 if result.get("ok") is False:
                     raise OSError()
             except (OSError, ValueError):
@@ -1556,7 +1688,9 @@ def _update_install(tag, *, install, current, entries, read_server, api, git, st
             for row in remaining:
                 if row not in held:
                     held.append(row)    # 응답이 끊겨도 이미 건 대기는 마지막에 푼다.
-                view = api(row["record"], "/api/update", {"hold": True, "to": target, "lease": 120})
+                view = api(row["record"], "/api/update", {"hold": True, "to": target, "lease": 120, "run": run})
+                if view.get("cancelled") is True:
+                    raise _Cancelled(row["name"])
                 if view.get("ok") is False or view.get("holding") is not True or type(view.get("ready")) is not bool:
                     raise InputError(f"{row['name']}: 올림 대기를 걸지 못했다")
                 views[row["root"]] = view
@@ -1631,6 +1765,9 @@ def _update_install(tag, *, install, current, entries, read_server, api, git, st
     except KeyboardInterrupt:
         print("올림을 취소했다", file=sys.stderr)
         code = 2
+    except _Cancelled as cancelled:
+        print(f"{cancelled}: 사람이 올림 대기를 풀어 올림을 취소했다", file=sys.stderr)
+        code = UPDATE_CANCELLED
     except (OSError, ValueError, subprocess.SubprocessError, InputError) as exc:
         print(str(exc) if isinstance(exc, InputError) else "올림 중 명령이나 연결이 실패했다", file=sys.stderr)
         code = 4 if checkout_started else 3
@@ -1657,13 +1794,20 @@ def _update_install(tag, *, install, current, entries, read_server, api, git, st
     return code
 
 
+class _Cancelled(Exception):
+    """사람이 그 프로젝트의 올림 대기를 풀었다(12-09 다른 눈 검토 B1) — 값은 그 프로젝트 이름."""
+
+
 def _update(args):
     # checkout 뒤에는 이 프로세스에서 새 gaf 모듈을 들이지 않는다. 의존 모듈은 파일 머리에서 모두 읽었다.
     install = Path(sys.modules[__package__].__file__).resolve().parent.parent
 
     def git(arguments):
+        # 묻는 창을 띄우지 않는다(떼어 띄운 올림에는 사람이 없다 · 1.34.0) — 받기(fetch)만 넉넉히 기다린다
         return subprocess.run(["git", "-C", str(install), *arguments], capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=60, **_update_process_options())
+                              encoding="utf-8", errors="replace", timeout=300 if arguments[:1] == ["fetch"] else 60,
+                              env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"},
+                              **_update_process_options())
 
     def read_version():
         return subprocess.run([sys.executable, "-B", "-X", "utf8", "-c", "import gaf; print(gaf.__version__)"],
@@ -1673,10 +1817,58 @@ def _update(args):
     def sync_parts():
         return _update_parts(install)
 
-    return _update_install(args.tag, install=install, current=__version__, entries=projects.known_entries,
-                           read_server=read_server, api=_call, git=git, start=launch.start, sleep=time.sleep,
-                           clock=time.monotonic, read_version=read_version, wait=args.wait, cancel=args.cancel,
-                           sync_parts=sync_parts)
+    def start(root):
+        # 1.34.0: 올림이 다시 켠 지휘자는 목록 차례를 바꾸지 않는다(공용 아이콘이 여는 프로젝트가 그대로)
+        return launch.start(root, keep_order=True)
+
+    def go():
+        return _update_install(args.tag, install=install, current=__version__, entries=projects.known_entries,
+                               read_server=read_server, api=_call, git=git, start=start, sleep=time.sleep,
+                               clock=time.monotonic, read_version=read_version, wait=args.wait, cancel=args.cancel,
+                               sync_parts=sync_parts, fetch=getattr(args, "fetch", False))
+
+    if not getattr(args, "result", False) or args.cancel or "GAF_SESSION" in os.environ:
+        return go()             # 12-09 다른 눈 검토 작은 것 2: 세션이 띄운 것은 끝을 적지 않는다(go 가 거절한다)
+    # 1.34.0: 화면의 [업데이트]가 떼어 띄운 올림 — 끝 코드와 마지막 까닭 한 줄을 접근 값 폴더에 남긴다(지휘자가 읽어 알린다)
+    told = _Told(sys.stderr)
+    sys.stderr = told
+    code = 3
+    try:
+        code = go()
+    finally:
+        sys.stderr = told.stream
+        target = newversion.version_of(args.tag) or ""     # 알림에 실리는 글 — 판 번호만(12-09 다른 눈 검토 작은 것 2)
+        reason = told.last if code else ""
+        if code and not reason:
+            reason = "올림이 뜻밖의 오류로 멈췄다"
+        if code != UPDATE_BUSY:                          # 돌고 있는 올림의 끝을 덮어쓰지 않는다
+            try:
+                newversion.write_result(code=code, current=__version__, target=target, reason=reason)
+            except OSError:
+                print("올림의 끝을 적지 못했다", file=sys.stderr)
+    return code
+
+
+class _Told:
+    """stderr 를 그대로 내보내며 마지막 줄을 쥔다(떼어 띄운 올림의 까닭 — 1.34.0)."""
+
+    def __init__(self, stream):
+        self.stream, self.last, self._line = stream, "", ""
+
+    def write(self, text):
+        self._line += text
+        *done, self._line = self._line.split("\n")
+        for line in done:
+            if line.strip():
+                self.last = line.strip()
+        return self.stream.write(text) if self.stream is not None else len(text)
+
+    def flush(self):
+        if self.stream is not None:
+            self.stream.flush()
+
+    def __getattr__(self, name):
+        return getattr(self.stream, name)
 
 
 UPDATE_PARTS_TIMEOUT = 1800          # 올림 안의 파이썬 부품 맞추기 상한(초) — 지휘자가 다 꺼진 동안이다
@@ -2296,9 +2488,12 @@ def main(argv: list[str] | None = None) -> int:
                 parser.usage_error("--public 은 사설망 선택사항과 같이 쓰지 않는다")
             if args.funnel_port is not None and (not args.public or args.funnel_port not in tailnet.FUNNEL_PORTS):
                 parser.usage_error("포트는 --public 과 함께 443 · 8443 · 10000 중 하나를 쓴다")
-        if args.command == "limits" and (args.engine is None or args.value is None if args.action == "mode"
-                                         else args.engine is not None or args.value is not None):
-            parser.usage_error("모드를 바꾸려면 `limits mode <claude|codex> <save|full>` · 보기는 `limits` 만 친다")
+        if args.command == "limits" and (
+                args.engine is None or args.value not in LIMIT_MODE_WORDS if args.action == "mode"
+                else args.engine is None or args.value not in SWITCH_WORDS if args.action == "switch"
+                else args.engine is not None or args.value is not None):
+            parser.usage_error("모드를 바꾸려면 `limits mode <claude|codex> <save|full|credits>` · 크레딧으로 넘어가는 때는 "
+                               "`limits switch <claude|codex> <95|100>` · 보기는 `limits` 만 친다")
         if ((args.command == "projects" and args.action == "forget" and args.folder is None)
                 or (args.command == "remote" and args.action == "forget" and not args.device)):
             parser.usage_error("무엇을 뺄지 적는다")
@@ -2362,6 +2557,8 @@ def main(argv: list[str] | None = None) -> int:
             if not math.isfinite(args.wait * 60) or args.wait <= 0:
                 raise InputError("오류: --wait는 0보다 큰 분이어야 한다(유한한 수)")
         if args.command == "library":
+            if args.action == "origin":
+                return _origin(args)
             if args.action == "list":
                 print(library.list_text(args.kind, engine=args.engine, find=args.find))
                 return 0

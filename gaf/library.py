@@ -1,4 +1,17 @@
-"""꾸러미의 서랍을 읽고 필요한 글만 프로젝트로 꺼낸다(표준 라이브러리만)."""
+"""꾸러미의 서랍을 읽고 필요한 글만 프로젝트로 꺼낸다(표준 라이브러리만).
+
+1.34.0 C1: 서랍 글은 머리말의 `mode` 로 원문(claude-code-game-studios — gaf/originals.py)과 합쳐 읽는다.
+
+| mode | 읽는 글 |
+|---|---|
+| replace(없으면 이것) | 서랍 글 본문 그대로 — 이 틀에서 고쳐 쓴 한국어 글 · 이 틀의 글 |
+| append | 칸의 `_읽는법.md` 머리글 + 원문(그쪽 머리말 · 뺄 절을 걷는다) + 「이 틀에서 덧붙임」(서랍 글 본문) + 칸의 맺는 글 |
+| bundle | 위와 같고 원문 여럿을 차례로 잇는다 |
+| index | 서랍 글 본문(차례) + 원문 차례 — 원문 한 편은 `<칸>/<id>/<원문 이름>` 으로 따로 읽는다 |
+
+원문은 이 PC 가 고른 판(접근 값 폴더의 기록)에서 읽고, 없으면 묶음 판에서 읽는다. 이 PC 가 받은 판에 새로 생긴 원문은 「덧붙임 없음」으로
+목록에 둔다(12-09 총괄 결정 4).
+"""
 from __future__ import annotations
 
 import difflib
@@ -8,6 +21,8 @@ import re
 import stat
 import tempfile
 import time
+
+from . import originals
 
 ROOT = Path(__file__).with_suffix("")
 KINDS = {"roles": "역할", "procedures": "절차", "templates": "문서 틀", "rules": "규칙",
@@ -25,6 +40,17 @@ _ENGINE_WORDS = ("unity", "unreal", "godot", "web")
 LIST_MAX = 80               # 목록 한 번에 보이는 줄 수 — 넘으면 자르고 몇 개가 더 있는지 알린다
 _ID_PART = re.compile(r"[a-z0-9][a-z0-9._-]*")
 _DEVICE = re.compile(r"(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\..*)?", re.I)
+MODES = ("replace", "append", "bundle", "index")
+GUIDE = "_읽는법.md"              # 칸의 원문 머리글(append · bundle · index 글 앞) — `_` 라 목록에 안 나온다
+_AFTER = "<!-- 원문 뒤 -->"        # 머리글 파일에서 이 줄 아래는 합친 글의 끝에 붙는다
+_DROP_LINE = re.compile(r"^<!-- drop: (.*?) -->[ \t]*\n?", re.M)    # 칸 공통으로 원문에서 걷는 절
+_COMMENT_LINE = re.compile(r"^<!--.*?-->[ \t]*\n?", re.M)
+_HEADING = re.compile(r"^(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$")
+_FENCE = re.compile(r"^[ \t]{0,3}(```|~~~)")
+NEW_GROUP = "새 원문"              # 이 PC 가 받은 판에 새로 생긴 원문(덧붙임 없음)
+# 새로 생긴 원문을 어느 칸의 어느 id 로 둘지 — 원문 폴더가 서랍 칸과 하나씩 맞는 것만(검토 질문 · 절차는 여럿을 묶어 쓴 글이라 뺀다)
+_ADDED_RULES = {"roles": ".claude/agents/", "templates": ".claude/docs/templates/", "genres": ".claude/genres/",
+                "rules": ".claude/rules/", "engines": "docs/engine-reference/"}
 
 
 class LibraryError(ValueError):
@@ -152,7 +178,8 @@ def _plain(kind, item_id):
     return status if stat.S_ISREG(status.st_mode) else None
 
 
-def load(kind, item_id) -> tuple[dict, str]:
+def _overlay(kind, item_id) -> tuple[dict, str]:
+    """서랍 글 파일 그대로의 (머리말, 본문) — 원문과 합치지 않는다."""
     # 12-03 전수 조사 C21: 부를 때마다 글 295개의 경로를 풀고(resolve) 다시 읽어(약 0.25초) 지휘자의 흐름을 붙잡았다 — 안 바뀐 글은
     # 담아 둔 것을 쓴다. 경로 검사(_source)와 읽기는 담아 두기 전에 늘 한다.
     # GPT 검토 뒤: 담아 둔 글을 쓸 때도 경로의 마디마다 링크 · 정션이 아닌지 보고(아니면 풀어서 경계를 보는 느린 길), 표지에 파일 번호
@@ -167,9 +194,233 @@ def load(kind, item_id) -> tuple[dict, str]:
         if kept is not None and kept[0] == stamp:
             return dict(kept[1]), kept[2]
     _, meta, body = _read(kind, item_id)
+    if meta.get("mode", "replace") not in MODES:
+        raise LibraryError(f"{kind}/{item_id}.md: 머리말의 mode 는 {' · '.join(MODES)} 가운데 하나다")
     if stamp is not None and time.time_ns() - status.st_mtime_ns > _FRESH_NS:
         _LOADED[key] = (stamp, dict(meta), body)
     return meta, body
+
+
+def load(kind, item_id) -> tuple[dict, str]:
+    """서랍 글 → (머리말, 읽을 글). mode 가 replace 가 아니면 원문과 합친 글이고 머리말에 읽은 원문의 판(origin)을 더한다."""
+    _kind_name(kind)
+    _parts(item_id, item=True)
+    if not _source(kind, item_id).exists():
+        virtual = _virtual(kind, item_id)
+        if virtual is not None:
+            return virtual
+    meta, body = _overlay(kind, item_id)
+    if (meta.get("mode") or "replace") == "replace":
+        return meta, body
+    return _merge(kind, item_id, meta, body)
+
+
+# ---------------------------------------------------------------- 원문과 합치기(1.34.0 C1)
+def source_paths(meta) -> list[str]:
+    """머리말 source → 원문 파일 경로들. `a/b/x.md · y.md` 의 뒤 조각은 앞 조각의 폴더 아래 · 스킬 폴더는 그 SKILL.md ·
+    원문 경로가 아닌 source(「이 틀에서 쓴 글 …」)는 빈 목록."""
+    text = meta.get("source") or "" if isinstance(meta, dict) else ""
+    if not text.startswith((".claude/", "docs/")):
+        return []
+    parts = [part.strip() for part in text.split(" · ") if part.strip()]
+    base = parts[0].rsplit("/", 1)[0]
+    out = []
+    for index, part in enumerate(parts):
+        path = part if index == 0 or part.startswith((".claude/", "docs/")) else base + "/" + part
+        out.append(path if path.endswith(".md") else path + "/SKILL.md")
+    return out
+
+
+def _part_name(path: str) -> str:
+    folder, name = path.rsplit("/", 1)
+    return (folder.rsplit("/", 1)[-1] if name == "SKILL.md" else name[:-3]).lower()
+
+
+def _guide(kind) -> tuple[str, str, list[str]]:
+    """칸의 머리글 파일 → (앞 글, 맺는 글, 칸 공통으로 걷는 절). 없으면 빈 값."""
+    try:
+        text = (_kind(kind) / GUIDE).read_text(encoding="utf-8").replace("\r\n", "\n")
+    except OSError:
+        return "", "", []
+    head, _, tail = text.partition(_AFTER)
+    drop = [name.strip() for found in _DROP_LINE.finditer(text) for name in found[1].split(" · ") if name.strip()]
+    clean = lambda part: _COMMENT_LINE.sub("", _DROP_LINE.sub("", part)).strip("\n")      # noqa: E731
+    return clean(head), clean(tail), drop
+
+
+def drops(kind, meta) -> list[str]:
+    """원문에서 걷는 절 이름 — 칸 공통 + 그 글의 머리말 drop."""
+    own = [name.strip() for name in (meta.get("drop") or "").split(" · ") if name.strip()]
+    return list(dict.fromkeys(_guide(kind)[2] + own))
+
+
+def _marked(text: str):
+    """줄마다 (줄, 머리(수준, 이름) 또는 None) — 코드 울타리 안의 `#` 줄은 머리가 아니다."""
+    fence = None
+    for line in text.splitlines(keepends=True):
+        found = _FENCE.match(line)
+        if found:
+            fence = found[1] if fence is None else (None if found[1] == fence else fence)
+            yield line, None
+            continue
+        heading = _HEADING.match(line.rstrip("\r\n")) if fence is None else None
+        yield line, ((len(heading[1]), heading[2].strip()) if heading else None)
+
+
+def headings(text: str) -> set[str]:
+    return {heading[1].casefold() for _, heading in _marked(text) if heading}
+
+
+def _drop(text: str, names) -> str:
+    """이름이 맞는 절(그 머리부터 같거나 높은 수준의 다음 머리 앞까지)을 걷는다."""
+    wanted = {name.casefold() for name in names}
+    out, level = [], None
+    for line, heading in _marked(text):
+        if heading is not None:
+            if level is not None and heading[0] <= level:
+                level = None
+            if level is None and heading[1].casefold() in wanted:
+                level = heading[0]
+                continue
+        if level is None:
+            out.append(line)
+    return "".join(out)
+
+
+def _body_of(text: str) -> str:
+    """원문의 머리말(tools · model · maxTurns …)을 걷는다 — 역할 글 머리가 정한다."""
+    if text.startswith("---\n"):
+        end = text.find("\n---\n", 4)
+        if end != -1:
+            return text[end + 5:]
+    return text
+
+
+def _front(text: str) -> dict:
+    found = {}
+    if text.startswith("---\n"):
+        for line in text[4:text.find("\n---", 4)].splitlines():
+            key, separator, value = line.partition(":")
+            if separator:
+                found[key.strip()] = value.strip().strip('"').strip("'")
+    return found
+
+
+def _render(text: str, values: dict) -> str:
+    for key, value in values.items():
+        text = text.replace(key, value)
+    return text
+
+
+def _merge(kind, item_id, meta, body) -> tuple[dict, str]:
+    mode = meta.get("mode") or "replace"
+    paths = source_paths(meta)
+    head, tail, _ = _guide(kind)
+    try:
+        data = originals.newversion.seen()
+    except OSError:
+        data = {}
+    pieces, labels = [], []
+    if mode in ("append", "bundle"):
+        cut = drops(kind, meta)
+        for path in (paths[:1] if mode == "append" else paths):
+            text, version = originals.read(path, data)
+            labels.append(version)
+            if text is None:
+                pieces.append(f"> 원문을 찾지 못했다: `{path}`")
+                continue
+            piece = _drop(_body_of(text), cut).strip("\n")
+            pieces.append(f"## 원문: `{path}`\n\n{piece}" if mode == "bundle" else piece)
+        if body.strip():
+            pieces.append("## 이 틀에서 덧붙임\n\n" + body.strip("\n"))
+    else:
+        labels.append(originals.label(originals.active(data)))
+        pieces.append(body)
+        rows = "\n".join(f"- `{kind}/{item_id}/{_part_name(path)}` — {path}" for path in paths)
+        pieces.append("## 원문 차례\n\n" + rows + "\n\n원문 한 편은 위 경로를 서랍 글처럼 읽는다(library_show · gaf library show).")
+    version = labels[0] if labels else ""
+    values = {"{version}": version, "{source}": " · ".join(paths), "{folder}": item_id.split("/")[0], "{name}": originals.NAME}
+    pieces = ([_render(head, values)] if head else []) + pieces + ([_render(tail, values)] if tail else [])
+    merged = "\n\n".join(piece for piece in (part.strip("\n") for part in pieces) if piece) + "\n"
+    return {**meta, "origin": version}, merged
+
+
+def _added(kind) -> dict[str, str]:
+    """이 PC 가 고른 판에 새로 생긴 원문 → {id: 원문 경로}(그 칸에 맞는 것 · 서랍 글과 id 가 겹치지 않는 것)."""
+    prefix = _ADDED_RULES.get(kind)
+    if prefix is None:
+        return {}
+    try:
+        fresh = originals.added()
+    except OSError:
+        return {}
+    out = {}
+    for path in fresh:
+        if not path.startswith(prefix):
+            continue
+        rest = path[len(prefix):-3]
+        if kind == "engines":
+            if "/" not in rest or rest.rsplit("/", 1)[1].upper() in ("VERSION", "README"):
+                continue
+            item = rest.lower()
+        else:
+            item = rest.rsplit("/", 1)[-1].lower()
+        try:
+            _parts(item, item=True)
+            taken = _source(kind, item).exists()
+        except LibraryError:
+            continue
+        if not taken and item not in out:
+            out[item] = path
+    return out
+
+
+def _new_meta(kind, item_id, path) -> dict:
+    text, _ = originals.read(path)
+    front = _front(text or "")
+    heading = next((h[1] for _, h in _marked(_body_of(text or "")) if h), "")
+    summary = (front.get("description") or "새 원문")[:150]
+    meta = {"title": front.get("name") or heading or item_id.rsplit("/", 1)[-1], "summary": "덧붙임 없음 · " + summary,
+            "group": NEW_GROUP, "source": path, "mode": "append"}
+    if kind == "engines" and item_id.split("/")[0] in _ENGINE_WORDS:
+        meta["game_engine"] = item_id.split("/")[0]
+    return meta
+
+
+def _virtual(kind, item_id):
+    """파일이 없는 글 — index 글의 원문 한 편(`<id>/<원문 이름>`) · 이 PC 가 받은 판에 새로 생긴 원문. 아니면 None."""
+    if "/" in item_id:
+        parent, name = item_id.rsplit("/", 1)
+        if _source(kind, parent).is_file():
+            try:
+                meta, _ = _overlay(kind, parent)
+            except LibraryError:
+                meta = None
+            if meta is not None and meta.get("mode") == "index":
+                for path in source_paths(meta):
+                    if _part_name(path) == name:
+                        return _merge(kind, item_id, {"title": f"{meta['title']} — 원문 {name}", "summary": meta["summary"],
+                                                      "group": meta.get("group", ""), "source": path, "mode": "append"}, "")
+    path = _added(kind).get(item_id)
+    if path is not None:
+        return _merge(kind, item_id, _new_meta(kind, item_id, path), "")
+    return None
+
+
+def overlays():
+    """서랍 글 파일마다 (칸, id, 머리말, 본문) — 원문과 견줄 때(originals.compare · 맞는 몫) 쓴다."""
+    for kind in KINDS:
+        for _, item_id in _paths(kind):
+            try:
+                meta, body = _overlay(kind, item_id)
+            except LibraryError:
+                continue
+            yield kind, item_id, meta, body
+
+
+def referenced() -> set[str]:
+    """서랍 글이 가리킨 원문 경로 전부."""
+    return {path for _, _, meta, _ in overlays() for path in source_paths(meta)}
 
 
 def items(kind=None, *, find="", engine="") -> list[dict]:
@@ -183,9 +434,10 @@ def items(kind=None, *, find="", engine="") -> list[dict]:
     result = []
     for section in kinds:
         rows = []
-        for _, item_id in _paths(section):
+        found = [(item_id, None) for _, item_id in _paths(section)] + [(item_id, path) for item_id, path in _added(section).items()]
+        for item_id, fresh in found:
             try:
-                meta, _ = load(section, item_id)
+                meta = _overlay(section, item_id)[0] if fresh is None else _new_meta(section, item_id, fresh)
             except LibraryError:
                 continue
             row = {"kind": section, "id": item_id, **{key: meta.get(key, "") for key in _KEYS}}
@@ -299,7 +551,7 @@ def destination(root, kind, item_id, *, to=None) -> Path:
 
 def take(root, kind, item_id, *, to=None) -> Path:
     target = destination(root, kind, item_id, to=to)
-    raw, _, _ = _read(kind, item_id)
+    raw = _taken(kind, item_id)
     if target.exists():
         raise LibraryError(f"이미 있다: {target}")
     tail = f"\n<!-- 서랍 {kind}/{item_id} 에서 꺼냄 · 글 속의 「원문」은 머리말 source 의 글이다 · 출처와 라이선스: 프레임워크의 gaf/library/NOTICE.md -->\n"
@@ -334,6 +586,25 @@ def take(root, kind, item_id, *, to=None) -> Path:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
     return target
+
+
+def _taken(kind, item_id) -> bytes:
+    """꺼낼 글의 바이트 — replace 는 파일 그대로 · 원문과 합치는 글은 머리말 + 합친 글."""
+    if _source(kind, item_id).exists():
+        raw, meta, _ = _read(kind, item_id)
+        if (meta.get("mode") or "replace") == "replace":
+            return raw
+        lines = raw.decode("utf-8").splitlines(keepends=True)
+        end = next(i for i in range(1, len(lines)) if lines[i].rstrip("\r\n") == "---")
+        head = "".join(lines[:end + 1])
+    else:
+        meta = _virtual(kind, item_id)
+        if meta is None:
+            _read(kind, item_id)                      # 없는 글의 알림(비슷한 id)을 그대로 낸다
+        head = "---\n" + "".join(f"{key}: {meta[0][key]}\n" for key in ("title", "summary", "group", "game_engine", "source", "mode")
+                                  if meta[0].get(key)) + "---\n"
+    _, body = load(kind, item_id)
+    return (head + body).encode("utf-8")
 
 
 def list_text(kind=None, *, find="", engine="", tools=False) -> str:

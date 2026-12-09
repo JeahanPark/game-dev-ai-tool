@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Sequence
 
+from .. import limits
 from .base import (TOOL_SERVER, Engine, EngineEvent, EngineSession, NotRunning, OnLimit, SendRefused, SessionSpec, ToolDef,
                    failure_parts, session_tools, tool_label)
 
@@ -430,8 +431,22 @@ class ClaudeSession(EngineSession):
             pct = None if info.utilization is None else round(float(info.utilization) * 100, 1)
             if pct is None:     # 사용률은 맨 위 칸이 비어 와도 unifiedWindows 안에 있다(11-12 실측)
                 pct = (windows.get(info.rate_limit_type or "") or {}).get("pct")
-            out.append(EngineEvent("limit", {"status": info.status, "window": info.rate_limit_type, "resets_at": info.resets_at,
-                                             "pct": pct, "windows": windows}))
+            data = {"status": info.status, "window": info.rate_limit_type, "resets_at": info.resets_at, "pct": pct, "windows": windows}
+            # 1.34.0 유료 추가 사용(크레딧까지 쓰기의 100% 고름이 본다): SDK RateLimitInfo.overage_status · 옛 SDK 는 raw 의 overageStatus.
+            # 묶인 CLI(SDK 0.2.180 의 claude.exe)의 설명: 「overageStatus allowed / allowed_warning means paid extra usage covers the
+            # overflow」 · 응답에 그 머리가 있을 때만 온다 · API 키 세션에는 늘 없다 — 없으면 싣지 않는다(지휘자는 모름으로 본다)
+            raw = info.raw or {}
+            overage = getattr(info, "overage_status", None) or raw.get("overageStatus")
+            if overage in limits.OVERAGE_STATES:
+                data["overage"] = overage
+                # 12-09 다른 눈 검토 A1: 꺼진 까닭(overage_disabled_reason — 풀리는 것이 있다)과 그 창의 리셋(overage_resets_at)도 싣는다
+                reason = getattr(info, "overage_disabled_reason", None) or raw.get("overageDisabledReason")
+                if overage == "rejected" and isinstance(reason, str) and reason:
+                    data["overage_reason"] = reason
+                until = getattr(info, "overage_resets_at", None) or raw.get("overageResetsAt")
+                if type(until) in (int, float) and until > 0:
+                    data["overage_resets_at"] = int(until)
+            out.append(EngineEvent("limit", data))
             return out
         if isinstance(message, sdk.AssistantMessage):
             sub = message.parent_tool_use_id is not None

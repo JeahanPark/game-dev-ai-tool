@@ -110,8 +110,11 @@ def _write(rows: list[dict]) -> None:
     _atomic_json(_file(), {"v": 1, "projects": rows[:KEEP] + [row for row in rows[KEEP:] if row.get("serve")]})
 
 
-def remember(root, name: str, *, clock: Callable[[], float] = time.time) -> bool:
+def remember(root, name: str, *, clock: Callable[[], float] = time.time, front: bool = True) -> bool:
     """프로젝트를 목록 맨 앞에 적는다. 같은 뿌리는 하나만 두고 이름 · 시각을 고친다(port 는 그대로) → 적었으면 True.
+
+    front=False(1.34.0): 사람이 아니라 올림(`gaf update`)이 다시 켠 지휘자 — 있던 줄은 자리 · 연 시각을 그대로 두고 이름만 고친다
+    (공용 아이콘은 목록 맨 앞을 연다 — 12-09 올린 뒤 마지막에 다시 켠 프로젝트가 맨 앞이 되어 아이콘이 여는 프로젝트가 바뀌었다).
 
     못 써도 오류를 올리지 않는다 — 목록을 못 고친다고 지휘자가 못 뜨면 안 된다(False 를 돌려 부르는 쪽이 알린다). 읽고-고치고-쓰는 동안
     파일을 잠근다(다른 지휘자가 같은 때 적어도 서로의 것을 지우지 않게 — 11-13 QA 결함-31).
@@ -120,15 +123,19 @@ def remember(root, name: str, *, clock: Callable[[], float] = time.time) -> bool
         key = _same(root)
         opened = datetime.fromtimestamp(clock()).astimezone().isoformat(timespec="seconds")
         with file_lock(_file()):
-            _remember(root, name, key, opened)
+            _remember(root, name, key, opened, front)
     except (OSError, ValueError, OverflowError):
         return False
     return True
 
 
-def _remember(root, name, key, opened) -> None:
+def _remember(root, name, key, opened, front=True) -> None:
     rows = _rows_to_change()
     old = next((row for row in rows if _same(row["root"]) == key), {})
+    if old and not front:
+        rows[rows.index(old)] = {**old, "name": str(name)}
+        _write(rows)
+        return
     rows = [row for row in rows if _same(row["root"]) != key]
     rows.insert(0, {"root": _resolved(root), "name": str(name), "opened_at": opened, "port": old.get("port", 0),
                     "serve": old.get("serve", 0), "https": old.get("https", False),

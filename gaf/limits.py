@@ -26,9 +26,36 @@ class Limit:
     credits: str | None = None
     credit_balance: str | None = None          # 엔진이 준 잔액 글 그대로(Codex 는 문자열 · 없으면 None)
     credit_reason: str | None = None           # out 의 까닭(workspace_*_credits_depleted · spend_control · no_credits)
+    # 유료 추가 사용(1.34.0 · Claude 만): SDK RateLimitInfo.overage_status 그대로 — allowed · allowed_warning = 100% 뒤 유료 추가 사용이 넘침을
+    # 받는다(돈이 든다) · rejected = 받지 않는다 · None = 사건에 없었다(모름). 크레딧까지 쓰기의 100% 고름이 이것을 본다(OVERAGE_STATES)
+    overage: str | None = None
+    # 12-09 다른 눈 검토 A1: rejected 의 까닭(SDK RateLimitInfo.overage_disabled_reason) · 그 창이 리셋되는 때(overage_resets_at · 유닉스 초).
+    # 까닭에는 풀리는 것이 있다(OVERAGE_FIXED 밖) — 지휘자는 풀리지 않는 까닭이고 리셋 전일 때만 「꺼짐」으로 본다
+    overage_reason: str | None = None
+    overage_resets_at: int | None = None
 
 
 CREDIT_STATES = ("usable", "using", "out")
+OVERAGE_STATES = ("allowed", "allowed_warning", "rejected")
+# 유료 추가 사용이 꺼진 까닭 가운데 사람(관리자)이 설정을 바꾸기 전에는 풀리지 않는 것 — 묶인 CLI(SDK 0.2.180 의 claude.exe)에 든 낱말에서
+# 골랐다(12-09 다른 눈 검토 A1 · 총괄 결정): 마련되지 않음 · 조직 · 구성원 · 좌석 등급에서 끔 · 상한 0(*_zero_credit_limit). 나머지는 풀린다 —
+# org_level_disabled_until(CLI 설명 「the person's own cap arrives as org_level_disabled_until」 — 사람이 정한 월 상한) · out_of_credits ·
+# org_spend_cap_reached · fetch_error · unknown · 모르는 새 낱말(org_service_level_disabled 포함)은 모두 「모름」(95% 에서 넘어간다)
+OVERAGE_FIXED = frozenset({"overage_not_provisioned", "org_level_disabled", "member_level_disabled", "seat_tier_level_disabled"})
+# GPT 계정 크레딧이 떨어진 까닭 가운데 풀리지 않는 것 — no_credits(계정에 크레딧이 없다). spend_control(지출 상한) · *_credits_depleted
+# (떨어짐 — 충전 · 상한 바꾸기로 풀린다)는 「모름」(12-09 다른 눈 검토 A1)
+CREDIT_FIXED = frozenset({"no_credits"})
+_REASON_MAX = 80
+
+
+def overage_fixed(reason) -> bool:
+    """유료 추가 사용이 꺼진 까닭이 사람이 설정을 바꾸기 전에는 풀리지 않는 것인가(OVERAGE_FIXED · *_zero_credit_limit)."""
+    return isinstance(reason, str) and (reason in OVERAGE_FIXED or reason.endswith("_zero_credit_limit"))
+
+
+def credit_fixed(reason) -> bool:
+    """GPT 계정 크레딧이 떨어진 까닭이 풀리지 않는 것인가(CREDIT_FIXED)."""
+    return reason in CREDIT_FIXED
 
 
 def _number(value) -> float | None:
@@ -69,8 +96,13 @@ def from_event(data: dict, now: float, engine: str = "claude") -> Limit:
     credits = data.get("credits") if data.get("credits") in CREDIT_STATES else None
     balance = data.get("credit_balance") if isinstance(data.get("credit_balance"), str) else None
     reason = data.get("credit_reason") if isinstance(data.get("credit_reason"), str) and credits == "out" else None
+    overage = data.get("overage") if data.get("overage") in OVERAGE_STATES else None
+    why = data.get("overage_reason")
+    why = why if overage == "rejected" and isinstance(why, str) and 0 < len(why) <= _REASON_MAX else None
+    until = _number(data.get("overage_resets_at"))
+    until = int(until) if overage is not None and until is not None and until > 0 else None
     return Limit(engine, window, pct, status, resets_at, now, "rate_event", raw_status,
-                 credits, balance if credits is not None else None, reason)
+                 credits, balance if credits is not None else None, reason, overage, why, until)
 
 
 def pick(a: Limit | None, b: Limit | None, now: float, stale: float = 900) -> Limit:
@@ -160,7 +192,12 @@ MODES = ("save", "full", "credits")
 MODE_ENGINES = ("claude", "codex")
 CREDIT_PATHS = {"claude": "api", "codex": "api"}
 MODE_FILE = "limits.json"
-_mode_seen: tuple | None = None          # (파일 경로, 파일의 표, 읽은 모드) — 표가 그대로면 다시 읽지 않는다
+# 크레딧으로 넘어가는 때(1.34.0 — 크레딧까지 쓰기의 고름 · 같은 파일의 「switch」 칸): hold = 그 프로젝트의 보류 기준(기본 95% · 남은 몫은 사람이
+# 직접 쓰는 Claude Code · ChatGPT 몫) · stop = 멈춤 기준(기본 100% — 구독을 다 쓰고 넘어간다). 기본 hold(1.33 까지와 같다). 아껴 쓰기 · 끝까지
+# 쓰기는 이 값을 보지 않는다. stop 이어도 계정이 100% 뒤 돈으로 이어 가거나 그것을 모르면 지휘자가 hold 로 본다(gaf/conductor.py 의
+# _credits_full — 12-08 사용자 「결제는 막아주고」). 옛 판 프로그램이 모드를 쓰면 이 칸이 지워져 hold 로 돌아간다(안전한 쪽).
+SWITCHES = ("hold", "stop")
+_mode_seen: tuple | None = None          # (파일 경로, 파일의 표, 읽은 모드, 읽은 고름) — 표가 그대로면 다시 읽지 않는다
 
 
 def _mode_stamp(target: Path) -> tuple | None:
@@ -172,27 +209,38 @@ def _mode_stamp(target: Path) -> tuple | None:
     return info.st_ino, info.st_mtime_ns, info.st_size
 
 
-def _mode_rows(data) -> dict[str, str]:
-    written = data.get("mode") if isinstance(data, dict) else None
+def _rows(data, key: str, allowed: tuple[str, ...]) -> dict[str, str]:
+    written = data.get(key) if isinstance(data, dict) else None
     written = written if isinstance(written, dict) else {}
-    return {engine: written[engine] if written.get(engine) in MODES else "save" for engine in MODE_ENGINES}
+    return {engine: written[engine] if written.get(engine) in allowed else allowed[0] for engine in MODE_ENGINES}
 
 
-def modes() -> dict[str, str]:
-    """엔진마다의 한도 모드. 파일이 없거나 깨졌거나 모르는 값이면 save.
+def _mode_rows(data) -> dict[str, str]:
+    return _rows(data, "mode", MODES)
 
-    지휘자가 판정마다 부른다 — 파일의 표(번호 · 시각 · 크기)가 그대로면 다시 읽지 않는다. 다른 프로세스(다른 프로젝트의 지휘자 ·
-    사람의 터미널)가 바꾸면 표가 바뀌어 다음 부름에 바로 따른다. 있는데 못 읽은 것(쥐고 있는 순간 · 깨짐)은 쥐어 두지 않는다."""
+
+def _switch_rows(data) -> dict[str, str]:
+    return _rows(data, "switch", SWITCHES)
+
+
+def _seen() -> tuple[dict[str, str], dict[str, str]]:
+    """(모드들, 고름들) — 지휘자가 판정마다 부른다. 파일의 표(번호 · 시각 · 크기)가 그대로면 다시 읽지 않는다. 다른 프로세스(다른 프로젝트의
+    지휘자 · 사람의 터미널)가 바꾸면 표가 바뀌어 다음 부름에 바로 따른다. 있는데 못 읽은 것(쥐고 있는 순간 · 깨짐)은 쥐어 두지 않는다."""
     global _mode_seen
     target = run_dir() / MODE_FILE
     stamp = _mode_stamp(target)
     seen = _mode_seen
     if seen is not None and seen[0] == target and seen[1] == stamp:
-        return dict(seen[2])
+        return dict(seen[2]), dict(seen[3])
     data = _read_json(target) if stamp is not None else None
-    found = _mode_rows(data)
-    _mode_seen = (target, stamp, found) if stamp is None or data is not None else None
-    return dict(found)
+    found, picked = _mode_rows(data), _switch_rows(data)
+    _mode_seen = (target, stamp, found, picked) if stamp is None or data is not None else None
+    return dict(found), dict(picked)
+
+
+def modes() -> dict[str, str]:
+    """엔진마다의 한도 모드. 파일이 없거나 깨졌거나 모르는 값이면 save."""
+    return _seen()[0]
 
 
 def mode(engine: str) -> str:
@@ -200,13 +248,28 @@ def mode(engine: str) -> str:
     return modes().get(engine, "save")
 
 
+def switches() -> dict[str, str]:
+    """엔진마다의 크레딧으로 넘어가는 때(1.34.0) — 파일이 없거나 깨졌거나 모르는 값이면 hold(보류 기준)."""
+    return _seen()[1]
+
+
+def switch(engine: str) -> str:
+    """그 엔진의 넘어가는 때 — 모르는 엔진은 hold."""
+    return switches().get(engine, "hold")
+
+
+def _human_only(what: str) -> None:
+    """세션이 띄운 프로세스(환경에 GAF_SESSION — 지휘자가 세션 · 배경 일 · 검사를 띄울 때 넣는다)면 PermissionError: 세션의 셸이
+    `python -c "…"` 로 바로 부르는 꼴은 셸의 문이 이름으로 다 막지 못한다(gaf/rea/state.py 의 human_only 와 같은 까닭)."""
+    if os.environ.get("GAF_SESSION"):
+        raise PermissionError(f"{what}은 사람이 한다(PC 화면의 설정 · 사람의 터미널) — 세션이 띄운 프로세스에서는 하지 않는다")
+
+
 def set_mode(engine: str, value: str) -> dict[str, str]:
     """그 엔진의 한도 모드를 바꾼다(사람만) → 바꾼 뒤의 엔진마다의 모드.
 
-    세션이 띄운 프로세스(환경에 GAF_SESSION — 지휘자가 세션 · 배경 일 · 검사를 띄울 때 넣는다)면 PermissionError: 세션의 셸이
-    `python -c "…"` 로 이 함수를 바로 부르는 꼴은 셸의 문이 이름으로 다 막지 못한다(gaf/rea/state.py 의 human_only 와 같은 까닭)."""
-    if os.environ.get("GAF_SESSION"):
-        raise PermissionError("한도 모드를 바꾸는 것은 사람이 한다(PC 화면의 설정 · 사람의 터미널) — 세션이 띄운 프로세스에서는 하지 않는다")
+    세션이 띄운 프로세스면 PermissionError(_human_only)."""
+    _human_only("한도 모드를 바꾸는 것")
     if not isinstance(engine, str) or engine not in MODE_ENGINES:
         raise ValueError(f"모르는 엔진이에요: {engine!r}(쓸 수 있는 것: {' · '.join(MODE_ENGINES)})")
     if not isinstance(value, str) or value not in MODES:
@@ -214,14 +277,34 @@ def set_mode(engine: str, value: str) -> dict[str, str]:
     return _write_mode(engine, value)
 
 
+def set_switch(engine: str, value: str) -> dict[str, str]:
+    """그 엔진의 크레딧으로 넘어가는 때를 바꾼다(사람만 · 1.34.0) → 바꾼 뒤의 엔진마다의 고름. hold = 보류 기준 · stop = 멈춤 기준."""
+    _human_only("크레딧으로 넘어가는 때를 바꾸는 것")
+    if not isinstance(engine, str) or engine not in MODE_ENGINES:
+        raise ValueError(f"모르는 엔진이에요: {engine!r}(쓸 수 있는 것: {' · '.join(MODE_ENGINES)})")
+    if not isinstance(value, str) or value not in SWITCHES:
+        raise ValueError(f"모르는 때예요: {value!r}(쓸 수 있는 것: hold(보류 기준) · stop(멈춤 기준))")
+    return _write("switch", _switch_rows, engine, value)
+
+
 def _write_mode(engine: str, value: str) -> dict[str, str]:
     """바꾼 뒤의 모드들."""
+    return _write("mode", _mode_rows, engine, value)
+
+
+def _write(key: str, rows_of, engine: str, value: str) -> dict[str, str]:
+    """limits.json 의 칸 하나(mode · switch)에서 엔진 하나를 바꾼다 — 다른 칸(다른 고름 · 뒤 판이 더한 칸)은 그대로 둔다(1.34.0: 그 앞의
+    모드 쓰기는 파일을 mode · at 만으로 다시 써 다른 칸을 지웠다). 깨진 파일 위에도 쓴다."""
     global _mode_seen
     target = run_dir() / MODE_FILE
     with file_lock(target):
-        rows = _mode_rows(_read_json(target))
+        data = _read_json(target)
+        data = dict(data) if isinstance(data, dict) else {}
+        rows = rows_of(data)
         rows[engine] = value
-        _atomic_json(target, {"mode": rows, "at": datetime.datetime.now().astimezone().isoformat(timespec="seconds")})
+        data[key] = rows
+        data["at"] = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+        _atomic_json(target, data)
     _mode_seen = None
     return rows
 

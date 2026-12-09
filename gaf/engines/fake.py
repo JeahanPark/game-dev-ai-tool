@@ -43,6 +43,9 @@ class FakeEngine(Engine):
         self.pending_events: list[EngineEvent] = []
         # 시험용: 턴이 글을 받기 전에 이것이 켜지기를 기다린다 — 밖의 턴이 끝나기를 기다리는 Claude 처럼(그 사이 다른 곳이 한도를 바꾼다 · D1)
         self.send_wait: asyncio.Event | None = None
+        # 시험용(1.34.0): 다음 턴들(어느 세션이든)의 글 앞에 도는 줄 — 턴마다 앞에서 하나씩 꺼낸다(지휘자가 새로 연 세션의 턴이 할 일을
+        # 시험이 정한다)
+        self.scripts: list[list[str]] = []
         self._number = 0
 
     def session(self, spec: SessionSpec) -> FakeSession:
@@ -114,7 +117,8 @@ class FakeSession(EngineSession):
             self._arrived.clear()
             self._context_hidden = False             # 턴이 돌면 문맥 크기를 다시 안다
             # `!later <명령>` 으로 미뤄 둔 줄은 다음 턴의 맨 앞에서 돈다(지휘자가 같은 일을 이어 부르는 턴의 행동을 시험이 정한다).
-            self._lines = deque([*self._later, *text.splitlines()])
+            script = self.engine.scripts.pop(0) if self.engine.scripts else []
+            self._lines = deque([*script, *self._later, *text.splitlines()])
             self._later = []
             started = time.monotonic()
             self.turn_sent = True
@@ -186,10 +190,12 @@ class FakeSession(EngineSession):
                     yield EngineEvent("error", {"message": f"API 가 거절했다({argument.strip()})"})
                     return
                 elif command == "!limit":
+                    # `!limit <사용률> <상태> [열쇠=값 …]` — 1.34.0: 뒤의 열쇠=값(overage · credits)은 사건에 그대로 싣는다
                     try:
-                        pct, status = argument.split(maxsplit=1)
+                        pct, status, *extra = argument.split()
+                        more = dict(item.split("=", 1) for item in extra)
                         yield EngineEvent("limit", {"pct": float(pct), "status": status, "window": "seven_day",
-                                                    "resets_at": None, "windows": {}})
+                                                    "resets_at": None, "windows": {}, **more})
                     except ValueError:
                         self._lines = None
                         yield EngineEvent("error", {"message": "!limit에는 사용률과 상태를 쓴다"})

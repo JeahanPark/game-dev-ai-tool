@@ -20,7 +20,7 @@ from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__, changes, cloudvoice, desktop, doors, launch, library, newproject, pickfolder, projects, remote_ops, tailnet
-from . import claudekey, openai_spend
+from . import claudekey, newversion, openai_spend, originals
 from . import limits as limits_mod
 from . import preferences
 from .app import read_server, server_state
@@ -92,6 +92,10 @@ ROUTES = {
     "/api/voice": "POST",
     # 한도 모드를 바꾼다(gaf/limits.py · 1.18.0) — 엔진마다 아껴 쓰기 · 끝까지 쓰기 · 이 PC 의 모든 프로젝트. PC에서만 · 모드는 상태(`limits`)에 싣는다.
     "/api/limits": "POST",
+    # 프로그램 새 판(gaf/newversion.py · 1.34.0) — 다시 보기 · 「나중에」 · [업데이트](git 설치는 올림을 떼어 띄운다). PC에서만 · 판은 상태(`program`)에 싣는다.
+    "/api/program": "POST",
+    # 서랍 원문(gaf/originals.py · 1.34.0 C1) — 받아서 견주기 · 올리기 · 되돌리기 · 「나중에」. PC에서만 · 판은 상태(`program.originals`)에 싣는다.
+    "/api/originals": "POST",
     "/api/login": "POST",
     "/api/tools": "POST",
     # 총괄 명령(`gaf team` · `gaf assign` …). 세션은 접근 값 대신 자기 표(X-GAF-Session)로 부른다.
@@ -117,7 +121,7 @@ OUTSIDE_MAX = 64                         # 한 번에 승인 · 거두는 프로
 # 사설망 앞단을 거쳐 온 요청(원격)이 쓰지 못하는 길 — 세션 길 · 끄기 · 기기 관리는 PC에서만 한다.
 LOCAL_ONLY = frozenset({"/api/tool", "/api/gate", "/api/shutdown", "/api/update", "/api/pair/start", "/api/devices",
                         "/api/remote", "/api/remote/qr", "/api/voice", "/api/outside", "/api/limits", "/api/app/show", "/api/login", "/api/tools",
-                        "/api/app/ticket"})
+                        "/api/app/ticket", "/api/program", "/api/originals"})
 # 등록하지 않은 기기에도 여는 길 — 화면 한 장과 앱 파일, 등록.
 REMOTE_OPEN = frozenset({("GET", "/"), ("GET", "/favicon.ico"), ("POST", "/api/pair")}
                         | {("GET", path) for path in OPEN_ASSETS})
@@ -1467,6 +1471,49 @@ class Server:
             return {"ok": result["ok"], "address": result.get("address", ""),
                     "lines": tailnet.with_install(got, result["lines"], result["ok"]), "warn": result.get("warn", "")}
 
+    @staticmethod
+    def _program_view(c) -> dict | None:
+        try:
+            return c.program_view()
+        except OSError:
+            return None
+
+    async def _program(self, c, data):
+        """프로그램 새 판(1.34.0 B) — PC에서만(LOCAL_ONLY). {"check": true} 다시 보기(10분 간격) · {"dismiss": true} 나중에 ·
+        {"update": true} 올리기(git 설치 — `gaf update --tag v<판> --fetch --wait 120 --result` 를 사람 프로세스로 떼어 띄운다)."""
+        if len(data) != 1 or next(iter(data.values())) is not True or next(iter(data)) not in ("check", "dismiss", "update"):
+            raise RequestError(400, "check · dismiss · update 가운데 하나를 true 로 보내 주세요")
+        try:
+            if "check" in data:
+                await asyncio.to_thread(lambda: newversion.check(force=True, others=originals.checks()))
+                with contextlib.suppress(OSError):
+                    c._program_notice()
+                return {"ok": True, "program": c.program_view()}
+            if "dismiss" in data:
+                return {"ok": True, "program": await asyncio.to_thread(c.program_dismiss)}
+            # 지휘자가 정리하기 전의 환경(그 지휘자가 다른 지휘자에게 물려주는 것과 같다 — 세션 값은 start_update 가 뺀다)
+            return {"ok": True, "program": c.program_update(base_env=launch._KEPT_ENV)}
+        except newversion.TooSoon as exc:
+            raise RequestError(409, str(exc)) from None
+        except ValueError as exc:
+            raise RequestError(409, str(exc)) from None
+        except OSError:
+            raise RequestError(500, "이 PC 의 접근 값 폴더를 읽거나 쓰지 못했어요") from None
+
+    async def _originals(self, c, data):
+        """서랍 원문(1.34.0 C1) — PC에서만(LOCAL_ONLY). {"preview": "<판>"} 받아서 견주기 · {"apply": "<열쇠 · 판 · bundled>"} 올리기 ·
+        {"rollback": true} 되돌리기 · {"dismiss": true} 나중에 — 하나만."""
+        key, value = next(iter(data.items())) if len(data) == 1 else (None, None)
+        if not ((key in ("preview", "apply") and isinstance(value, str) and 0 < len(value) <= 80)
+                or (key in ("rollback", "dismiss") and value is True)):
+            raise RequestError(400, "preview(판) · apply(판) · rollback(true) · dismiss(true) 가운데 하나를 보내 주세요")
+        try:
+            return {"ok": True, **await c.originals_action(data)}
+        except newversion.Failed as exc:
+            raise RequestError(409, str(exc)) from None
+        except OSError:
+            raise RequestError(500, "이 PC 의 접근 값 폴더를 읽거나 쓰지 못했어요") from None
+
     async def _route(self, method, path, query, data, peer):
         c, store = self.app.conductor, self.app.store
         if path == "/":
@@ -1488,6 +1535,8 @@ class Server:
                     "voice": "pc" if self._voice_ready() else "browser", "version": __version__,
                     # 역할이 쓰려는 프로젝트 밖 폴더와 이 PC 의 승인(gaf/outside.py · 1.13.0) — 원격에도 보이고, 바꾸는 것은 PC 에서만
                     "outside": c.outside_view(),
+                    # 프로그램 새 판(1.34.0) — 설정 「프로그램」이 그린다(원격 화면에는 그 칸이 없다)
+                    "program": self._program_view(c),
                     # 공개 문으로 온 화면에는 이 프로젝트의 표를 준다 — 화면이 주소 · 요청에 붙여(p) 이 프로젝트에 머문다(1.12.0)
                     **({"project_id": self.ident} if peer["public"] else {}),
                     # GPT 받아쓰기의 키가 어디서 왔나(「화면」 · 「환경변수」 · 없으면 빈 글 — 값은 싣지 않는다 · 1.9.0)
@@ -1599,6 +1648,10 @@ class Server:
             return self._outside(c, data)
         if path == "/api/limits":
             return await self._limit_mode(c, data)
+        if path == "/api/program":
+            return await self._program(c, data)
+        if path == "/api/originals":
+            return await self._originals(c, data)
         if path == "/api/notices":
             if data.get("clear") is not True:
                 raise RequestError(400, "clear: true를 보내 주세요")
@@ -1661,12 +1714,16 @@ class Server:
         if path == "/api/update":
             if method == "GET":
                 return c.update_view()
-            if data.get("release") is True and set(data) == {"release"}:
-                return c.update_release()
-            if data.get("hold") is not True or set(data) - {"hold", "to", "lease", "then"}:
+            # 12-09 다른 눈 검토 B1: 올림(gaf update)은 제 번호(run)를 싣는다 — 번호 없는 풀기는 사람의 취소다
+            run = data.get("run")
+            if "run" in data and not (isinstance(run, str) and re.fullmatch(r"[0-9A-Za-z_-]{1,64}", run)):
+                raise RequestError(400, "run 은 올림의 번호(영문 · 숫자 64자 안)예요")
+            if data.get("release") is True and set(data) <= {"release", "run"}:
+                return c.update_release(run=run)
+            if data.get("hold") is not True or set(data) - {"hold", "to", "lease", "then", "run"}:
                 raise RequestError(400, "hold: true 또는 release: true 가운데 하나를 적어 주세요")
             try:
-                return c.update_hold(data.get("to", ""), lease=data.get("lease"), then=data.get("then", ""))
+                return c.update_hold(data.get("to", ""), lease=data.get("lease"), then=data.get("then", ""), run=run or "")
             except (ValueError, TypeError, OverflowError) as exc:
                 raise RequestError(400, str(exc)) from exc
         if path == "/api/shutdown":
@@ -1855,9 +1912,23 @@ class Server:
         (limits.set_mode)도 세션이 띄운 프로세스면 거절한다. 이 지휘자는 바로 따르고, 다른 프로젝트의 지휘자는 다음 점검(1분 안)에 따른다.
 
         1.31.0: mode 에 credits(크레딧까지 쓰기)도 받는다 · 같은 길로 Claude API 키를 넣고 지운다 — {"claude_key": "<키>"} ·
-        {"claude_key_clear": true}(gaf/claudekey.py — 키 값은 답 · 기록에 싣지 않는다 · 넣기 전에 맞는 키인지 한 번 본다)."""
+        {"claude_key_clear": true}(gaf/claudekey.py — 키 값은 답 · 기록에 싣지 않는다 · 넣기 전에 맞는 키인지 한 번 본다).
+        1.34.0: 크레딧으로 넘어가는 때 — {"engine": claude|codex, "switch": hold|stop}(보류 기준 · 멈춤 기준 · limits.set_switch)."""
         if set(data) == {"claude_key"} or set(data) == {"claude_key_clear"}:
             return await _claude_key(c, data)
+        if set(data) == {"engine", "switch"}:
+            if not all(isinstance(value, str) for value in data.values()):
+                raise RequestError(400, "engine(claude · codex)과 switch(hold · stop) 둘만 적어 주세요")
+            try:
+                rows = await asyncio.to_thread(limits_mod.set_switch, data["engine"], data["switch"])
+            except ValueError as exc:
+                raise RequestError(400, str(exc)) from None
+            except PermissionError as exc:
+                raise RequestError(403, str(exc)) from None
+            except OSError as exc:
+                raise RequestError(500, f"적지 못했어요: {type(exc).__name__}") from None
+            c.limit_mode_changed()
+            return {"ok": True, "switch": rows}
         if set(data) != {"engine", "mode"} or not all(isinstance(value, str) for value in data.values()):
             raise RequestError(400, "engine(claude · codex)과 mode(save · full · credits) 둘만 적어 주세요")
         try:

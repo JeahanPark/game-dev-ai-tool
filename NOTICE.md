@@ -4,7 +4,7 @@
 
 | 무엇 | 출처 | 라이선스 |
 |---|---|---|
-| `gaf/library/` 서랍의 글(역할 · 절차 · 문서 틀 · 규칙 · 장르 시트 · 엔진 참조) | [claude-code-game-studios](https://github.com/donchitos/claude-code-game-studios) 의 글을 한국어로 고쳐 옮긴 것(받은 엔진 참조 48개는 영어 원문 그대로, 웹 권장 구조 글 넷은 이 프로그램에서 쓴 한국어 글). 레퍼런스 조사 · 게임 뜯어보기의 글은 이 프로그램에서 쓴 글이다 — 게임 뜯어보기의 일하는 법은 [REA](https://github.com/morluto/rea)(MIT · Copyright (c) 2026 morluto)의 안내 글에서 생각만 가져왔다(글은 옮기지 않았다) | MIT — 전문과 자세한 출처는 [gaf/library/NOTICE.md](gaf/library/NOTICE.md) |
+| `gaf/library/` 서랍의 글(역할 · 절차 · 문서 틀 · 규칙 · 장르 시트 · 엔진 참조) | [claude-code-game-studios](https://github.com/donchitos/claude-code-game-studios) 의 글을 한국어로 고쳐 옮긴 것(받은 엔진 참조 48개는 영어 원문 그대로, 웹 권장 구조 글 넷은 이 프로그램에서 쓴 한국어 글). 그 저장소의 글 495개와 LICENSE 는 `gaf/upstream/claude-code-game-studios/` 에 받은 그대로 싣고, 서랍 글은 그 위에 얹는 덧붙임으로 읽을 수 있다(1.34.0). 레퍼런스 조사 · 게임 뜯어보기의 글은 이 프로그램에서 쓴 글이다 — 게임 뜯어보기의 일하는 법은 [REA](https://github.com/morluto/rea)(MIT · Copyright (c) 2026 morluto)의 안내 글에서 생각만 가져왔다(글은 옮기지 않았다) | MIT — 전문과 자세한 출처는 [gaf/library/NOTICE.md](gaf/library/NOTICE.md) |
 | `gaf/vendor/qrcodegen.py` QR 코드 만들기 | Project Nayuki 「[QR Code generator library](https://www.nayuki.io/page/qr-code-generator-library)」 | MIT — 전문은 파일 머리말 · [gaf/vendor/README.md](gaf/vendor/README.md) |
 
 위키(`wiki/`)의 꼴은 Andrej Karpathy 의 「[LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f)」 아이디어를 따랐다. 그 글은 옮겨 넣지 않았고, 규칙은 이 프로그램의 말로 새로 썼다.
