@@ -665,11 +665,15 @@ def _limits(paths, args):
             else f"{hold:g}% 에서 새 일을 보류하고 풀리면 이어 간다")
         if engine == "claude" and current == "credits":
             from . import claudekey
-            line += " · API 키: " + ("넣음" if claudekey.has_key() else "없음(PC 화면의 설정 「사용량」에서 넣는다)")
+            line += " · API 키: " + ("넣음" if claudekey.has_key() else
+                                     "깨짐(영문 · 숫자 · 기호가 아닌 글자 — PC 화면의 설정 「사용량」에서 다시 넣는다)" if claudekey.key_bad() else
+                                     "없음(PC 화면의 설정 「사용량」에서 넣는다)")
         elif engine == "codex" and current == "credits":
             from . import cloudvoice, openai_spend
             look = openai_spend.Ledger().look()
-            line += " · OpenAI 키: " + ("넣음" if cloudvoice.read_key() else "없음(PC 화면의 설정 「음성 입력」에서 넣는다)")
+            line += " · OpenAI 키: " + ("넣음" if cloudvoice.read_key() else
+                                        "깨짐(영문 · 숫자 · 기호가 아닌 글자 — PC 화면의 설정 「음성 입력」에서 다시 넣는다)" if cloudvoice.key_bad() else
+                                        "없음(PC 화면의 설정 「음성 입력」에서 넣는다)")
             line += " · " + openai_spend.spent_words(look)
         view = shown.get(engine)
         if isinstance(view, dict):                    # 그 엔진을 쓰는 역할이 없거나 지휘자를 띄운 적이 없으면 한도는 적지 않는다

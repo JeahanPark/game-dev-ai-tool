@@ -33,6 +33,10 @@ LIMIT = 25 * 1024 * 1024          # API 가 받는 파일 크기
 TIMEOUT = 60
 WORDS_MAX, WORD_CHARS = 30, 60
 _TYPES = {"wav": "audio/wav", "webm": "audio/webm", "ogg": "audio/ogg", "mp4": "audio/mp4"}
+# 1.33.1: 키로 보낼 수 있는 꼴 — 보이는 ASCII(영문 · 숫자 · 기호)만. 한글 등은 HTTP 머리(Authorization)에 실리지 않는다(UnicodeEncodeError —
+# 12-09 다른 프로젝트의 GPT API 세션이 시험 상수가 든 키 파일로 두 번 실패했다)
+KEY_CHARS = re.compile(r"[\x21-\x7e]+")
+KEY_CHARS_ERROR = "API 키에 영문 · 숫자 · 기호가 아닌 글자(한글 등)가 있어요. OpenAI 에서 만든 키를 그대로 붙여 넣어 주세요"
 LOW_BITRATE = 16_000              # 길이를 모르는 압축 소리의 길이 어림(바이트 × 8 ÷ 이 값 — 브라우저 녹음보다 낮게 잡아 길게 · 덜 세지 않게)
 
 
@@ -52,29 +56,60 @@ def key_path():
     return run_dir() / KEY_FILE
 
 
-def read_key(env_key: str = "") -> str:
-    """받아쓰기에 쓸 키 — 사람이 화면에서 넣은 것(파일)이 먼저고, 없으면 지휘자를 켤 때의 환경변수 값."""
+def key_ok(value) -> bool:
+    """API 키로 보낼 수 있는 꼴인가 — 20자 이상 · 보이는 ASCII 만(빈칸 · 한글 없음)."""
+    return isinstance(value, str) and len(value) >= 20 and bool(KEY_CHARS.fullmatch(value))
+
+
+def check_shape(value) -> str:
+    """사람이 넣은 키의 꼴만 본다 → 다듬은 키. 아니면 CloudError(사람 말 · 키 값은 싣지 않는다)."""
+    value = value.strip() if isinstance(value, str) else ""
+    if len(value) < 20 or re.search(r"\s", value):
+        raise CloudError("API 키 꼴이 아니에요. OpenAI 에서 만든 키를 그대로 붙여 넣어 주세요")
+    if not key_ok(value):
+        raise CloudError(KEY_CHARS_ERROR)
+    return value
+
+
+def _saved_key() -> str:
     try:
-        saved = key_path().read_text(encoding="utf-8").strip()
+        return key_path().read_text(encoding="utf-8").strip()
     except (OSError, UnicodeDecodeError):
-        saved = ""
-    return saved or env_key.strip()
+        return ""
+
+
+def read_key(env_key: str = "") -> str:
+    """받아쓰기에 쓸 키 — 사람이 화면에서 넣은 것(파일)이 먼저고, 없으면 지휘자를 켤 때의 환경변수 값.
+    1.33.1: 꼴이 아니면(ASCII 가 아닌 글자) 키가 없는 것으로 본다 — 화면의 키가 깨졌으면 환경변수로 몰래 넘어가지 않는다(key_bad)."""
+    saved = _saved_key()
+    value = saved or env_key.strip()
+    return value if key_ok(value) else ""
+
+
+def bad_source(env_key: str = "") -> str:
+    """쓸 키가 꼴이 아니면(ASCII 가 아닌 글자 · 짧음 · 빈칸) 그 키가 어디에서 왔나(「화면」 · 「환경변수」) — 아니면 빈 글. 값은 주지 않는다
+    (1.33.1 다른 눈 검토 1 · 3: 깨진 키를 「키 없음」 · 「저장된 키」로만 알리지 않는다)."""
+    saved = _saved_key()
+    if saved:
+        return "" if key_ok(saved) else "화면"
+    env = env_key.strip()
+    return "환경변수" if env and not key_ok(env) else ""
+
+
+def key_bad(env_key: str = "") -> bool:
+    """쓸 키가 있는데 꼴이 아닌가(ASCII 가 아닌 글자 · 짧음 · 빈칸) — 「키 없음」과 다른 까닭으로 알린다."""
+    return bool(bad_source(env_key))
 
 
 def key_source(env_key: str = "") -> str:
-    """키가 어디에서 왔나(「화면」 · 「환경변수」 · 없으면 빈 글) — 값은 주지 않는다."""
-    try:
-        if key_path().read_text(encoding="utf-8").strip():
-            return "화면"
-    except (OSError, UnicodeDecodeError):
-        pass
-    return "환경변수" if env_key.strip() else ""
+    """키가 어디에서 왔나(「화면」 · 「환경변수」 · 없거나 꼴이 아니면 빈 글) — 값은 주지 않는다."""
+    if not read_key(env_key):
+        return ""
+    return "화면" if _saved_key() else "환경변수"
 
 
 def save_key(value: str) -> None:
-    value = value.strip()
-    if len(value) < 20 or re.search(r"\s", value):
-        raise CloudError("API 키 꼴이 아니에요. OpenAI 에서 만든 키를 그대로 붙여 넣어 주세요")
+    value = check_shape(value)
     path = key_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     _atomic_text(path, value)
@@ -218,6 +253,8 @@ def transcribe(audio: bytes, *, key: str, language: str = "ko", words=(), prompt
     seconds: 소리 길이(WAV 는 dictation 이 안다) — 없으면 바이트로 어림한다."""
     if not key:
         raise CloudError("GPT 받아쓰기 키가 없어요")
+    if not key_ok(key):
+        raise CloudError(KEY_CHARS_ERROR)                 # 1.33.1: 보내기 전에(HTTP 머리에 실리지 않는다 · 장부에 닿지 않는다)
     if len(audio) > LIMIT:
         raise CloudError("소리가 너무 커요. GPT 받아쓰기는 25MB까지 받아요")
     data, content_type = body(audio, language=language, words=words, prompt=prompt)
@@ -252,5 +289,7 @@ def transcribe(audio: bytes, *, key: str, language: str = "ko", words=(), prompt
 
 def check_key(key: str, *, opener=None, timeout: float = 20) -> None:
     """맞는 키인가 — 모델 목록을 한 번 읽어 본다(받아쓰지 않으니 돈이 들지 않는다). 아니면 CloudError."""
+    if not key_ok(key):
+        raise CloudError(KEY_CHARS_ERROR)                 # 1.33.1: 묻기 전에(HTTP 머리에 실리지 않는다)
     request = urllib.request.Request(CHECK_URL, method="GET", headers={"Authorization": "Bearer " + key})
     _send(request, key, opener, timeout)

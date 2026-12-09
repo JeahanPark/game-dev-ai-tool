@@ -26,7 +26,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Callable, Sequence
 
-from .. import openai_spend
+from .. import cloudvoice, openai_spend
 from ..paths import user_dir
 from . import gptapi_tools
 from .base import EFFORTS, Engine, EngineEvent, EngineSession, NotRunning, SendRefused, SessionSpec, ToolDef, failure_parts, \
@@ -485,6 +485,10 @@ class GptApiSession(EngineSession):
         key = self.spec.extra.get(KEY)
         if not isinstance(key, str) or not key.strip():
             raise ApiRefused("key", "OpenAI 키가 없어 GPT API 세션을 열지 않았다")
+        if not cloudvoice.key_ok(key.strip()):
+            # 1.33.1: 한글 등이 든 키는 Authorization 머리에 실리지 않는다(UnicodeEncodeError) — 보내지 않는다. 지휘자는 깨진 키를
+            # _api_key() 에서 미리 걸러 이 길로 열지 않고 「badkey」 보류를 스스로 정한다 — 여기는 마지막 막이라 지휘자에게는 열기 오류로 간다
+            raise ApiRefused("badkey", "OpenAI 키에 영문 · 숫자 · 기호가 아닌 글자가 있어 GPT API 세션을 열지 않았다")
         self._sdk = self.options.sdk or load_sdk()
         self._client = (self.options.client or real_client)(self._sdk, key.strip(), self.meter)
         try:

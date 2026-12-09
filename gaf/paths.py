@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import json
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -139,10 +140,43 @@ def path_which(name: str) -> str | None:
     return None
 
 
+# ---- 시험이 진짜 상태 폴더를 고르지 못하게(1.33.1)
+# 12-08 19:57(KST) 개발 세션이 tests/ 밖의 임시 시험을 돌렸다 — tests/conftest.py 의 격리(GAF_RUN_DIR · GAF_USER_DIR 을 버릴 폴더로)가 걸리지
+# 않아 이 PC 의 진짜 접근 값 폴더의 voice-key 를 시험 상수(한글이 든 가짜 키)로, limits.json 을 credits 로 덮어썼다 — 사용자의 OpenAI 키가
+# 없어졌고 다음 날 다른 프로젝트의 GPT API 세션이 열리지 않았다. 그래서 pytest 가 도는 프로세스(그 프로세스가 띄운 자식 — PYTEST_CURRENT_TEST
+# 를 물려받는다 — 포함)는 격리 값 없이 진짜 자리를 고르면 바로 실패한다. 읽기도 막는다(시험이 사람의 키를 읽지 않게).
+REAL_PLACE_WORDS = ("시험이 이 PC 의 진짜 {what}({path})를 고르려 했다(막음) — 시험은 환경변수 {env} 를 버릴 폴더(tmp)로 준다. tests/ 안의 "
+                    "시험은 tests/conftest.py 가 늘 주고, tests/ 밖의 임시 시험은 스스로 준다(1.33.1)")
+
+
+class RealPlaceInTest(BaseException):
+    """시험이 격리 값 없이 진짜 상태 폴더를 고르려 했다 — 제품 코드의 `except Exception` 에 삼켜지지 않게 BaseException 이다."""
+
+
+def _under_test() -> bool:
+    """pytest 가 이 프로세스를 돌리거나(모듈이 올라 있다) pytest 의 시험이 이 프로세스를 띄웠다(PYTEST_CURRENT_TEST 를 물려받았다)."""
+    return "_pytest" in sys.modules or bool(os.environ.get("PYTEST_CURRENT_TEST"))
+
+
+def real_place(path: Path, env: str, what: str) -> Path:
+    """격리 값(env)이 없어 고른 진짜 자리 — 시험이면 크게 실패한다(stderr 에도 한 줄 · 삼켜져도 보이게)."""
+    if _under_test():
+        message = REAL_PLACE_WORDS.format(what=what, path=path, env=env)
+        with contextlib.suppress(Exception):
+            print("[gaf] " + message, file=sys.stderr, flush=True)
+        raise RealPlaceInTest(message)
+    return path
+
+
+def default_user_dir() -> Path:
+    """사용자 폴더의 기본 자리(~/.gaf) — 셈만 한다(시험의 막이 없이 · 고르는 것은 user_dir)."""
+    return Path.home() / ".gaf"
+
+
 def user_dir() -> Path:
-    """이 PC 사용자의 공통 설정 폴더. 접근 값을 두는 run_dir 과 별개다."""
+    """이 PC 사용자의 공통 설정 폴더. 접근 값을 두는 run_dir 과 별개다. 환경변수 GAF_USER_DIR 로 바꿀 수 있다(시험은 늘 준다)."""
     custom = os.environ.get("GAF_USER_DIR")
-    return Path(custom) if custom else Path.home() / ".gaf"
+    return Path(custom) if custom else real_place(default_user_dir(), "GAF_USER_DIR", "사용자 폴더")
 
 
 def run_dir() -> Path:
@@ -154,6 +188,11 @@ def run_dir() -> Path:
     custom = os.environ.get("GAF_RUN_DIR")
     if custom:
         return Path(custom)
+    return real_place(default_run_dir(), "GAF_RUN_DIR", "접근 값 폴더")
+
+
+def default_run_dir() -> Path:
+    """접근 값 폴더의 기본 자리 — 셈만 한다(시험의 막이 없이 · 고르는 것은 run_dir)."""
     if os.name == "nt":
         return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "gaf" / "run"
     runtime = os.environ.get("XDG_RUNTIME_DIR")

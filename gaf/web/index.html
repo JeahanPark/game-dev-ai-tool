@@ -1510,14 +1510,16 @@ function updateSettings() {
   // 1.31.0: Claude API 키 칸(크레딧까지 쓰기의 Claude 쪽) — PC 화면에서만 넣고 지운다 · 원격 기기는 넣었는지만 본다(값은 어디에도 싣지 않는다)
   const claude = (state.limits || {}).claude;
   // 1.32.0(12-08 사용자 「왜 없다고 나와?」): 원격 화면엔 키 칸이 숨는다 — 어디서 넣는지 붙인다
-  if (claude && 'api_key' in claude) $('settings-limits').append(settingsRow('Claude API 키', claude.api_key ? '넣었어요' : here ? '없어요' : '없어요 · 키는 PC 화면에서 넣어요'));
-  $('claude-key-form').hidden = !here || !claude || !('api_key' in claude); $('claude-key-clear').hidden = !claude?.api_key;
+  // 1.33.1: 저장된 키가 깨졌으면(영문 · 숫자 · 기호가 아닌 글자 — 값은 오지 않는다) 「없어요」가 아니라 깨졌다고 · 지우기 단추를 보인다
+  const broken = '저장된 키가 깨졌어요(영문 · 숫자 · 기호가 아닌 글자) · ';
+  if (claude && 'api_key' in claude) $('settings-limits').append(settingsRow('Claude API 키', claude.api_key ? '넣었어요' : claude.api_key_bad ? broken + (here ? '지우거나 다시 넣어 주세요' : 'PC 화면에서 다시 넣어요') : here ? '없어요' : '없어요 · 키는 PC 화면에서 넣어요'));
+  $('claude-key-form').hidden = !here || !claude || !('api_key' in claude); $('claude-key-clear').hidden = !claude?.api_key && !claude?.api_key_bad;
   // 1.33.0: GPT 의 API 길(크레딧까지 쓰기일 때만 장부가 온다) — 이 PC 의 장부(지난 31일 $100) · 키는 「음성 입력」의 OpenAI 키를 같이 쓴다
   const gpt = (state.limits || {}).codex;
   if (gpt && gpt.api_spend) {
     const spend = gpt.api_spend;
     $('settings-limits').append(settingsRow('GPT API 크레딧', spend.broken ? '장부를 못 읽어 보내지 않아요' : apiSpendWords(spend)));
-    $('settings-limits').append(settingsRow('OpenAI API 키', gpt.api_key ? '넣었어요 · 「음성 입력」의 키를 같이 써요' : '없어요 · 「음성 입력」에서 넣어요'));
+    $('settings-limits').append(settingsRow('OpenAI API 키', gpt.api_key ? '넣었어요 · 「음성 입력」의 키를 같이 써요' : gpt.api_key_bad ? broken + '「음성 입력」에서 다시 넣어요' : '없어요 · 「음성 입력」에서 넣어요'));
   }
   showRemote();
 }
@@ -1768,18 +1770,26 @@ addEventListener('focus', seenHere); seenHere();
 // GPT 로 받아쓰기의 API 키를 넣고 지운다(PC 화면에서만 — 서버도 막는다). 넣은 값은 칸에 남기지 않는다.
 // 받아쓰기 고르기(1.31.0 · 이 PC 의 설정) — 고른 적이 없으면 둘 다 비우고 전과 같이. 원격은 글로만
 const VOICE_USE = {gpt:'GPT', local:'이 PC'};
-function voiceLine(gpt, use, pc) {
+function voiceLine(gpt, use, pc, bad, far) {
   if (use === 'local') return pc ? '이 PC 의 음성 인식으로 받아써요. 목소리를 OpenAI 로 보내지 않아요' : '이 PC 를 골랐는데 이 PC 에 음성 인식이 깔려 있지 않아요';
   if (gpt) return 'GPT 로 받아써요. 안 되면 이 PC 의 음성 인식으로 받아써요';
+  // 1.33.1: 키가 깨졌다(영문 · 숫자 · 기호가 아닌 글자 — 어디의 것인지만 온다) — 「키가 없어요」와 따로 · 원격은 키 칸이 숨으니 PC 화면에서
+  if (bad) {
+    const env = bad === '환경변수';
+    return (env ? '환경변수 OPENAI_API_KEY 의 키' : '저장된 키') + '가 깨졌어요(영문 · 숫자 · 기호가 아닌 글자). '
+      + (far ? (env ? 'PC 에서 그 값을 고치거나 PC 화면에서 키를 넣어요' : 'PC 화면에서 다시 넣어요') : env ? '그 값을 고치거나 여기서 키를 넣어 주세요' : '지우거나 다시 넣어 주세요')
+      + (pc ? ' · 그동안 이 PC 의 음성 인식으로 받아써요' : '');
+  }
   if (use === 'gpt') return pc ? 'GPT 를 골랐는데 키가 없어서 이 PC 의 음성 인식으로 받아써요' : 'GPT 를 골랐는데 키가 없어요. 키를 넣으면 GPT 로 받아써요';
   return pc ? '이 PC 의 음성 인식으로 받아써요' : '이 PC 에 음성 인식이 깔려 있지 않아요. 키를 넣으면 GPT 로 받아써요';
 }
 function showVoice() {
   const gpt = state?.voice_gpt || '', use = ['gpt', 'local'].includes(state?.voice_use) ? state.voice_use : '', far = state?.remote?.via === 'remote';
-  $('voice-status').textContent = voiceLine(gpt, use, state?.voice === 'pc');
+  const bad = gpt ? '' : state?.voice_gpt_bad || '';
+  $('voice-status').textContent = voiceLine(gpt, use, state?.voice === 'pc', bad, far);
   $('voice-use').hidden = far; $('voice-use-gpt').checked = use === 'gpt'; $('voice-use-local').checked = use === 'local';
   $('voice-use-text').hidden = !far || !use; $('voice-use-text').textContent = use ? 'PC 에서 고른 것: ' + VOICE_USE[use] : '';
-  $('voice-form').hidden = far; $('voice-clear').hidden = gpt !== '화면';
+  $('voice-form').hidden = far; $('voice-clear').hidden = gpt !== '화면' && bad !== '화면';
 }
 async function chooseVoice(use) {
   const boxes = [$('voice-use-gpt'), $('voice-use-local')], status = $('voice-error');

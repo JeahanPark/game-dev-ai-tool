@@ -39,11 +39,26 @@ STREAM_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
 NO_KEY_NOTE = "GPT 를 골랐는데 키가 없어서 이 PC 음성 인식으로 받아썼어요"
 
 
+def bad_key_note(source: str, *, local: bool) -> str:
+    """1.33.1: OpenAI 키에 ASCII 가 아닌 글자가 있다 — GPT 로 보내지 않는다. 어디의 키인지(「화면」 · 「환경변수」)와 이 PC 로 받아썼는지로
+    글을 가른다(다른 눈 검토 2 · 3: 이 PC 의 것이 없으면 「받아썼어요」가 아니다 · 환경변수의 키를 「저장된」이라 하지 않는다)."""
+    what, fix = (("환경변수 OPENAI_API_KEY 의 OpenAI 키", "그 값을 고치거나 설정 「음성 입력」에서 키를 넣어 주세요") if source == "환경변수"
+                 else ("저장된 OpenAI 키", "설정 「음성 입력」에서 키를 다시 넣어 주세요"))
+    return f"{what}에 영문 · 숫자 · 기호가 아닌 글자가 있어 {'이 PC 음성 인식으로 받아썼어요' if local else '받아쓰지 못했어요'} — {fix}"
+
+
+BAD_KEY_NOTE = bad_key_note("화면", local=True)
+# 서버가 이 글들은 그대로 화면 알림으로 올린다(앞에 「GPT 받아쓰기가 안 돼서」를 붙이지 않는다)
+BAD_KEY_NOTES = frozenset(bad_key_note(where, local=local) for where in ("화면", "환경변수") for local in (True, False))
+
+
 def voice_dir() -> Path:
     if os.environ.get("GAF_VOICE_DIR"):
         return Path(os.environ["GAF_VOICE_DIR"])
     if os.name != "nt" and not os.environ.get("GAF_RUN_DIR"):
-        return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "gaf" / "voice"
+        # 1.33.1: 시험이 격리 값 없이 고르면 크게 실패한다(paths.real_place)
+        return paths.real_place(Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "gaf" / "voice",
+                                "GAF_VOICE_DIR", "음성 폴더")
     return paths.run_dir().parent / "voice"
 
 
@@ -383,9 +398,13 @@ class Dictation:
         if use == "local":
             return None, ""
         key = self.cloud_key()
+        from . import cloudvoice
+
+        bad = "" if key else cloudvoice.bad_source(self.env_key)
+        if bad:
+            return None, bad_key_note(bad, local=self.local_ready())   # 1.33.1: 깨진 키는 보내지 않는다(고른 적이 없어도 알린다)
         if not key:
             return None, NO_KEY_NOTE if use == "gpt" and self.local_ready() else ""
-        from . import cloudvoice
 
         # 1.33.0: 진짜 길은 소리 길이(WAV)를 넘겨 장부에 적을 값을 어림한다 — 장부가 닫혔으면 SpendRefused(CloudError)로 이 PC 로 받아쓴다
         call = self._cloud or functools.partial(cloudvoice.transcribe, seconds=seconds or None)

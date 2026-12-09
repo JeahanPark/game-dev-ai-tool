@@ -116,10 +116,14 @@ API_OUT_NOTICE = "api-out:claude"
 API_OUT_WORDS = {"nokey": "Claude API 키가 없어요 — 구독이 풀릴 때까지 보류해요 · 키는 설정 「사용량」에서 넣어요",
                  "credits": "Claude API 크레딧이 떨어졌어요 — 구독이 풀릴 때까지 보류해요",
                  "auth": "Claude API 키가 맞지 않아요 — 구독이 풀릴 때까지 보류해요 · 설정 「사용량」에서 다시 넣어 주세요",
-                 "unused": "Claude 세션이 API 키로 열리지 않았어요 — 구독이 풀릴 때까지 보류해요"}
+                 "unused": "Claude 세션이 API 키로 열리지 않았어요 — 구독이 풀릴 때까지 보류해요",
+                 "badkey": ("저장된 Claude API 키에 영문 · 숫자 · 기호가 아닌 글자가 있어요 — 구독이 풀릴 때까지 보류해요 · 설정 「사용량」에서 "
+                            "다시 넣어 주세요")}
 # 1.33.0: GPT 의 API 길(codex 역할 → 엔진 codex-api · 사람이 「음성 입력」에 넣은 OpenAI 키 · 이 PC 가 센 장부 $100)이 못 넘어가는 까닭
 GPT_API_OUT_WORDS = {
     "nokey": "OpenAI API 키가 없어요 — 구독이 풀릴 때까지 보류해요 · 키는 설정 「음성 입력」의 OpenAI 키를 같이 써요",
+    "badkey": ("저장된 OpenAI API 키에 영문 · 숫자 · 기호가 아닌 글자가 있어요 — 구독이 풀릴 때까지 보류해요 · 설정 「음성 입력」에서 키를 "
+               "다시 넣어 주세요"),
     "credits": "OpenAI 가 API 크레딧이 다 됐다고 알려 왔어요 — 구독이 풀릴 때까지 보류해요 · 크레딧을 사셨으면 설정 「음성 입력」에서 키를 다시 넣어 주세요",
     "budget": "이 PC 의 지난 31일 GPT API 크레딧이 $100 에 닿았어요 — 31일 안의 쓴 돈이 빠지거나 구독이 풀릴 때까지 보류해요",
     "ledger": "GPT API 장부(이 PC 의 셈)를 읽지 못해 보내지 않아요 — 구독이 풀릴 때까지 보류해요",
@@ -305,7 +309,18 @@ SESSION_TOOLS_REASON = ("이 도구는 세션이 쓰지 않는다 — 다른 세
                         "지켜볼 일은 끝날 때까지 도는 명령으로 한다")
 ASK_QUESTION_MAX, ASK_OPTIONS_MAX, ASK_OPTION_CHARS = 2000, 4, 200      # 물음 글 · 보기 수 · 보기 하나의 길이
 _DECISION_ID = re.compile(r"d-(\d{4,9})")
-_BLOCKED = re.compile(r"^[\s#>*\-_`~]*막힘\s*[:：]")
+# 1.33.1 둘째 다른 눈 2: 번호(「4) 막힘: …」 · 「4. 」) · + · • 목록 머리도 받는다 — 역할 답 꼴이 「1) … 4) …」라 끝 줄의 진짜 막힘이
+# done 으로 닫혔다(1.33.0 전부터). 머리의 기호와 목록 머리는 겹치는 글자가 없게 둔다(긴 빈칸에서 되짚기가 제곱으로 늘지 않게)
+_BLOCKED = re.compile(r"^[\s#>*\-_`~]*(?:(?:[+•]|\d{1,3}[.)])[\s*_`~]*)?막힘[*_`~]*\s*[:：]")
+# 1.33.1: 「막힘:」 뒤가 「없다」는 뜻이면 막힘이 아니다 — 지시(마지막 답 4) 「남은 문제」 · 못 정하면 「막힘: <이유>」)를 따르는 역할이
+# 「막힘: 없음」을 적는다(12-09 SSO 위키관리자의 일 셋이 끝 줄 「- 막힘: 없음.」으로 blocked 로 닫혔다). 「없음」 꼴로 시작하고 뒤가 없거나
+# 괄호 설명(「없음 (모두 끝남)」 — 둘째 다른 눈 3 · _WIKI_NONE 이 받는 꼴)이거나 「다만 · 단 …」 설명일 때만 — 다른 글이 이어지면
+# (「없음 — 아니 …」 · 「없음 — 모두 끝남」) 막힘으로 본다(닫힌 쪽). 둘째 다른 눈 1: 마침표 · 쉼표 뒤의 빈칸만 따로 먹는다 — 빈칸을 두 곳이
+# 나눠 먹을 수 있으면 「없음」 뒤 긴 빈칸에서 길이의 제곱으로 느려졌다(16,000자 8.5초 · 지휘자 이벤트 루프의 _task_status)
+_BLOCKED_NONE = re.compile(
+    r"^[\s*_`~(\[（]*(?:없음|없다|없습니다|없어요|없어|해당\s*없음|none|n/?a|[-–—]|0)[\s*_`~)\]）]*"
+    r"(?:[(\[（][^)\]）\n]*[)\]）][\s*_`~]*)?"
+    r"(?:(?:[.。!,;·]+\s*)?(?:[(\[（]\s*)?(?:다만|단|하지만)(?![0-9A-Za-z가-힣]).*)?[.。!]*$", re.IGNORECASE)
 # 12-03 전수 조사 W6: 「위키:」 줄 — 「막힘:」(_BLOCKED)처럼 앞 빈칸 · 인용 · 제목 · 목록 · 번호와 굵게 · 코드 표시 · 전각 콜론을 받는다
 # (끝 보고에 흔한 `- 위키: …` · `**위키:** …` · `위키： …` 를 버리고 있었다). 「위키관리자: …」 · 「위키 페이지: …」는 아니다.
 # 12-03 GPT 검토 W6: 콜론 뒤 본문의 기호는 먹지 않는다(`위키: __init__.py …` 가 `init__.py …` 로 갔다) — 머리를 싼 표시만 _wiki_text 가 짝으로 뗀다
@@ -575,10 +590,16 @@ def too_long(text: str) -> str:
     return f"글이 너무 길어요({len(text):,}자 · {TEXT_MAX:,}자까지). 긴 자료는 파일로 두고 글에는 그 경로를 적어 주세요"
 
 
+def _blocked_line(line: str) -> bool:
+    """그 줄이 「막힘: <이유>」인가 — 「막힘: 없음」(뒤가 없거나 「다만 · 단」 설명)은 막힘이 아니다(1.33.1)."""
+    found = _BLOCKED.match(line)
+    return bool(found) and not _BLOCKED_NONE.match(line[found.end():].strip())
+
+
 def is_blocked_answer(text: str) -> bool:
-    """마지막 답의 첫 줄이나 끝 줄이 「막힘:」으로 시작하는가."""
+    """마지막 답의 첫 줄이나 끝 줄이 「막힘: <이유>」인가(「막힘: 없음」은 아니다)."""
     lines = [line for line in str(text or "").splitlines() if line.strip()]
-    return bool(lines) and bool(_BLOCKED.match(lines[0]) or _BLOCKED.match(lines[-1]))
+    return bool(lines) and (_blocked_line(lines[0]) or _blocked_line(lines[-1]))
 
 
 # 이 상태의 이름 참조가 있는 역할은 일 · 검토를 시작하지 않는다(사람이 풀 때까지). refused · moved 는 짝 폴더 자체를 못 쓰는 것이다 —
@@ -3101,6 +3122,12 @@ class Conductor(rea_host.ReaHost):
         if engine == "codex":
             return cloudvoice.read_key()
         return claudekey.read_key() if engine == "claude" else ""
+
+    def _api_key_bad(self, engine: str) -> bool:
+        """사람이 넣은 키가 있는데 꼴이 아닌가(ASCII 가 아닌 글자 — 1.33.1) — 그 엔진의 API 길을 「꼴이 아님」으로 보류한다."""
+        if engine == "codex":
+            return cloudvoice.key_bad()
+        return engine == "claude" and claudekey.key_bad()
 
     def _api_has_key(self, engine: str) -> bool:
         if engine == "codex":
@@ -8954,7 +8981,7 @@ class Conductor(rea_host.ReaHost):
         if reply is not None and reply.to != self.lead_name:
             return  # 팀장에게 간 결과는 팀장이 받는다.
         lines = [line.strip() for line in str(record.get("result") or "").splitlines() if line.strip()]
-        reason = next((line for line in lines if _BLOCKED.match(line)),
+        reason = next((line for line in lines if _blocked_line(line)),
                       record.get("review_reason") or record.get("verify_reason") or (lines[0] if lines else "답이 없다"))[:300]
         self._blocked_pending[task] = {"role": record["role"], "reason": reason,
                                        "letter": reply.id if reply is not None else None, "decision": None}
@@ -12913,7 +12940,9 @@ class Conductor(rea_host.ReaHost):
         """API 로 못 넘어가는 까닭(_api_out). 「키 없음」은 키 파일을 다시 읽을 수 있게 되면 지운다(두 번째 검토 3 — 한 번 못 읽은 것이
         구독 리셋 · 키 다시 넣기까지 막지 않게)."""
         why = self._api_out.get(engine, "")
-        if (why == "nokey" and self._api_key(engine)) or (engine == "codex" and why in GPT_LEDGER_KEYS and self._gpt_retry_due()):
+        # 「badkey」는 _api_out 에 적히지 않는다(1.33.1) — 깨진 키는 _api_key() 가 미리 걸러 API 길로 열지 않고, 까닭은 _api_out_reason 이
+        # 파일을 보고 정한다(엔진 open() 의 ApiRefused("badkey")는 마지막 막이로 열기 오류가 된다). 같이 둔 것은 지울 때 같은 규칙이라서다
+        if (why in ("nokey", "badkey") and self._api_key(engine)) or (engine == "codex" and why in GPT_LEDGER_KEYS and self._gpt_retry_due()):
             self._api_out.pop(engine, None)
             self._api_out_at.pop(engine, None)
             why = ""
@@ -12928,7 +12957,7 @@ class Conductor(rea_host.ReaHost):
         if limits_mod.mode(engine) != "credits" or engine not in API_WORDS:
             return "off"
         if not self._api_has_key(engine):
-            return "nokey"
+            return "badkey" if self._api_key_bad(engine) else "nokey"     # 1.33.1: 깨진 키(ASCII 가 아닌 글자)는 따로 알린다
         if engine in API_ENGINES:
             api_engine = self.engines.get(API_ENGINES[engine])
             if api_engine is None or not api_engine.available()[0]:
@@ -13015,8 +13044,10 @@ class Conductor(rea_host.ReaHost):
             held = [(each, self._api_model_out(engine, each)) for each in self._engine_models(engine)]
             if held and all(reason for _, reason in held):
                 shown, model_why = held[0]
+        has_key = self._api_has_key(engine)
+        # 1.33.1 다른 눈 검토 1: 깨진 키(영문 · 숫자 · 기호가 아닌 글자)는 「키 없음」과 따로 — 화면이 지우기 단추와 한 줄을 보인다(값은 안 싣는다)
         marks: dict[str, Any] = {"api": blocked and not why and not model_why, "api_out": why or None,
-                                 "api_key": self._api_has_key(engine)}
+                                 "api_key": has_key, "api_key_bad": not has_key and self._api_key_bad(engine)}
         if model_why:
             marks["api_model_out"] = API_MODEL_WORDS[model_why].format(model=shown or gptapi_mod.DEFAULT_MODEL)
         if engine == "codex" and credits:            # 장부는 크레딧까지 쓰기일 때만 싣는다(그 밖에는 돈이 드는 길이 닫혀 있다)

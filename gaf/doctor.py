@@ -374,7 +374,9 @@ def _gpt_api(find_spec) -> Check:
     key = bool(cloudvoice.read_key())
     look = openai_spend.Ledger().look()
     ledger = openai_spend.spent_words(look)
-    detail = " · ".join(("켜짐", "OpenAI 키 " + ("있음" if key else "없음(PC 화면의 설정 「음성 입력」에서 넣는다)"), ledger,
+    said = ("있음" if key else "깨짐(영문 · 숫자 · 기호가 아닌 글자 — PC 화면의 설정 「음성 입력」에서 다시 넣는다)" if cloudvoice.key_bad()
+            else "없음(PC 화면의 설정 「음성 입력」에서 넣는다)")
+    detail = " · ".join(("켜짐", "OpenAI 키 " + said, ledger,
                          "부품 " + ("있음" if parts else "없음(python -m gaf parts sync)")))
     return Check("GPT API 길", "ok" if parts and key and not look.get("broken") else "skip", detail)
 

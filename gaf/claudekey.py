@@ -51,12 +51,23 @@ def _human_only() -> None:
         raise PermissionError("Claude API 키는 사람이 넣고 지워요(PC 화면의 설정) — 세션이 띄운 프로세스에서는 하지 않아요")
 
 
-def read_key() -> str:
-    """세션 환경에 넣을 키(없으면 빈 글)."""
+def _saved_key() -> str:
     try:
         return key_path().read_text(encoding="utf-8").strip()
     except (OSError, UnicodeDecodeError):
         return ""
+
+
+def read_key() -> str:
+    """세션 환경에 넣을 키(없으면 빈 글). 1.33.1: 꼴이 아니면(ASCII 가 아닌 글자) 키가 없는 것으로 본다(key_bad 로 따로 알린다)."""
+    saved = _saved_key()
+    return saved if KEY_CHARS.fullmatch(saved or " ") else ""
+
+
+def key_bad() -> bool:
+    """저장된 키가 있는데 꼴이 아닌가(ASCII 가 아닌 글자) — 「키 없음」과 다른 까닭으로 알린다."""
+    saved = _saved_key()
+    return bool(saved) and not KEY_CHARS.fullmatch(saved)
 
 
 def has_key() -> bool:
@@ -82,6 +93,10 @@ NOT_CONSOLE_KEYS = {"sk-ant-oat": "구독 로그인 토큰(sk-ant-oat · sk-ant-
                     "sk-ant-ort": "구독 로그인 토큰(sk-ant-oat · sk-ant-ort)은 넣지 않아요",
                     "sk-ant-admin": "관리 키(sk-ant-admin)는 Claude 를 부르지 못해요"}
 SHAPE_ERROR = "Claude API 키 꼴이 아니에요. Claude Console 에서 만든 키(sk-ant-…)를 그대로 붙여 넣어 주세요"
+# 1.33.1: 보이는 ASCII(영문 · 숫자 · 기호)만 — 한글 등은 HTTP 머리에 실리지 않는다(cloudvoice.KEY_CHARS 와 같은 규칙)
+KEY_CHARS = re.compile(r"[\x21-\x7e]+")
+KEY_CHARS_ERROR = ("Claude API 키에 영문 · 숫자 · 기호가 아닌 글자(한글 등)가 있어요. Claude Console 에서 만든 키(sk-ant-…)를 그대로 "
+                   "붙여 넣어 주세요")
 ORG_SCOPED = "이 키는 조직(Organization) 범위예요. Console 에서 키를 만들 때 Scope 를 작업 공간(Default 등)으로 골라 다시 만들어 주세요"
 NO_PERMISSION = ("이 키에 묶인 계정에 권한이 없어요. Console 에서 작업 공간의 역할(Developer 등)을 확인하거나 권한이 있는 작업 공간에서 키를 "
                  "다시 만들어 주세요")
@@ -95,6 +110,8 @@ def check_shape(value: str) -> str:
     for head, why in NOT_CONSOLE_KEYS.items():
         if value.startswith(head):
             raise ClaudeKeyError(f"Claude Console 의 API 키가 아니에요 — {why}. Console 의 API keys 에서 만든 키를 넣어 주세요")
+    if not KEY_CHARS.fullmatch(value):
+        raise ClaudeKeyError(KEY_CHARS_ERROR)
     return value
 
 

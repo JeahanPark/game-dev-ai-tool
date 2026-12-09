@@ -24,7 +24,7 @@ from . import claudekey, openai_spend
 from . import limits as limits_mod
 from . import preferences
 from .app import read_server, server_state
-from .dictation import Dictation, NO_KEY_NOTE, WAV_MAX_BYTES, STREAM_ID
+from .dictation import BAD_KEY_NOTES, Dictation, NO_KEY_NOTE, WAV_MAX_BYTES, STREAM_ID, bad_key_note
 from .paths import Paths, _read_json
 from .remote import Remote, remote_file, read_settings
 
@@ -198,6 +198,7 @@ class Server:
         self._voice_available = None
         self._voice_checked_at = 0
         self._voice_gpt = None                       # GPT 받아쓰기의 키가 어디서 왔나(쥐고 있는 값 — 상태를 줄 때마다 파일을 읽지 않는다)
+        self._voice_gpt_bad = ""                     # 1.33.1: 깨진 키가 어디서 왔나(「화면」 · 「환경변수」 · 빈 글 — 같이 쥔다)
         self._voice_use = None                       # 사람이 고른 받아쓰기(「gpt」 · 「local」 · 빈 글 — 1.31.0 · 위와 같이 쥐고 있는다)
         self._remote_stamp = ()
         self._remote_cached = {}
@@ -1286,8 +1287,23 @@ class Server:
     def _voice_source(self, *, refresh=False) -> str:
         """GPT 받아쓰기의 키가 어디서 왔나(「화면」 · 「환경변수」 · 빈 글). 화면이 자주 부르는 `/api/state` 에서 파일을 읽지 않게 쥐고 있다."""
         if refresh or self._voice_gpt is None:
-            self._voice_gpt = cloudvoice.key_source(getattr(self.dictation, "env_key", ""))
+            env = getattr(self.dictation, "env_key", "")
+            self._voice_gpt = cloudvoice.key_source(env)
+            self._voice_gpt_bad = cloudvoice.bad_source(env)
         return self._voice_gpt
+
+    def _voice_bad(self) -> str:
+        """깨진 키(영문 · 숫자 · 기호가 아닌 글자)가 어디서 왔나 — 「키 없음」과 따로 화면에 보인다(값은 싣지 않는다 · 1.33.1)."""
+        self._voice_source()
+        return self._voice_gpt_bad
+
+    def _voice_missing(self) -> RequestError:
+        """받아쓸 길이 없다 — 1.33.1 다른 눈 검토 2: 이 PC 음성 인식이 없어도 깨진 키 때문이면(「이 PC」를 고르지 않았을 때) 깔라고 하지 않고
+        키를 고치라고 한다(400)."""
+        bad = self._voice_bad()
+        if bad and self._voice_choice() != "local":
+            return RequestError(400, bad_key_note(bad, local=False))
+        return RequestError(503, "이 PC에 음성 인식이 깔려 있지 않아요. python -m gaf voice setup 으로 깔아 주세요")
 
     def _voice_choice(self, *, refresh=False) -> str:
         """사람이 고른 받아쓰기(「gpt」 · 「local」 · 고른 적이 없으면 빈 글 — 1.31.0). `/api/state` 에서 파일을 읽지 않게 쥐고 있다."""
@@ -1318,7 +1334,7 @@ class Server:
                 # 12-03 전수 조사 S22: 덩이마다(이벤트 루프에서) 준비 · 키 파일을 두 번씩 새로 보지 않는다 — 첫 덩이 · 마지막 · 거둘 때만
                 fresh = at == 0 or data.get("final") is True or data.get("cancel") is True
                 if not self._voice_ready(refresh=fresh):
-                    raise RequestError(503, "이 PC에 음성 인식이 깔려 있지 않아요. python -m gaf voice setup 으로 깔아 주세요")
+                    raise self._voice_missing()
                 return self._voice_note(await self.dictation.stream(
                     sid, at, chunk, final=data.get("final", False), cancel=data.get("cancel", False),
                     language=data.get("language", "ko")))
@@ -1332,7 +1348,7 @@ class Server:
             if len(audio) > WAV_MAX_BYTES:
                 raise RequestError(413, "소리가 너무 커요. 10MB까지 받아요")
             if not self._voice_ready(refresh=True):
-                raise RequestError(503, "이 PC에 음성 인식이 깔려 있지 않아요. python -m gaf voice setup 으로 깔아 주세요")
+                raise self._voice_missing()
             result = self._voice_note(await self.dictation.transcribe(audio, data.get("language", "ko")))
             if not result.get("ok"):
                 raise RequestError(400, str(result.get("error") or "소리를 글로 바꾸지 못했어요"))
@@ -1348,7 +1364,8 @@ class Server:
             result = dict(result)
             note = str(result.pop("note"))
             self.app.conductor._notice("voice-gpt", "warn",
-                                       note if note == NO_KEY_NOTE else "GPT 받아쓰기가 안 돼서 이 PC 음성 인식으로 받아썼어요: " + note)
+                                       note if note == NO_KEY_NOTE or note in BAD_KEY_NOTES
+                                       else "GPT 받아쓰기가 안 돼서 이 PC 음성 인식으로 받아썼어요: " + note)
         return result
 
     async def _voice_key(self, data) -> dict:
@@ -1373,10 +1390,8 @@ class Server:
                 self._voice_ready(refresh=True)
                 raise RequestError(500, str(error)) from None
         elif set(data) == {"key"} and isinstance(data["key"], str):
-            key = data["key"].strip()
             try:
-                if len(key) < 20 or re.search(r"\s", key):
-                    raise cloudvoice.CloudError("API 키 꼴이 아니에요. OpenAI 에서 만든 키를 그대로 붙여 넣어 주세요")
+                key = cloudvoice.check_shape(data["key"])         # 1.33.1: 묻기 전에 꼴(ASCII 가 아닌 글자 포함)부터
                 await asyncio.to_thread(cloudvoice.check_key, key)
                 await asyncio.to_thread(cloudvoice.save_key, key)
             except cloudvoice.CloudError as error:
@@ -1477,6 +1492,8 @@ class Server:
                     **({"project_id": self.ident} if peer["public"] else {}),
                     # GPT 받아쓰기의 키가 어디서 왔나(「화면」 · 「환경변수」 · 없으면 빈 글 — 값은 싣지 않는다 · 1.9.0)
                     "voice_gpt": self._voice_source(),
+                    # 1.33.1: 깨진 키가 어디서 왔나(「화면」 · 「환경변수」 · 빈 글 — 값은 싣지 않는다) — 화면이 지우기 단추와 한 줄을 보인다
+                    "voice_gpt_bad": self._voice_bad(),
                     # 사람이 고른 받아쓰기(「gpt」 · 「local」 · 고른 적이 없으면 빈 글 — 1.31.0 · 바꾸기는 PC 에서만)
                     "voice_use": self._voice_choice()}
         if path == "/api/dictate":
