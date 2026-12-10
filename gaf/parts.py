@@ -191,12 +191,19 @@ class Found:
 
 
 def _same_version(have: str, pin: str) -> bool:
+    """같은 판인가(PEP 440). `packaging` 이 없는 가상 환경(codex · voice 잠금에만 있다)에서는 점으로 나눈 칸이 모두 숫자일 때 숫자로
+    견준다 — 「2026.12.06」 = 「2026.12.6」 · 끝의 0 칸은 PEP 440 처럼 같게(「2.0.0」 = 「2.0」). 그 밖의 꼴은 글자 그대로(1.36.0)."""
     if have == pin:
         return True
     try:
         from packaging.version import InvalidVersion, Version
     except ImportError:
-        return False
+        parts_have, parts_pin = str(have).split("."), str(pin).split(".")
+        if not all(part.isdigit() and part.isascii() for part in parts_have + parts_pin):
+            return False
+        numbers_have, numbers_pin = [int(part) for part in parts_have], [int(part) for part in parts_pin]
+        width = max(len(numbers_have), len(numbers_pin))
+        return numbers_have + [0] * (width - len(numbers_have)) == numbers_pin + [0] * (width - len(numbers_pin))
     try:
         return Version(have) == Version(pin)
     except InvalidVersion:
@@ -238,7 +245,9 @@ def _compare(each: dict, have: str | None) -> str:
         if series and not have.startswith(series + "."):
             return "older" if _version_key(have) < _version_key(series) else "differ"
         return "same" if _version_key(have) >= _version_key(want) else "older"
-    return "same" if have == want else "differ"
+    # 정확히 박은 판도 같은 판의 다른 꼴(깔린 「2026.12.06」 · 표 「2026.12.6」)을 같다고 본다 — 잠금 견줌(lock_off)과 같은 PEP 440(1.36.0 ·
+    # 글자로 견줘 yt-dlp 를 「다름」으로 잘못 보였다 · 1.35.0 이 날짜에 0 이 붙는 판으로 올리며 드러났다)
+    return "same" if _same_version(have, want) else "differ"
 
 
 def status(*, run=subprocess.run, which=shutil.which, version=importlib.metadata.version, path: Path | None = None) -> list[Found]:
@@ -264,8 +273,9 @@ def status(*, run=subprocess.run, which=shutil.which, version=importlib.metadata
                 continue
             gpu = any(installed(name, version=version) for name in each.get("gpu_packages") or {})
             wanted = {**(each.get("packages") or {}), **((each.get("gpu_packages") or {}) if gpu else {})}
-            off = [f"{name} {installed(name, version=version) or '없음'}(표 {pinned})" for name, pinned in wanted.items()
-                   if installed(name, version=version) != pinned]
+            have_of = {name: installed(name, version=version) for name in wanted}
+            off = [f"{name} {have_of[name] or '없음'}(표 {pinned})" for name, pinned in wanted.items()
+                   if have_of[name] is None or not _same_version(have_of[name], pinned)]      # PEP 440 으로(1.36.0 — _compare 와 같은 까닭)
             told = {norm(item.split(" ", 1)[0]) for item in off}
             off += [item for item in lock_off(lock_files(each, gpu=gpu), version=version, missing_ok=True)
                     if norm(item.split(" ", 1)[0]) not in told]

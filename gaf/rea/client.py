@@ -48,6 +48,19 @@ class _Unsendable(Exception):
     """JSON 으로 바꿀 수 없는 메시지다."""
 
 
+def _need_config(env: dict[str, str]) -> None:
+    """자식 REA 를 띄우기 전에 한 곳에서 본다 — XDG_CONFIG_HOME 이 온전한 경로의 빈 폴더가 아니면 띄우지 않는다. REA 7.x 의 `rea mcp` 는
+    뜰 때 `${XDG_CONFIG_HOME:-~/.config}/rea/rea.json` 을 읽어 환경에 섞는다(1.36.0 — 지휘자는 띄울 때마다 새로 만든 빈 폴더를 준다 ·
+    gaf/rea/setup.py 의 new_config_home)."""
+    value = str(env.get("XDG_CONFIG_HOME") or "")
+    try:
+        empty = os.path.isabs(value) and os.path.isdir(value) and not os.listdir(value)
+    except OSError:
+        empty = False
+    if not empty:
+        raise ReaError("사람의 REA 설정 파일이 섞이지 않게 띄우지 않았다 — 자식 REA 에게 줄 빈 설정 폴더(XDG_CONFIG_HOME)가 없다")
+
+
 class ReaClient:
     """REA 자식 하나. `spawn` 은 시험용으로 `asyncio.create_subprocess_exec` 와 같은 꼴의 함수를 받는다."""
 
@@ -100,6 +113,7 @@ class ReaClient:
         (틀린 REA 설정 값이면 진짜 서버가 그렇게 끝난다). 시간은 띄우기 한 번마다 `timeout` 이다."""
         if self._started:
             raise ReaError("이미 띄운 REA 다")
+        _need_config(self._env)
         self._started = True
         env = dict(self._env)
         try:

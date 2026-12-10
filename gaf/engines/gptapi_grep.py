@@ -11,6 +11,7 @@ import json
 import locale
 import os
 import re
+import stat
 import sys
 import time
 from pathlib import PurePosixPath
@@ -18,6 +19,18 @@ from pathlib import PurePosixPath
 SKIP_DIRS = {"node_modules", "Library", "Temp", "Logs", "obj", "Obj", "__pycache__"}   # Unity · 빌드가 만드는 것
 FILE_BYTES = 5 * 1024 * 1024
 TEXT_CHARS = 300
+
+
+def _linked(entry: os.DirEntry) -> bool:
+    """다른 곳을 가리키는 연결인가 — gaf/paths.py 의 is_link 와 같은 규칙(심볼릭 링크 · 표에 NAME_SURROGATE 칸이 선 reparse point). 이
+    파일은 자식 파이썬(`python -I`)에서 돌아 gaf 를 불러오지 않는다 — 항목이 쥔 값(lstat)만 본다(1.36.0 · 3.12 전의 is_junction 없음)."""
+    status = entry.stat(follow_symlinks=False)
+    if stat.S_ISLNK(status.st_mode):
+        return True
+    if not getattr(status, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        return False
+    tag = getattr(status, "st_reparse_tag", None)
+    return tag is None or bool(tag & 0x20000000)
 
 
 def braces(pattern: str, limit: int = 256) -> list[str]:
@@ -74,7 +87,7 @@ def walk(base: str, deadline: float):
             if entry.name.startswith("."):
                 continue
             try:
-                if entry.is_symlink() or entry.is_junction():
+                if _linked(entry):
                     continue                                   # 연결은 따라가지 않는다 — 문이 본 곳 밖으로 나갈 수 있다
                 if entry.is_dir(follow_symlinks=False):
                     if entry.name not in SKIP_DIRS:

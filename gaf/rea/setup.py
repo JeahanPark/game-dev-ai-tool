@@ -42,7 +42,7 @@ from . import (CHILD_ENV, GHIDRA_JAVA_MIN, GHIDRA_LINE, GHIDRA_MIN_MINOR, JAVA_M
 from .. import __version__
 from .. import parts as part_table      # 외부 부품 표(gaf/parts.json · 1.32.0)
 from ..envclean import should_remove
-from ..paths import _move, _replace, file_lock, path_which, user_dir
+from ..paths import _move, _replace, file_lock, is_link, path_which, user_dir
 
 NODE_MAX_BYTES = 100 * 1024 * 1024       # 받는 Node 묶음의 상한(win-x64.zip 은 약 36MB)
 UNPACKED_MAX_BYTES = 600 * 1024 * 1024   # 푼 크기의 상한
@@ -67,19 +67,35 @@ _PART_LABEL = {"ghidra": "Ghidra", "jdk": "JDK"}
 _PART_TOP = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,99}")      # 표의 맨 위 폴더 이름(묶음 안의 한 칸 · 「.」 으로 시작하지 않는다)
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-# REA 6.10.1 은 Windows 에서 Java 를 JAVA_HOME 으로만 쓴다(<JAVA_HOME>\bin\java.exe) — JAVA_HOME 없이 PATH 맨 앞에 JDK 25 를 둬도
-# `runtime_unavailable`(java.exe: Owned Windows process requires an absolute executable path · 2026-11-28 실측). Windows 가 아닌 곳의
-# REA 안내 글은 PATH 도 된다고 읽힌다(재 보지는 못했다). 시험이 갈아 끼운다(os.name 은 바꾸지 않는다).
-WINDOWS = os.name == "nt"
+# REA 6.10.1 은 Windows 에서 Java 를 JAVA_HOME 으로만 썼다 — JAVA_HOME 없이 PATH 맨 앞에 JDK 25 를 둬도 `runtime_unavailable`
+# (2026-11-28 실측). 7.1.0 은 JAVA_HOME → PATH 의 온전한 폴더에 있는 java.exe 차례로 고른다(dist/ghidra/GhidraJavaSelection.js 의
+# selectGhidraJava · 상대 폴더는 건너뛴다) — PATH 의 java 가 JDK 폴더의 것이 아니어도(javapath 의 대신 띄우는 파일) 쓴다(1.36.0).
+# 그래서 상태의 Java 줄은 PATH 의 java 를 막지 않고, server_env 는 그 java 를 고른 때 JAVA_HOME 을 빼고 준다(있으면 REA 는 그것만 본다).
 
 # 자식 REA 에게 넘기는 OS 값 — 이것만 넘긴다(있는 것만). GAF_* · 키 · 토큰 · 프록시 · NODE_OPTIONS 는 가지 않는다.
 # REA_ILSPY_CMD_PATH 는 넘기지 않는다: 6.10.1 의 MCP 길은 그 값을 설정에 옮겨 담기만 하고(dist/mcp/OwnedMcpServers-*.js) 어느 도구도
 # 읽지 않는다 — 쓰는 곳은 `rea doctor`(dist/application/Doctor.js) 뿐이다. 절대 경로가 아니면 initialize 전에 죽는다(설정 검사).
+# 7.1.0 도 같다(12-10 묶음에서 봄 — dist/mcp/OwnedMcpServers-*.js 가 옮겨 담기만 하고 ilspycmd 를 돌리는 곳은 Doctor 뿐).
 SERVER_ENV_KEEP = ("SystemRoot", "windir", "SystemDrive", "PATH", "PATHEXT", "COMSPEC", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
                    "LOCALAPPDATA", "APPDATA", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432",
                    "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS", "HOME", "LANG", "LC_ALL",
                    "GHIDRA_INSTALL_DIR", "JAVA_HOME")
 ABSOLUTE_ONLY = ("GHIDRA_INSTALL_DIR", "JAVA_HOME")        # 온전한 경로가 아니면 넘기지 않는 값(server_env)
+# REA 7.x 의 `rea mcp` 는 뜰 때 `${XDG_CONFIG_HOME:-~/.config}/rea/rea.json` 을 읽어 환경에 섞는다(7.1.0 dist/mcp/main.js 의
+# runWithUserConfiguration · dist/config/userConfig.js — GHIDRA_INSTALL_DIR · JAVA_HOME 등 도구 경로 여덟 가지 · 모르는 칸이면
+# initialize 전에 끝난다). USERPROFILE 을 넘기니 사람의 그 파일이 위의 거르기를 돌아 들어왔다(12-10 진짜 7.1.0 자식으로 재현: 틀린 칸 →
+# 끝난 값 1 · 심은 GHIDRA_INSTALL_DIR → binary_session 에 24번). 자식에게는 띄울 때마다 그 띄우기의 임시 폴더 아래에 **새로 만든** 빈
+# 폴더(<임시 폴더>/config — new_config_home)를 XDG_CONFIG_HOME 으로 준다(gaf/rea/host.py 의 _rea_launch). 같이 쓰는 폴더를 비우지 않는다 —
+# 처음 고친 꼴(tools/rea-config 를 띄울 때마다 비우기)은 그 폴더가 연결이면 가리킨 곳을 지웠고 · 두 역할이 같이 띄우면 한쪽이 실패했고 ·
+# REA 가 스스로 쓴 것을 다른 띄우기가 지웠다(12-10 다른 눈의 검토). REA 7.1.0 은 그 폴더에 스스로 쓴다 — export_build_environment 가
+# 숨긴(withheld) 파일을 rea/build-secrets/ 에 남기고(dist/application/desktop/DesktopBuildExport.js 의 keepWithheld → DesktopBuildSecrets.js
+# 의 keep), 남긴 것은 start_build_computer 의 settings 가 읽는다. act_on_build_computer 의 비밀 넣기(type_secret)는 그 폴더를 읽기만 한다.
+# 이 판부터 역할의 REA 는 사람이 둔 build-secrets 도 읽지 않는다(역할의 REA 가 사람의 비밀을 읽지 않게 일부러 둔다 — 총괄이 정함) ·
+# 띄우기마다 새 폴더라 내보내며 남긴 것은 다음 띄우기에 남지 않는다. Windows 에서는 전부터 못 썼다 — REA 는 비밀 파일을 읽을 때
+# (mode & 0o077) !== 0 이면 거절하는데(dist/desktop/BuildSecretFiles.js:92) Windows 의 Node 는 chmod 600 뒤에도 666 이다(12-11 Node 22.24.0
+# 으로 잼). 그 폴더는 임시 폴더와 같이 역할이 못 쓰는 자리이고(gaf/scope.py — gaf-rea · `.gaf/**`) 내릴 때 임시 폴더와 같이 치운다.
+# 자식을 띄우는 손(gaf/rea/client.py 의 ReaClient.start)은 온전한 경로의 빈 폴더가 XDG_CONFIG_HOME 에 없으면 띄우지 않는다.
+CONFIG_NAME = "config"
 
 # REA 를 처음 켤 때 사람에게 보이는 법의 선(근거: docs/조사/REA/계획-v1-2026-11-27.md 3절 — 받아 쓰는 사람에게는 그 글이 없으니
 # 같이 실리는 README 의 절을 가리킨다)
@@ -192,7 +208,8 @@ def _npm(node_path: str, cli: Path | None) -> list[str]:
 
 
 def _private() -> dict | None:
-    """이 프로그램이 받아 둔 Node 가운데 범위에 드는 가장 높은 판."""
+    """이 프로그램이 받아 둔 Node 가운데 범위에 들고 표의 판(NODE_VERSION) 이상인 가장 높은 판. 1.35.0 이 표를 보안 판으로 올렸지만
+    옛 판(22.23.5)을 받아 둔 PC 는 그것을 그대로 썼다 — 낮은 것은 쓰지 않고(켜면 표의 판을 받는다) 지우지도 않는다(1.36.0)."""
     name = _archive_name()
     if name is None:
         return None
@@ -205,7 +222,7 @@ def _private() -> dict | None:
         return None
     for folder in folders:
         found = pattern.fullmatch(folder.name)
-        if not found or not satisfies(found[1]):
+        if not found or not satisfies(found[1]) or _parse(found[1]) < _parse(NODE_VERSION):
             continue
         binary, cli = _layout(folder, stem.startswith("win-"))
         if binary.is_file() and (best is None or _parse(found[1]) > best[0]):
@@ -249,6 +266,11 @@ def _find(which, run) -> tuple[dict | None, dict | None]:
     seen = _system(which, run)
     if seen is None or not satisfies(seen["version"]):
         return None, seen
+    if _archive_name() is not None and _parse(seen["version"]) < _parse(NODE_VERSION):
+        # PC 의 Node 도 표의 판(보안 판)보다 낮으면 쓰지 않는다 — 이 프로그램의 자리에 표의 판을 받는다 · PC 의 것은 건드리지 않는다
+        # (1.36.0 · 12-10 다른 눈의 검토: 받아 둔 옛 판만 건너뛰어 PC 의 22.23.9 를 그대로 썼다). 받을 수 없는 PC(OS · 칩)면 범위만 본다 —
+        # 바닥을 두면 REA 를 아예 못 쓴다.
+        return None, {**seen, "below": True}
     binary = Path(seen["path"])
     with contextlib.suppress(OSError, RuntimeError):
         binary = binary.resolve()               # nvm 같은 연결을 따라가 npm-cli.js 를 찾는다
@@ -257,9 +279,11 @@ def _find(which, run) -> tuple[dict | None, dict | None]:
     return {"path": seen["path"], "version": seen["version"], "private": False, "npm": _npm(seen["path"], cli)}, seen
 
 
-def node(*, which=None, run=None) -> dict | None:
-    """쓸 Node → {"path", "version", "private", "npm": npm 을 돌리는 명령의 앞부분}. 범위에 드는 것이 없으면 None."""
-    return _find(which or globals()["which"], run or subprocess.run)[0]
+def node(*, which=None, run=None, seen: bool = False):
+    """쓸 Node → {"path", "version", "private", "npm": npm 을 돌리는 명령의 앞부분}. 범위에 드는 것이 없으면 None. seen 이면 (쓸 Node,
+    PATH 에서 본 node) 둘을 한 번에 — `node --version` 을 두 번 돌리지 않게(install_plan · 1.36.0)."""
+    found = _find(which or globals()["which"], run or subprocess.run)
+    return found if seen else found[0]
 
 
 # ---------------------------------------------------------------- Node 받기
@@ -797,17 +821,21 @@ def install_plan(data: dict | None = None) -> list[str]:
 
     REA 의 크기 · 시간 · 받는 곳은 6.10.1 을 이 PC 에 깔아 잰 값이다(2026-11-27): 깐 뒤 328MB(선택 부품 Frida 140MB) · 60초 ·
     npm 로그의 받는 곳은 registry.npmjs.org 뿐, Frida 의 설치 스크립트(prebuild-install)가 GitHub 릴리스에서 50MB 를 받았다.
+    7.1.0(2026-12-10 · 버릴 폴더에 깔아 잼): 깐 뒤 350MB · Frida 는 같은 판(17.23.2 · 140MB) · Node 받기까지 77초.
     Ghidra · JDK 는 쓸 수 있는 것이 없을 때만 싣는다(1.32.0) — 판 · 받는 곳 · 크기 · 라이선스는 부품 표(gaf/parts.json)의 것이다.
     data 는 status() 의 꼴(ghidra · java 칸이 없으면 이 PC 를 본다).
     """
-    found = data.get("node") if isinstance(data, dict) else node()
+    # Node 는 한 번만 찾는다 — 쓸 것과 PC 에서 본 것(표의 판보다 낮아 쓰지 않는 까닭을 한 줄로 말하려고)을 같이 받는다(1.36.0)
+    found, seen = (data.get("node"), data.get("system_node")) if isinstance(data, dict) else node(seen=True)
     installed = (data.get("rea") or {}).get("installed") if isinstance(data, dict) else rea_entry() is not None
     need = []
     if found is None:
-        need.append(f"Node {NODE_VERSION} — nodejs.org 에서 받아요(약 36MB · 이 프로그램의 자리에만 풀고 PC 의 Node 는 그대로 둬요)"
+        below = (f" — PC 의 Node {seen['version']} 는 이 판이 쓰는 {NODE_VERSION} 보다 낮아 쓰지 않아요"
+                 if isinstance(seen, dict) and seen.get("below") else "")
+        need.append(f"Node {NODE_VERSION} — nodejs.org 에서 받아요(약 36MB · 이 프로그램의 자리에만 풀고 PC 의 Node 는 그대로 둬요){below}"
                     if _archive_name() else f"Node — 이 PC(OS · 칩)에 맞는 묶음이 없어서 받지 못해요. {NODE_RANGE} 에 드는 판을 직접 깔아 주세요")
     if not installed:
-        need.append(f"{PACKAGE} {VERSION} — npm 저장소(registry.npmjs.org)에서 받아 깔아요(MIT · 깐 뒤 약 328MB · 1분 남짓)")
+        need.append(f"{PACKAGE} {VERSION} — npm 저장소(registry.npmjs.org)에서 받아 깔아요(MIT · 깐 뒤 약 350MB · 1분 남짓)")
         need.append("그 가운데 Frida(REA 의 선택 부품 · LGPL-2.0 과 wxWindows 예외 · 약 140MB) — 깔 때 GitHub 에서 미리 지은 파일(약 50MB)을 받아요")
     return need + _parts_plan(data)
 
@@ -828,12 +856,20 @@ def server_env(work: Path) -> dict[str, str]:
     REA 6.10.1 은 아니면 설정 오류로 initialize 전에 끝난다(그러면 REA 를 아예 못 쓴다 · 빼면 네이티브 길만 못 쓴다).
 
     이 프로그램의 자리에 둔 Ghidra(판이 맞는 것)가 있으면 그것을 이 PC 의 값보다 먼저 준다(1.17.1). JAVA_HOME 은 상태의 Java 와 같은
-    차례(_pick_java: 이 프로그램의 자리 → java 가 든 JAVA_HOME → PATH 의 JDK 폴더)로 고른다 — REA 는 Windows 에서 JAVA_HOME 의 JDK 만
-    쓴다(2026-11-28 실측). 고른 것이 없으면 지금처럼 이 PC 의 JAVA_HOME 을 (온전한 경로면) 그대로 넘긴다. 고른 JDK 의 bin 은 PATH 의 Node
+    차례(_pick_java: 이 프로그램의 자리 → java 가 든 JAVA_HOME → PATH 의 JDK 폴더)로 고른다. PATH 의 java 가 JDK 폴더의 것이 아니면
+    (javapath 의 대신 띄우는 파일) JAVA_HOME 을 빼고 준다 — 7.1.0 은 JAVA_HOME 이 있으면 그것만 쓰고 없으면 PATH 의 온전한 폴더의 첫
+    java.exe 를 쓴다(6.10.1 은 Windows 에서 JAVA_HOME 만 썼다 · 2026-11-28 실측). 아무 java 도 없으면 지금처럼 이 PC 의 JAVA_HOME 을
+    (온전한 경로면) 그대로 넘긴다. 고른 JDK 의 bin 은 PATH 의 Node
     의 폴더 다음에 둔다 — REA 가 부르는 다른 도구가 같은 JDK 를 쓰게(PATH 에서 고른 것이면 이미 거기 있어 건드리지 않는다).
-    여기서는 java 를 돌리지 않는다(판은 보지 않는다)."""
-    temp = (Path(work) / "tmp").resolve()
-    temp.mkdir(parents=True, exist_ok=True)
+    여기서는 java 를 돌리지 않는다(판은 보지 않는다).
+
+    work/tmp 는 풀지 않는다(1.36.0): 작업 폴더나 그 tmp 가 연결이면 만들지도 TEMP 로 주지도 않는다(TEMP · TMP · TMPDIR 를 빼고 준다) —
+    연결을 따라 바깥에 폴더를 만들거나 바깥을 자식의 임시 폴더로 주지 않게. 지휘자는 띄우기마다 제 임시 폴더로 덮는다(gaf/rea/host.py 의
+    _make_temp — 밑자리 쪽이 연결이면 띄우지 않는다)."""
+    temp = Path(os.path.abspath(Path(work) / "tmp"))
+    linked = is_link(Path(os.path.abspath(work))) or is_link(temp)
+    if not linked:
+        temp.mkdir(parents=True, exist_ok=True)
     env = {name: os.environ[name] for name in SERVER_ENV_KEEP if name in os.environ}
     ghidra, java = _private_ghidra(), _pick_java(which)
     if ghidra is not None and os.path.isabs(ghidra["path"]):
@@ -842,6 +878,8 @@ def server_env(work: Path) -> dict[str, str]:
     if java is not None and java["home"] and os.path.isabs(java["home"]):
         env["JAVA_HOME"] = java["home"]
         java_bin = str(Path(java["path"]).parent) if java["from"] != "path" else None
+    elif java is not None and java["from"] == "path":
+        env.pop("JAVA_HOME", None)          # JDK 폴더가 아닌 PATH 의 java — 7.1.0 은 JAVA_HOME 이 없을 때만 PATH 를 본다(1.36.0)
     for name in ABSOLUTE_ONLY:
         if name in env and not os.path.isabs(env[name].strip()):
             del env[name]
@@ -850,9 +888,23 @@ def server_env(work: Path) -> dict[str, str]:
     if front:
         env["PATH"] = os.pathsep.join([*front, env["PATH"]]) if env.get("PATH") else os.pathsep.join(front)
     for name in ("TEMP", "TMP", "TMPDIR"):
-        env[name] = str(temp)
+        if not linked:
+            env[name] = str(temp)
     env.update(CHILD_ENV)
     return {name: value for name, value in env.items() if not name.upper().startswith("GAF_")}
+
+
+def new_config_home(parent: Path) -> Path:
+    """자식 REA 의 XDG_CONFIG_HOME — parent(그 띄우기만의 임시 폴더) 아래에 빈 폴더 config 를 **새로** 만들어 온전한 경로로 돌려준다.
+    이미 있으면(폴더 · 파일 · 연결 무엇이든) 쓰지도 비우지도 않고 OSError — 띄우지 않는다(사람의 REA 설정이 섞인 채 뜨지 않게). 글에는
+    경로를 싣지 않는다(집 폴더의 계정 이름 · 역할에게 돌아간다). 지우는 것은 내릴 때 제 임시 폴더를 치우는 길뿐이다(gaf/rea/host.py)."""
+    folder = Path(parent) / CONFIG_NAME
+    try:
+        folder.mkdir()
+    except OSError as error:
+        raise OSError(f"자식 REA 에게 줄 빈 설정 폴더를 새로 만들지 못했다({type(error).__name__}) — 사람의 REA 설정이 섞이지 않게 "
+                      "띄우지 않았다") from None
+    return folder.resolve()
 
 
 # ---------------------------------------------------------------- 보기
@@ -1044,7 +1096,9 @@ def status_rows(data: dict | None = None) -> list[tuple[str, bool, str]]:
     else:
         fix = (f"`rea on` 이 이 프로그램의 자리에 받는다(Node {NODE_VERSION} · nodejs.org)" if data.get("node_download", True)
                else f"{NODE_RANGE} 에 드는 판을 직접 깐다(이 PC 에 맞는 묶음을 이 프로그램이 받지 못한다)")
-        if seen and seen.get("version"):
+        if seen and seen.get("below"):
+            rows.append(("Node", False, f"PC 의 Node {seen['version']} 는 이 판이 쓰는 {NODE_VERSION} 보다 낮아 쓰지 않는다 · {fix}"))
+        elif seen and seen.get("version"):
             rows.append(("Node", False, f"맞는 판 없음 — 이 PC 의 판({seen['version']})은 REA 가 바라는 판({NODE_RANGE})이 아니다 · {fix}"))
         else:
             rows.append(("Node", False, f"{'판을 읽지 못했다' if seen else '없음'} — {fix}"))
@@ -1068,8 +1122,8 @@ def status_rows(data: dict | None = None) -> list[tuple[str, bool, str]]:
 def _java_row(java: dict, ghidra: dict) -> tuple[str, bool, str]:
     """Java 의 줄 — 고른 Ghidra 가 받는 JDK(그 폴더의 application.java.min · max — min 을 못 읽으면 JAVA_MIN_DEFAULT · max 가 없으면
     위는 열림)와 판의 맨 앞 수를 견준다. 판을 못 읽었으면 지금처럼 「있음」으로 둔다(Ghidra 가 받는 판을 읽었으면 그것을 붙인다).
-    Windows 에서 JAVA_HOME 으로 줄 수 없는 java(PATH 의 대신 띄우는 파일 따위)는 REA 가 못 쓴다(2026-11-28 실측) — home 칸이 없는 예전
-    꼴은 판으로만 본다."""
+    JAVA_HOME 으로 줄 수 없는 PATH 의 java 도 판으로만 본다 — 7.1.0 은 JAVA_HOME 이 없으면 PATH 의 java.exe 를 쓴다(6.10.1 의 Windows
+    「PATH 의 java 는 못 쓴다」 줄은 1.36.0 에서 없앴다)."""
     read = (lambda key: ghidra.get(key) if ghidra.get("ok") and isinstance(ghidra.get(key), int) else None)
     known, top = read("java_min"), read("java_max")
     need = known or JAVA_MIN_DEFAULT
@@ -1088,8 +1142,6 @@ def _java_row(java: dict, ghidra: dict) -> tuple[str, bool, str]:
     version = java.get("version") or ""
     major = java["major"] if isinstance(java.get("major"), int) else _java_major(version)
     shown = f"있음 {version}{mine}" if major is not None else f"있음(판은 읽지 못했다){mine}"
-    if WINDOWS and "home" in java and not java["home"]:
-        return "Java", False, f"{shown} — REA 는 Windows 에서 JAVA_HOME 의 JDK 만 쓴다(PATH 의 java 는 못 쓴다)" + no_native
     if major is None:
         return "Java", True, shown + (f" — {wants}" if known or top else "")
     if major < need or (top is not None and major > top):

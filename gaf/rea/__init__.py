@@ -7,7 +7,7 @@
 """
 
 PACKAGE = "rea-agents"
-VERSION = "6.10.1"
+VERSION = "7.1.0"
 NODE_RANGE = "^22.23.4 || ^24.22.1 || >=26.12.1"
 NODE_VERSION = "22.24.0"
 NODE_SHA256 = {            # https://nodejs.org/dist/v22.24.0/SHASUMS256.txt (read 2026-12-10)
@@ -18,11 +18,13 @@ NODE_SHA256 = {            # https://nodejs.org/dist/v22.24.0/SHASUMS256.txt (re
 }
 NODE_URL = "https://nodejs.org/dist/v{version}/node-v{version}-{name}"
 # VERSION 이 받는 Ghidra — GHIDRA_LINE.x 가운데 부판이 GHIDRA_MIN_MINOR 이상(6.10.1 의 dist/mcp/binary-*.js 「GhidraReleasePolicy」:
-# SUPPORTED_GHIDRA_VERSION "12.2" · 같은 주판에 부판 >= 2 · 2026-11-27 읽음). 이 PC 의 12.1.4 는 `unsupported_version` 으로 거절됐다(실측).
+# SUPPORTED_GHIDRA_VERSION "12.2" · 같은 주판에 부판 >= 2 · 2026-11-27 읽음 · 7.1.0 의 dist/ghidra/GhidraReleasePolicy.js 도 같다 · 12-10 읽음).
+# 이 PC 의 12.1.4 는 `unsupported_version` 으로 거절됐다(실측).
 GHIDRA_LINE = 12
 GHIDRA_MIN_MINOR = 2
 # Ghidra 가 바라는 JDK — REA 6.10.1 은 고른 Ghidra 의 Ghidra/application.properties 의 `application.java.min` · `application.java.max`
-# 로 JDK 를 가린다(dist/ghidra/GhidraInstallationPolicy.js · 「64-bit full JDK」라야 한다 · JRE 는 안 된다 · 2026-11-28 읽음).
+# 로 JDK 를 가린다(dist/ghidra/GhidraInstallationPolicy.js · 「64-bit full JDK」라야 한다 · JRE 는 안 된다 · 2026-11-28 읽음 · 7.1.0 도 같다 ·
+# 12-10 진짜 7.1.0 + Ghidra 12.2 로 잼: PATH 의 JDK 21 만 있으면 `provider_unavailable` 「…full JDK 25 or newer on PATH, or set JAVA_HOME…」).
 # 12.2 는 min=25 · max 는 빈 값(GhidraDocs/GettingStarted.md 원문 「Java 25 64-bit Runtime and Development Kit (JDK)」), 12.1.4 는
 # min=21 · max 는 빈 값. 1.17.0 은 이 PC 의 Ghidra 12.1.4 로만 재서 「JDK 21 이상」이라고 적었다 — 틀린 안내였다. 11-28 실측(Windows):
 # 12.2 + JDK 21 은 `provider_unavailable`(`java: unsupported_version — 21.0.12.1; … accepted a 64-bit full JDK 25 or newer`),

@@ -51,7 +51,7 @@ from .engines import base as engine_base
 from .engines import gptapi as gptapi_mod
 from .engines.base import EFFORTS, Engine, EngineEvent, EngineSession, NotRunning, SessionSpec, ToolDef
 from .envclean import SESSION_ENV
-from .paths import Paths, run_dir, user_dir, file_lock, _read_json, _atomic_json, _atomic_text, _unlink
+from .paths import Paths, run_dir, user_dir, file_lock, is_link, _read_json, _atomic_json, _atomic_text, _unlink
 from .jobs import JobError, JobRunner, shell_argv, tail_text
 from .post import Letter, PostError, PostOffice, TooManyHops
 from . import research
@@ -377,11 +377,8 @@ def _is_junction(path) -> bool:
 
 
 def _is_link_entry(entry: os.DirEntry) -> bool:
-    """폴더 목록의 한 칸이 링크 · 연결(junction)인가 — 경로를 풀지 않는다(12-03 전수 조사 W7 · W13)."""
-    if entry.is_symlink():
-        return True
-    check = getattr(entry, "is_junction", None)
-    return bool(check()) if check is not None else _is_junction(entry.path)
+    """폴더 목록의 한 칸이 링크 · 연결(junction)인가 — 경로를 풀지 않는다(12-03 전수 조사 W7 · W13). 판정은 한 곳(paths.is_link · 1.36.0)."""
+    return is_link(entry)
 
 
 def _iso_epoch(text, default: float) -> float:
@@ -12388,7 +12385,21 @@ class Conductor(rea_host.ReaHost):
         handoff = self._rel(w.role.handoff_path).casefold()
         seen = sorted({path for source in (state.get("observed") or (), record.get("observed_wrote") or ())
                        for path in source if str(path).lower().endswith(".md")})
-        briefs = [path for path in dict.fromkeys([*out.wrote, *seen])
+        # 1.36.0: 약속한 결과물(expect)의 .md 가 이 일에서 바뀌었으면 그것도 본다 — git 이 없는 프로젝트에서 셸로 쓴 보고(`cat > 보고.md
+        # <<'EOF'`)는 바뀐 파일로 보이지 않아 형식 확인 줄이 아예 붙지 않았다(12-10 probes/rea_live.py · Sonnet 5.5). 바뀐 것은
+        # 약속한 결과물 확인(_expect_failure)과 같은 셈이다(이 일의 열쇠 · 수정 시각).
+        promised = [path for path in record.get("expect") or () if str(path).lower().endswith(".md")]
+        if promised:
+            changed, started, base = state.get("changed") or frozenset(), record.get("started_epoch", 0), self.paths.root
+
+            def fresh(path) -> bool:
+                try:
+                    full = base / path
+                    return full.is_file() and (_expect_key(path) in changed or full.stat().st_mtime + EXPECT_MTIME_SLACK >= started)
+                except (OSError, ValueError):
+                    return False
+            promised = await asyncio.to_thread(lambda: [path for path in promised if fresh(path)])
+        briefs = [path for path in dict.fromkeys([*out.wrote, *seen, *promised])
                   if str(path).lower().endswith(".md") and str(path).replace("\\", "/").casefold() != handoff]
         root = self.paths.root
 

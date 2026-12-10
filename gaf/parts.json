@@ -113,7 +113,7 @@
     },
     {
       "id": "rea-agents", "group": "A", "name": "REA(게임 빌드 뜯어보기)", "kind": "npm",
-      "package": "rea-agents", "version": "6.10.1", "pin": "exact", "sha256": null,
+      "package": "rea-agents", "version": "7.1.0", "pin": "exact", "sha256": null,
       "node_range": "^22.23.4 || ^24.22.1 || >=26.12.1", "ghidra_line": 12, "ghidra_min_minor": 2, "java_min_default": 21, "ghidra_java_min": 25,
       "source": "https://www.npmjs.com/package/rea-agents", "install": "person", "login": null,
       "license": "MIT · 묶여 오는 openpgp LGPL-3.0+ · 선택 부품 frida LGPL-2.0 WITH wxWindows-exception-3.1",
@@ -263,8 +263,8 @@
     },
     {
       "id": "rea-guide", "group": "B", "name": "REA 안내 글(게임 뜯어보기 서랍 글의 생각)", "kind": "ported",
-      "repo": "morluto/rea", "version": "6.7.0", "pin": "exact", "sha256": null,
-      "path": "gaf/library/roles/reverse-engineer.md · gaf/library/procedures/game-teardown.md · gaf/library/templates/teardown-brief.md", "read_on": "2026-11-27",
+      "repo": "morluto/rea", "version": "7.1.0", "pin": "exact", "sha256": null,
+      "path": "gaf/library/roles/reverse-engineer.md · gaf/library/procedures/game-teardown.md · gaf/library/templates/teardown-brief.md", "read_on": "2026-12-10",
       "source": "https://github.com/morluto/rea", "install": "bundled", "login": null,
       "license": "MIT(Copyright (c) 2026 morluto) · 생각만 가져옴",
       "note": "REA 판을 올리면 글 속 REA 도구 이름이 그대로인지 본다",

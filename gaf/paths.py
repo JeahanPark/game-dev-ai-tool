@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import json
 import os
+import stat
 import sys
 import tempfile
 import threading
@@ -235,6 +236,28 @@ def rea_temp_root() -> Path | None:
         if not any(part.startswith(".") for part in folder.parts[1:]):
             return folder / REA_TEMP_FOLDER
     return None
+
+
+NAME_SURROGATE = 0x20000000        # reparse 표의 「다른 이름을 가리킨다」 칸(IsReparseTagNameSurrogate) — 심볼릭 링크 · junction 에 있다
+
+
+def is_link(path) -> bool:
+    """그 자리가 다른 곳을 가리키는 연결인가 — 심볼릭 링크 · junction 같은, 다른 곳을 가리키는 reparse point(표에 NAME_SURROGATE 칸이 선
+    것 · junction 0xA0000003 · 심볼릭 링크 0xA000000C). 경로를 풀지 않는다 · 없거나 못 읽으면 False. path 는 경로나 폴더 목록의 항목
+    (os.DirEntry — 항목이 쥔 값을 쓴다 · 부름이 늘지 않는다). `Path.is_junction` 은 3.12 부터라 부르지 않는다(저장소 규칙). 다른 곳을
+    가리키지 않는 reparse point(OneDrive 의 클라우드 파일 등)는 연결이 아니다 — 12-11 다른 눈의 검토가 이 PC 의 OneDrive 아래 폴더 30개를
+    재 보니 모두 reparse 가 아니었다(tag 0). 표가 없으면(옛 파이썬) reparse 면 연결로 본다(1.36.0 · 띄울 때의 쓸기가 연결을 따라가 바깥
+    폴더를 지웠다)."""
+    try:
+        status = path.stat(follow_symlinks=False) if isinstance(path, os.DirEntry) else os.lstat(path)
+    except (OSError, ValueError):
+        return False
+    if stat.S_ISLNK(status.st_mode):
+        return True
+    if not getattr(status, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        return False
+    tag = getattr(status, "st_reparse_tag", None)
+    return tag is None or bool(tag & NAME_SURROGATE)
 
 
 def rea_temp_home(work) -> Path | None:

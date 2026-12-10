@@ -52,7 +52,7 @@ WAIT_FLOOR = 1.0                 # 마감이 거의 다 갔어도 기다리는 �
 CALL_MAX = 3600.0                # REA 호출 하나의 상한(초) — 큰 실행 파일의 첫 분석은 몇 분씩 걸린다
 OPEN_MAX = 180.0                 # 띄우기 전체(initialize · 목록 · 효과 표)의 상한(초) — 넘으면 띄우던 것을 끄고 실패로 돌린다
 CLOSE_MAX = 15.0                 # REA 하나를 닫는 시간의 상한(초) — 못 닫아도 이어 간다(나무째 끄기는 손이 한다)
-SESSION_WAIT = 60.0              # 띄운 뒤 효과 표(binary_session)를 기다리는 시간(초) — 6.10.1 은 첫 호출이 4초쯤 걸린다(나머지 코드를 그때 싣는다)
+SESSION_WAIT = 60.0              # 띄운 뒤 효과 표(binary_session)를 기다리는 시간(초) — 6.10.1 은 첫 호출이 4초쯤 걸린다(나머지 코드를 그때 싣는다) · 7.1.0 은 8~9.5초(12-10 탐침)
 FOUND_CHARS = 1500               # 찾기의 답에서 도구 하나에 쓰는 글자 수(여덟 개까지 준다 — 다 보려면 name 으로 본다)
 ASKS_PER_TASK = 6                # 한 일에서 사람에게 묻는 횟수(켜기 · 도구 승인)의 상한
 RUNNING_MAX = 4                  # 한 역할이 같이 돌릴 수 있는 호출의 수
@@ -162,10 +162,12 @@ class ReaHost:
         from . import setup as rea_setup
         from . import state as rea_state
 
-        ready = await asyncio.to_thread(lambda: rea_state.enabled() and rea_setup.server_argv() is not None)
+        on, ready = await asyncio.to_thread(lambda: (lambda on: (on, on and rea_setup.server_argv() is not None))(rea_state.enabled()))
         if ready:
             return None
-        return self._rea_ask(w, state, {"kind": "enable"}, "REA 가 이 PC 에서 꺼져 있다(또는 아직 깔리지 않았다)")
+        # 켜 두었는데 이 판의 REA 가 없다 — 프로그램을 새 판으로 올리면 깐 자리(tools/rea/<판>)가 바뀐다. 카드에 그렇게 적는다(1.36.0)
+        return self._rea_ask(w, state, {"kind": "enable", **({"again": True} if on else {})},
+                             "REA 가 이 PC 에서 꺼져 있다(또는 아직 깔리지 않았다)")
 
     def _rea_ask(self, w, state: ReaSession, pending: dict, why: str) -> dict:
         """사람에게 물을 것을 걸어 두고 역할에게 돌려줄 답을 만든다 — 묻는 것은 이 턴이 끝난 뒤 지휘자가 한다.
@@ -573,6 +575,9 @@ class ReaHost:
         if argv is None:
             raise RuntimeError("REA 가 깔려 있지 않다")
         work = self._rea_work(name)
+        # 작업 폴더 · 임시 자리가 다른 곳을 가리키는 연결이면 무엇이든 쓰기 전에 멈춘다(1.36.0 · 12-11 다른 눈의 검토 — 옮긴 꼴에서 작업 폴더가
+        # 연결이면 띄우고 바깥의 .gitignore 를 덮고 자식의 cwd 를 바깥으로 줬다). _make_temp 가 쓸기 직전에 한 번 더 본다.
+        await asyncio.to_thread(_refuse_links, work)
         env = await asyncio.to_thread(rea_setup.server_env, work)
         # 자식의 임시 폴더는 띄울 때마다 따로 둔다(<밑자리>/<순번>-<난수>) — 같은 폴더를 쓰면 늦게 끝난 옛 것의 내리기가 새 자식의
         # 임시 파일을 지운다(11-27 다른 눈의 검수의 고침과 함께). 밑자리는 Windows 면 PC 의 임시 폴더의 gaf-rea/<지문> 이다 — TEMP 에 점으로
@@ -580,8 +585,17 @@ class ReaHost:
         # work/tmp 로 주므로 여기서 덮는다. 내릴 때는 제 것만 치우고 빈 윗폴더도 지운다.
         spawned = self.__dict__["_rea_spawned"] = self.__dict__.get("_rea_spawned", 0) + 1
         temp = await asyncio.to_thread(_make_temp, work, spawned, self._rea_held, state.temps)      # state.temps 에는 잠금 안에서 넣는다
-        env = {key: value for key, value in env.items() if key.upper() not in TEMP_KEYS}
+        env = {key: value for key, value in env.items() if key.upper() not in TEMP_KEYS and key.upper() != "XDG_CONFIG_HOME"}
         env.update({key: str(temp) for key in TEMP_KEYS})
+        # REA 7.x 는 XDG_CONFIG_HOME/rea/rea.json 을 읽어 환경에 섞는다 — 이 띄우기의 임시 폴더 아래에 새로 만든 빈 폴더를 준다(1.36.0 ·
+        # gaf/rea/setup.py 의 CONFIG_NAME). 같이 쓰는 폴더가 아니라서 다른 띄우기와 부딪치지 않고, 내릴 때 임시 폴더와 같이 치운다.
+        try:
+            env["XDG_CONFIG_HOME"] = str(await asyncio.to_thread(rea_setup.new_config_home, temp))
+        except OSError:
+            with contextlib.suppress(ValueError):
+                state.temps.remove(temp)
+            await asyncio.to_thread(_drop_temps, [temp])
+            raise
         (work / ".gitignore").write_text("# REA 가 꺼낸 것 · 결과 · 증거 묶음 — 남의 게임에서 나온 것이다. git 에 올리지 않는다.\n*\n",
                                          encoding="utf-8", newline="\n")
         # 낱말 찾기(ripgrep — Grep 도구 · rg)는 윗폴더 `.gaf/.ignore` 의 `*` 를 따라 이 폴더를 가리켜도 건너뛴다. 이 폴더만 다시 연다 —
@@ -721,11 +735,13 @@ class ReaHost:
             await asyncio.wait(downs, timeout=CLOSE_MAX * 2 + 10)
 
     # ------------------------------------------------------------------ 턴 뒤 — 사람에게 묻고 이어 부른다
-    def _rea_card(self, w, task: str, pending: dict, need: list[str]) -> dict:
+    def _rea_card(self, w, task: str, pending: dict, need: list[str], absent: bool = False) -> dict:
         if pending["kind"] == "enable":
             from . import setup as rea_setup
 
             lines = [f"역할 「{w.name}」이 맡은 일 {task} 에서 REA(게임 빌드를 뜯어보는 분석 도구)를 쓰려고 해요.",
+                     *([f"이 PC 에서 REA 를 켜 두었지만 이 판이 쓰는 REA {rea_setup.VERSION} 은 아직 깔리지 않았어요(프로그램을 새 판으로 "
+                        "올리면 한 번 더 물어요)."] if pending.get("again") and absent else []),
                      *(["깔 것:", *("- " + line for line in need)] if need else ["깔 것: 없음(이미 깔려 있어요)"]),
                      "승인하면 이 PC 에 깔고 켜요. 다음부터는 묻지 않아요(게임마다 묻지 않아요 · 끄기: gaf rea off).", *rea_setup.NOTICE]
             title = "REA 켜기 청"
@@ -759,13 +775,14 @@ class ReaHost:
         note: str | None = None
         try:
             need: list[str] = []
+            absent = False                        # 카드를 만드는 때에 이 판의 REA 꾸러미가 없나(1.36.0 — 켜 둔 PC 의 「아직 깔리지 않았어요」 줄)
             if pending["kind"] == "enable":       # 무엇을 받게 되는지(Node · REA) — 디스크와 `node --version` 을 보니 다른 스레드에서
                 from . import setup as rea_setup
                 try:
-                    need = list(await asyncio.to_thread(rea_setup.install_plan))
+                    need, absent = await asyncio.to_thread(lambda: (list(rea_setup.install_plan()), rea_setup.rea_entry() is None))
                 except Exception:  # noqa: BLE001 — 못 알아내도 카드는 올린다
                     need = ["(무엇을 받을지 알아내지 못했어요. 승인하면 필요한 것을 받아요)"]
-            asked = self._rea_card(w, task, pending, need)
+            asked = self._rea_card(w, task, pending, need, absent)
             if not asked.get("ok"):
                 note = f"{HEAD}REA 의 승인을 사람에게 청하지 못했다({asked.get('error')}).{TAIL}"
             else:
@@ -890,20 +907,42 @@ async def _close_client(client) -> None:
         pass
 
 
+PLACE_LINKED = ("REA 의 작업 폴더나 임시 자리가 다른 곳을 가리키는 연결(링크 · junction)이라 띄우지 않았다 — 가리킨 곳에 쓰거나 그 안을 "
+                "지우지 않게 아무것도 쓰지도 치우지도 않았다")
+
+
+def _linked_places(work: Path) -> tuple[Path, ...]:
+    """연결이면 띄우지 않는 자리 — 작업 폴더와 밑자리 쪽(옮긴 자리면 gaf-rea · 지문 폴더, 아니면 작업 폴더의 tmp). 경로를 풀지 않는다."""
+    own = Path(os.path.abspath(work))
+    home = gaf_paths.rea_temp_home(Path(work).resolve())
+    return (own, home.parent, home) if home is not None else (own, own / "tmp")
+
+
+def _refuse_links(work: Path) -> None:
+    if any(gaf_paths.is_link(node) for node in _linked_places(work)):
+        raise OSError(PLACE_LINKED)
+
+
 def _make_temp(work: Path, number: int, held=None, into: list | None = None) -> Path:
     """그 띄우기만의 임시 폴더 <밑자리>/<순번>-<난수> 를 만든다(스레드에서 부른다). 밑자리는 paths.rea_temp_home(work)(Windows — PC 의
     임시 폴더의 gaf-rea/<지문>), 없으면 work/tmp. 옛 것을 치우는 쪽이 그사이 밑자리를 지웠으면 다시 만든다.
 
     만들기 전에 밑자리에 남은 폴더 — 이 지휘자가 쥔 것(held() · _temp_key 의 꼴)이 아닌 것, 곧 지난번 지휘자가 죽으며 남긴 것 — 를
     지운다(한 프로젝트에 지휘자는 하나다). 옮긴 자리를 쓰면 작업 폴더 안 tmp 도 같은 규칙으로 치우고, 비면 지운다(server_env 가 만들어
-    둔 빈 폴더 · 1.17.0 이 남긴 것). 새 폴더는 into(그 ReaSession.temps)에 잠금 안에서 넣는다."""
-    legacy = (Path(work) / "tmp").resolve()
+    둔 빈 폴더 · 1.17.0 이 남긴 것). 새 폴더는 into(그 ReaSession.temps)에 잠금 안에서 넣는다.
+
+    연결은 따라가지 않는다(1.36.0 · 12-11 다른 눈의 검토가 재현 — 1.17.1 부터 쓸기가 연결을 따라가 바깥 폴더의 하위 폴더를 지웠다 ·
+    역할의 셸 `cmd /c mklink /J` 는 쓰기 문을 지난다). 작업 폴더나 밑자리 쪽(옮긴 자리면 gaf-rea · 지문 폴더, 아니면 작업 폴더의 tmp)에
+    연결이 있으면 쓸지 않고 띄우지 않는다(_refuse_links · OSError · 글에 경로 없음). 옮긴 자리를 쓸 때 옛 자리(작업 폴더의 tmp)만 연결이면
+    쓸지도 지우지도 않고 이어 간다 — 찌꺼기 치우기일 뿐이다."""
+    legacy = Path(os.path.abspath(Path(work) / "tmp"))      # 풀지 않는다(resolve 는 연결을 따라간다)
     home = gaf_paths.rea_temp_home(Path(work).resolve())
     base = home if home is not None else legacy
     with _TEMP_LOCK:
+        _refuse_links(work)
         keep = set(held()) if held is not None else set()
         _sweep(base, keep)
-        if home is not None:
+        if home is not None and not gaf_paths.is_link(legacy):
             _sweep(legacy, keep)
             with contextlib.suppress(OSError):
                 os.rmdir(legacy)                          # 비었을 때만 지워진다
@@ -925,7 +964,10 @@ def _temp_key(path) -> str:
 
 
 def _sweep(base: Path, keep: set[str]) -> None:
-    """밑자리 바로 아래의 폴더 가운데 keep 에 없는 것을 지운다 — 파일 · 링크는 두고, 못 지운 것(잠긴 파일)은 넘어간다."""
+    """밑자리 바로 아래의 폴더 가운데 keep 에 없는 것을 지운다 — 파일 · 링크는 두고, 못 지운 것(잠긴 파일)은 넘어간다. 밑자리가 연결이면
+    아무것도 하지 않는다(부르는 쪽도 본다 — 겹 보장 · 1.36.0)."""
+    if gaf_paths.is_link(base):
+        return
     try:
         with os.scandir(base) as found:
             entries = list(found)
@@ -933,8 +975,7 @@ def _sweep(base: Path, keep: set[str]) -> None:
         return
     for entry in entries:
         try:
-            plain = (entry.is_dir(follow_symlinks=False) and not entry.is_symlink()
-                     and not getattr(entry, "is_junction", lambda: False)())     # is_junction 은 3.12 부터다
+            plain = entry.is_dir(follow_symlinks=False) and not gaf_paths.is_link(entry)     # junction 은 is_dir 이 참이다
         except OSError:
             continue
         path = base / entry.name
@@ -944,7 +985,10 @@ def _sweep(base: Path, keep: set[str]) -> None:
 
 def _drop_temps(temps) -> None:
     """내린(또는 못 띄운) 임시 폴더들을 지우고, 빈 윗폴더(work/tmp · 지문 폴더)와 — 옮긴 자리면 — 빈 gaf-rea 도 지운다(os.rmdir — 비었을
-    때만 · 같은 역할 · 다른 역할의 다음 REA 것이 있으면 남는다). 못 지워도 넘어간다(스레드에서 부른다)."""
+    때만 · 같은 역할 · 다른 역할의 다음 REA 것이 있으면 남는다). 못 지워도 넘어간다(스레드에서 부른다). 그 폴더나 윗폴더(밑자리 · 그 위)가
+    다른 곳을 가리키는 연결이 됐으면 지우지 않는다 — 띄운 뒤 바꿔 끼운 연결을 따라 바깥의 같은 이름 폴더를 지우지 않게(1.36.0)."""
+    temps = [temp for temp in temps
+             if not any(gaf_paths.is_link(node) for node in (Path(temp), Path(temp).parent, Path(temp).parent.parent))]
     for temp in temps:
         shutil.rmtree(temp, ignore_errors=True)
     for folder in {Path(temp).parent for temp in temps}:
@@ -964,12 +1008,23 @@ def _in_work(path, work):
 
 def _make_parents(paths: list[str], work: Path) -> None:
     """쓰는 자리들의 윗폴더를 만든다 — 작업 폴더 안일 때만(check_paths 를 통과한 값이지만 글로 한 번 더 본다). 못 만들어도 넘어간다
-    (그때는 REA 가 까닭을 알려 준다)."""
+    (그때는 REA 가 까닭을 알려 준다). 디스크로도 본다 — 작업 폴더 안의 연결을 따라 바깥에 폴더를 만들지 않게(풀어 본 자리도 풀어 본 작업
+    폴더 안이어야 한다 · 작업 폴더 자체가 연결이면 띄우지 않는다 · 1.36.0)."""
     base = os.path.normcase(os.path.abspath(work))
+    try:
+        real_base = os.path.normcase(os.path.realpath(work))
+    except (OSError, ValueError):
+        return
     for raw in paths:
         if not os.path.isabs(raw) or ":" in os.path.splitdrive(raw)[1]:      # 흐름 이름(`x::$DATA`)이 든 꼴은 만들지 않는다
             continue
         parent = os.path.abspath(os.path.dirname(raw))
+        try:
+            real = os.path.normcase(os.path.realpath(parent))
+        except (OSError, ValueError):
+            continue
+        if not (real == real_base or real.startswith(real_base.rstrip(os.sep) + os.sep)):
+            continue
         if os.path.normcase(parent) == base or os.path.normcase(parent).startswith(base + os.sep):
             try:
                 os.makedirs(parent, exist_ok=True)
