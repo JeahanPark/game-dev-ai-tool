@@ -29,11 +29,23 @@ def relevance(rank, title, body) -> float:
     return value
 
 
-def freshness(date, today: datetime.date, window_days: int) -> float:
-    """창 안에서 날짜에 따라 곧게 줄어든다. 날짜를 모르면 낡은 것이 아니라 가운데 값이다."""
+def ahead(date, today: datetime.date) -> bool:
+    """오늘(UTC)보다 뒤 날짜인가 — 내일(시간대 차)까지는 아니다. 날짜가 잘못 온 글이라 최근으로 세지 않고 날짜 모름으로 다룬다(1.35.1 ① ·
+    생각은 last30days b329c7a)."""
     try:
         day = datetime.date.fromisoformat(str(date)[:10])
     except (TypeError, ValueError):
+        return False
+    return (day - today).days > 1
+
+
+def freshness(date, today: datetime.date, window_days: int) -> float:
+    """창 안에서 날짜에 따라 곧게 줄어든다. 날짜를 모르면(오늘보다 뒤 날짜 포함 — ahead) 낡은 것이 아니라 가운데 값이다."""
+    try:
+        day = datetime.date.fromisoformat(str(date)[:10])
+    except (TypeError, ValueError):
+        return 0.5
+    if ahead(date, today):
         return 0.5
     age = (today - day).days
     if age <= 0:

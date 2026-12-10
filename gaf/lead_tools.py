@@ -1313,7 +1313,8 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
                          "queries": {"type": "array", "minItems": 1, "maxItems": 4, "description": "갈래 1~4개", "items": {
                              "type": "object", "additionalProperties": False, "required": ["label", "source", "search", "rank"],
                              "properties": {
-                                 "label": _text("갈래 이름(무엇을 보려는가)"),
+                                 "label": _text("갈래 이름(무엇을 보려는가) — 갈래마다 다른 이름으로 적는다(대소문자 · 빈칸 수만 달라도 같은 이름이다 · "
+                                                "같은 이름이 둘이면 계획을 받지 않는다: 경고 · 보고가 갈래를 이름으로 가른다)"),
                                  "source": {"type": "string", "enum": list(research_sources.SOURCES)},
                                  "targets": {"type": "array", "items": {"type": "string"}, "maxItems": 4,
                                              "description": "reddit: 서브레딧 이름 1~4개(꼭) · youtube: 비운다"},

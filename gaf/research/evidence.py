@@ -9,6 +9,7 @@ import datetime
 import hashlib
 import json
 import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -80,14 +81,22 @@ def _finite(counts) -> dict:
             if type(value) in (int, float) and math.isfinite(value) and abs(value) < 1e15}
 
 
+def highlight_text(highlight) -> str:
+    """자막 조각의 글 — 1.35.1 부터 {"text", "url"}(영상의 그 자리 · &t=<초>s) · 앞 꼴은 글 하나."""
+    if isinstance(highlight, dict):
+        return highlight["text"] if isinstance(highlight.get("text"), str) else ""
+    return highlight if isinstance(highlight, str) else ""
+
+
 def _row(item: Item, query, today, window_days) -> dict:
-    body = "\n".join([item.text, *item.highlights, *(str(c.get("text") or "") for c in item.comments_list)])
+    body = "\n".join([item.text, *map(highlight_text, item.highlights), *(str(c.get("text") or "") for c in item.comments_list)])
     rel = score.relevance(query.rank, item.title, body)
-    fresh = score.freshness(item.date, today, window_days)
+    date = "" if score.ahead(item.date, today) else item.date          # 1.35.1 ①: 앞날 날짜는 날짜 모름
+    fresh = score.freshness(date, today, window_days)
     counts = _finite(item.counts)
     eng = score.engagement(item.source, counts)
     return {"eid": "", "query": item.query, "source": item.source, "native_id": item.native_id, "title": item.title,
-            "text": item.text, "url": item.url, "date": item.date, "counts": counts,
+            "text": item.text, "url": item.url, "date": date, "counts": counts,
             "container": " ".join(str(item.container or "").split())[:100],
             "comments": list(item.comments_list), "highlights": list(item.highlights), "observed": item.observed,
             "relevance": round(rel, 4), "freshness": round(fresh, 4), "engagement": None if eng is None else round(eng, 4),
@@ -145,6 +154,9 @@ def build(plan, results, *, today, run_id: str, created_at: str) -> dict:
                 merged[key] = _merge(merged[key], item) if key in merged else item
         rows = [_row(item, query, today, plan.window_days) for item in merged.values()]
         rows.sort(key=lambda row: (-row["score"], -(row["engagement"] or 0.0), row["native_id"]))
+        future = sum(1 for item in merged.values() if score.ahead(item.date, today))
+        if future:
+            warnings.append(f"갈래 「{query.label}」: 날짜가 오늘보다 뒤라 날짜 모름으로 다룬 것 {future}건")
         # 날짜를 아는데 기간 밖인 것은 뺀다(날짜를 모르는 것은 남긴다 — 낡았다는 뜻이 아니다)
         inside = [row for row in rows if not outside(row["date"], today, plan.window_days)]
         dropped = len(rows) - len(inside)
@@ -221,6 +233,17 @@ def _counts(row: dict) -> str:
     return " · ".join(parts)
 
 
+def _place(highlight) -> tuple[str, str] | None:
+    """자막 조각의 자리 → (시각 글 「12:34」 · 주소) · 주소가 없으면(앞 꼴) None."""
+    url = highlight.get("url") if isinstance(highlight, dict) else None
+    found = re.search(r"[?&]t=(\d{1,6})s$", url) if isinstance(url, str) else None
+    if found is None:
+        return None
+    hours, rest = divmod(int(found.group(1)), 3600)
+    minutes, seconds = divmod(rest, 60)
+    return (f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"), url
+
+
 def _item_lines(row: dict, rank, budget: int) -> list[str]:
     # 머리 줄에는 프로그램이 만든 글만 둔다(번호 · 출처 · 숫자 · 날짜). 제목 · 채널 이름은 바깥 글이라 인용 줄에 싣는다 — 그 안의
     # 「## …」 · 「- 조사 번호: …」 같은 글이 문서의 꼴로 읽히지 않게(11-27 다른 눈의 검수). 서브레딧 이름은 꼴을 검사한 값이다.
@@ -241,7 +264,9 @@ def _item_lines(row: dict, rank, budget: int) -> list[str]:
         room = min(300, budget - spent)
         if room < 80:
             break
-        lines += ([f"자막에서:"] if index == 0 else []) + _quote(text.excerpt(highlight, rank, room))
+        where = _place(highlight)              # 1.35.1 ②: 영상의 그 자리로 가는 주소(&t=<초>s)
+        head = [f"자막에서({where[0]} · {where[1]}):"] if where else ["자막에서:"] if index == 0 else []
+        lines += head + _quote(text.excerpt(highlight_text(highlight), rank, room))
         spent += room
     word = "좋아요" if row["source"] == "youtube" else "추천"
     for index, comment in enumerate(row["comments"][:3]):

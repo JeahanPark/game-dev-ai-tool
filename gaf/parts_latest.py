@@ -29,11 +29,10 @@ import re
 import sys
 import threading
 import time
-import unicodedata
 import urllib.parse
 from pathlib import Path
 
-from . import newversion
+from . import newversion, plaintext
 from .paths import _atomic_json, _under_test, file_lock
 from .versions import MAJOR, NEWER, NONE, SAME, UNKNOWN, judge, version_key
 
@@ -65,7 +64,6 @@ NOT_SHOWN = {"claude-code-game-studios"}  # 설정 「프로그램」에 서랍 
 # 프로그램이 최소 판보다 낮을 때만 올린다(parts sync · 설치) — 그 차이를 한 줄로(12-10 총괄 가-3 · 다른 눈 검토 S4 쉬운 말)
 NOTE = "프로그램에 실린 부품은 시험을 거쳐 프로그램 새 판과 같이 와요 · Git 처럼 PC 에 따로 깐 프로그램은 최소 판보다 낮을 때만 올려요"
 PY_TAG = f"{sys.version_info[0]}{sys.version_info[1]}"   # 이 프로그램이 도는 파이썬(표의 3.13 줄) — 휠이 맞는지 본다
-_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _running = threading.Lock()             # 한 프로세스 안에서 읽기가 겹쳐 돌지 않게(다른 프로세스는 기록의 reading_until)
 
 
@@ -73,11 +71,9 @@ _running = threading.Lock()             # 한 프로세스 안에서 읽기가 �
 
 
 def _text(value) -> str:
-    """네트워크에서 온 글 → 제어 문자 · 서식 문자(방향을 뒤집는 U+202E · 보이지 않는 U+200B 등 유니코드 Cf — 둘째 검토 R11) · 짝 없는
-    서로게이트(JSON 의 \\ud800 · Cs — 저장이 utf-8 로 못 적어 끝 쓰기가 깨졌다 · 셋째 검토 F1)를 빼고 TEXT 자로 자른다."""
-    if not isinstance(value, str):
-        return ""
-    return "".join(ch for ch in _CONTROL.sub("", value) if unicodedata.category(ch) not in ("Cf", "Cs"))[:TEXT]
+    """네트워크에서 온 글 → 보이지 않는 글자(제어 문자 · 방향을 뒤집는 U+202E · 너비 없는 U+200B 등 — 둘째 검토 R11 · 짝 없는 서로게이트
+    — 저장이 utf-8 로 못 적어 끝 쓰기가 깨졌다 · 셋째 검토 F1)를 빼고 TEXT 자로 자른다. 빼는 글자는 위키 점검과 같이 쓴다(gaf/plaintext.py)."""
+    return plaintext.plain(value)[:TEXT]
 
 
 def _iso_day(text) -> str:

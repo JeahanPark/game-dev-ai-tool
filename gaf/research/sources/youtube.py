@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import bisect
 import contextlib
 import datetime
 import html
@@ -104,28 +105,83 @@ def _number(value):
     return value if type(value) in (int, float) and math.isfinite(value) and abs(value) < 1e15 else None
 
 
+_CUE_AT = re.compile(r"^\s*(?:(\d{1,3}):)?(\d{1,2}):(\d{2})(?:[.,](\d{1,3}))?\s*-->")
+_NOT_CUE = re.compile(r"^(?:NOTE|STYLE|REGION)(?:[ \t]|$)")
+
+
+def _cue_start(line: str) -> float:
+    stamp = _CUE_AT.match(line)
+    if stamp is None:
+        return 0.0
+    hours, minutes, seconds, millis = stamp.groups()
+    return ((int(hours or 0) * 3600 + int(minutes) * 60 + int(seconds)) * 1000 + int((millis or "0").ljust(3, "0"))) / 1000
+
+
+def vtt_cues(vtt: str) -> list[tuple[float, str]]:
+    """자막(VTT)의 줄마다 (시작 초, 글): 시간 줄 · 표시를 걷고, 굴러 올라가며 되풀이되는 줄은 한 번만(처음 나온 자리의 시각).
+
+    줄 하나씩 읽는다(1.35.1 다른 눈 검토 E — YouTube 자동 자막은 시간 줄 바로 뒤에 빈칸 한 칸 줄을 둔다: 빈 줄로 블록을 나누면 그 뒤의
+    글이 다음 시간 줄의 시각을 받아 2~3초 늦었다). `-->` 가 든 줄은 늘 시간 줄이다 · 시간 줄 뒤 글이 나오기 전의 빈 줄은 건너뛰고 글 뒤의
+    빈 줄에서 그 자막 줄이 끝난다 · 시간 줄 바로 앞 줄은 번호다 · 빈 줄 뒤의 NOTE · STYLE · REGION 은 자막이 아니다."""
+    out: list[tuple[float, str]] = []
+    lines = (vtt or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    start, taken, after_blank = None, False, True
+    for index, line in enumerate(lines):
+        blank = not line.strip()
+        if "-->" in line:
+            start, taken = _cue_start(line), False
+        elif start is None or (blank and not taken):
+            pass
+        elif blank or (after_blank and _NOT_CUE.match(line)):
+            start = None
+        elif index + 1 < len(lines) and "-->" in lines[index + 1]:
+            pass                                    # 다음 자막 줄의 번호
+        else:
+            taken = True
+            clean = " ".join(html.unescape(_TAG.sub("", line)).split())
+            if clean and (not out or out[-1][1] != clean):
+                out.append((start, clean))
+        after_blank = blank
+    return out
+
+
 def vtt_text(vtt: str) -> str:
     """자막(VTT)을 글로: 시간 줄 · 표시를 걷고, 굴러 올라가며 되풀이되는 줄은 한 번만."""
-    out: list[str] = []
-    for block in re.split(r"\n\s*\n", (vtt or "").replace("\r\n", "\n")):
-        lines = block.split("\n")
-        at = next((n for n, line in enumerate(lines) if "-->" in line), None)
-        if at is None:
-            continue
-        for line in lines[at + 1:]:
-            clean = " ".join(html.unescape(_TAG.sub("", line)).split())
-            if clean and (not out or out[-1] != clean):
-                out.append(clean)
-    return " ".join(out)
+    return " ".join(words for _, words in vtt_cues(vtt))
 
 
 def _highlights(transcript: str, rank) -> list[str]:
     """자막에서 고르는 낱말 둘레를 자른 글(서로 겹치지 않게 몇 개 · 자막의 차례대로). 딱 맞는 자리를 먼저 자르고 남는 칸을 어미가
     붙은 자리로 채운다 — 점수와 같은 맞춤이다."""
+    return [_snippet(transcript, begin, end) for begin, end in _spans(transcript, rank)]
+
+
+def _snippet(transcript: str, begin: int, end: int) -> str:
+    return ("…" if begin > 0 else "") + transcript[begin:end].strip() + ("…" if end < len(transcript) else "")
+
+
+def _marked(cues: list[tuple[float, str]], rank, url: str) -> list[dict]:
+    """자막 조각마다 {"text", "url"} — 주소는 조각이 시작하는 자막 줄의 시각으로 영상의 그 자리를 연다(&t=<초>s · 1.35.1 ② · 생각은
+    last30days 7b4eb89)."""
+    transcript = " ".join(words for _, words in cues)
+    offsets, at = [], 0
+    for _, words in cues:
+        offsets.append(at)
+        at += len(words) + 1
+    out = []
+    for begin, end in _spans(transcript, rank):
+        index = max(0, bisect.bisect_right(offsets, begin) - 1)
+        seconds = int(cues[index][0]) if cues else 0
+        out.append({"text": _snippet(transcript, begin, end), "url": f"{url}&t={seconds}s"})
+    return out
+
+
+def _spans(transcript: str, rank) -> list[tuple[int, int]]:
+    """_highlights 가 자르는 자리들(시작 · 끝 · 자막의 차례대로)."""
     if not transcript or not text.hits(rank, transcript):
         return []
     if len(transcript) <= HIGHLIGHT_CHARS:
-        return [transcript]
+        return [(0, len(transcript))]
     lowered = transcript.casefold()
 
     def spots(exact: bool) -> list[int]:
@@ -147,8 +203,7 @@ def _highlights(transcript: str, rank) -> list[str]:
         end = begin + HIGHLIGHT_CHARS
         if not any(begin < other_end and other_begin < end for other_begin, other_end in cuts):
             cuts.append((begin, end))
-    return [("…" if begin > 0 else "") + transcript[begin:end].strip() + ("…" if end < len(transcript) else "")
-            for begin, end in sorted(cuts)]
+    return sorted(cuts)
 
 
 def _track(info: dict) -> str | None:
@@ -277,7 +332,7 @@ def collect(plan, index: int, runner, today: datetime.date, *, deadline: float, 
         for path in work.glob(f"{item.native_id}.*"):
             if path.suffix == ".vtt" and not got:
                 with contextlib.suppress(OSError, UnicodeDecodeError):
-                    item.highlights = _highlights(vtt_text(path.read_text(encoding="utf-8")), query.rank)
+                    item.highlights = _marked(vtt_cues(path.read_text(encoding="utf-8")), query.rank, item.url)
                     got = True
             with contextlib.suppress(OSError):
                 path.unlink()

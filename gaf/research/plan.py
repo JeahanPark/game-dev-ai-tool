@@ -120,6 +120,12 @@ def validate(topic, purpose, queries, *, window_days=None, depth=None) -> Plan:
     if not isinstance(queries, (list, tuple)) or not 1 <= len(queries) <= QUERIES_MAX:
         raise PlanError(f"queries: 갈래를 1~{QUERIES_MAX}개 적는다(갈래 하나 = 보고의 한 갈래)")
     built = tuple(_query(raw, f"queries[{index}]") for index, raw in enumerate(queries))
+    named: dict[str, int] = {}
+    for index, query in enumerate(built):
+        # 1.35.1 ③: 경고 · 보고가 갈래를 이름으로 가른다 — 같은 이름 둘이면 어느 갈래 이야기인지 모른다(이름을 지어 붙이지 않는다)
+        first = named.setdefault(query.label.casefold(), index)
+        if first != index:
+            raise PlanError(f"queries[{index}].label: queries[{first}] 와 같은 이름이다 — 갈래마다 다른 이름을 적는다")
     if window_days is None:
         window_days = WINDOW_DEFAULT
     if type(window_days) is not int or not 1 <= window_days <= WINDOW_MAX:

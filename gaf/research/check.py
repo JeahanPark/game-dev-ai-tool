@@ -120,7 +120,11 @@ def _rows(data) -> dict:
         if not isinstance(row, dict) or not isinstance(row.get("eid"), str) or not isinstance(row.get("url"), str):
             continue
         comments = [item for item in row.get("comments") or [] if isinstance(item, dict)] if isinstance(row.get("comments"), list) else []
-        highlights = [item for item in row.get("highlights") or [] if isinstance(item, str)] if isinstance(row.get("highlights"), list) else []
+        # 자막 조각 — 1.35.1 부터 {"text", "url"(영상의 그 자리)} · 앞 꼴은 글 하나
+        highlights = [{"text": item, "url": ""} if isinstance(item, str) else
+                      {"text": item["text"], "url": item.get("url") if isinstance(item.get("url"), str) else ""}
+                      for item in (row.get("highlights") if isinstance(row.get("highlights"), list) else [])
+                      if isinstance(item, str) or (isinstance(item, dict) and isinstance(item.get("text"), str))]
         out[row["eid"]] = {"url": row["url"], "title": row.get("title") if isinstance(row.get("title"), str) else "",
                            "text": row.get("text") if isinstance(row.get("text"), str) else "", "highlights": highlights,
                            "comments": [{"url": item.get("url") if isinstance(item.get("url"), str) else "",
@@ -204,13 +208,14 @@ def check(root, brief_path) -> dict:
         errors.append("증거 번호(`[E3]` 꼴)가 하나도 없다 — 근거가 있는 주장 옆에 단다")
     known = {_same(row["url"]) for row in items.values()}
     known |= {_same(comment["url"]) for row in items.values() for comment in row["comments"] if comment["url"]}
+    known |= {_same(piece["url"]) for row in items.values() for piece in row["highlights"] if piece["url"]}
     extra_urls = {_same(url) for url in _urls(extra_text)}
     result["extra"] = len(extra_urls)
     strangers = sorted({url for url in _urls(main_text) + _urls(rules_text) if _same(url) not in known | extra_urls})
     if strangers:
         errors.append("증거에도 「보충 출처」에도 없는 주소다: " + " · ".join(strangers[:5]))
     corpus = text.norm("\n".join(part for row in items.values() for part in (
-        row["title"], row["text"], *row["highlights"], *(comment["text"] for comment in row["comments"]))))
+        row["title"], row["text"], *(piece["text"] for piece in row["highlights"]), *(comment["text"] for comment in row["comments"]))))
     quotes = [quote for quote in (_quote(line) for line in [*main, *rules] if line.startswith(">")) if quote]
     loose = [quote for quote in quotes if quote not in corpus]
     if loose:

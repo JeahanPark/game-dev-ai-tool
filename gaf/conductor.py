@@ -31,6 +31,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from collections import deque
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
@@ -42,7 +43,7 @@ from . import claudekey, cloudvoice, newversion, openai_spend
 from . import limits as limits_mod
 from . import machine
 from . import roles as roles_mod
-from . import library, followthrough, originals, parts_latest
+from . import library, followthrough, originals, parts_latest, plaintext
 from . import globs, scope
 from .config import (Config, ConfigError, JOB_COMMAND_MAX, VersionError, load_config, validate_checks, change_check,
                      validate_reviews, change_review, LIVE_LIMITS, change_limit, change_default)
@@ -2724,12 +2725,18 @@ class Conductor(rea_host.ReaHost):
         known, walked = self._wiki_known(pages, raw_keys), False
         for name, text in sorted(pages.items()):
             if not self._wiki_summary(text):
-                issues.append(f"요약 줄 없음 — wiki/pages/{name}")
-            key = re.sub(r"[\s_-]", "", Path(name).stem).casefold()
+                issues.append(f"요약 줄 없음 — wiki/pages/{plaintext.shown(name)}")
+            # 1.35.1 ⑤: 풀어 쓴 한글(NFD — macOS · iCloud)과 모아 쓴 한글(NFC)은 같은 이름이다
+            key = re.sub(r"[\s_-]", "", unicodedata.normalize("NFC", Path(name).stem)).casefold()
             names.setdefault(key, []).append(name)
+            # 1.35.1 다른 눈 검토 C: 견주기는 NFC 로 하지만 Windows 는 모아 쓴 경로로 풀어 쓴 이름의 파일을 열지 못한다 — 이름을 바꾸게 한다
+            if unicodedata.normalize("NFC", name) != name:
+                issues.append(f"이름이 풀어 쓴 글자(NFD)다 — wiki/pages/{plaintext.shown(name)} · 이 PC 에서는 모아 쓴 이름으로 열리지 않으니 "
+                              "모아 쓴 이름(NFC)으로 바꾼다")
         for group in names.values():
-            if len(group) > 1:
-                issues.append("중복 이름 — " + " · ".join(group))
+            if len(group) > 1:                  # 두 꼴의 같은 이름은 똑같이 보인다 — 풀어 쓴 쪽에 표를 단다(검토 C)
+                issues.append("중복 이름 — " + " · ".join(
+                    plaintext.shown(name) + ("" if unicodedata.normalize("NFC", name) == name else "(풀어 쓴 이름)") for name in group))
         for name, text in {"index.md": updated, **{"pages/" + n: t for n, t in pages.items()}}.items():
             # 12-03 전수 조사 W8: 주석 · 코드 속 [[…]] 는 링크가 아니다(위키 틀 목록의 주석이 새 위키마다 고침 일을 만들었다)
             for link in re.findall(r"\[\[([^\]\n]+)\]\]", _WIKI_CODE.sub(" ", text)):
@@ -2741,7 +2748,8 @@ class Conductor(rea_host.ReaHost):
                     walked = True
                     if self._wiki_link_found(target, name, known):
                         continue
-                issues.append(f"없는 페이지 [[{target}]] — wiki/{name}")
+                # 1.35.1 ⑥: 점검 글은 위키관리자 · 총괄에게 간다 — 방향 바꿈 · 너비 없는 글자 · 제어 문자를 드러내 다른 이름으로 읽히지 않게
+                issues.append(f"없는 페이지 [[{plaintext.shown(target)}]] — wiki/{plaintext.shown(name)}")
         if len(self._wiki_rules_body(pages.get(WIKI_RULES_PAGE, ""))) > WIKI_RULES_CHARS:
             issues.append(f"늘 지킬 규칙 본문을 {WIKI_RULES_CHARS}자 안으로 줄인다")
         return {"pages": state, "entries": entries, "issues": list(dict.fromkeys(issues))}
@@ -2781,10 +2789,10 @@ class Conductor(rea_host.ReaHost):
     @staticmethod
     def _wiki_tails(paths) -> set[str]:
         """12-03 전수 조사 W16: 링크가 닿는 이름들 — wiki/ 기준 경로와 그 뒤쪽 조각(옵시디언의 짧은 링크 · [[표.pdf]]) · .md 는 확장자를
-        뗀 꼴도([[raw/회의]])."""
+        뗀 꼴도([[raw/회의]]). 이름은 NFC 로 맞춘다(1.35.1 ⑤ — 풀어 쓴 한글 파일 이름과 모아 쓴 링크)."""
         known = set()
         for path in paths:
-            parts = path.casefold().split("/")
+            parts = unicodedata.normalize("NFC", path).casefold().split("/")
             for start in range(len(parts)):
                 tail = "/".join(parts[start:])
                 known.add(tail)
@@ -2811,7 +2819,7 @@ class Conductor(rea_host.ReaHost):
             normal = posixpath.normpath(candidate)
             if normal in (".", "..") or normal.startswith("../"):
                 continue
-            if normal.casefold() in known:
+            if unicodedata.normalize("NFC", normal).casefold() in known:     # 1.35.1 ⑤: 두 꼴의 한글을 같은 이름으로
                 return True
         return False
 
@@ -2858,7 +2866,8 @@ class Conductor(rea_host.ReaHost):
     def _wiki_mentioned(self, pages: dict, keys: list[str], prefix: str, log_text: str = "") -> set[str]:
         """첫 대조 — 페이지 · 기록(log_text)이 가리킨 원본의 열쇠. 12-03 전수 조사 W15: 가리킨 꼴만 본다 — [[…]] 링크의 대상(경로 · 이름 ·
         확장자 뗀 이름), 확장자가 붙은 경로 · 파일 이름 낱말. 글 속 어딘가의 이름 조각(a.png ↔ data.png · 1.md ↔ 11.md · data ↔ data.csv)은 아니다."""
-        text = "\n".join(pages.values()) + ("\n" + log_text if log_text else "")
+        # 1.35.1 다른 눈 검토 D: 링크 점검(⑤)과 같이 NFC 로 맞춘다 — 풀어 쓴 원본 이름 · 모아 쓴 링크(원본은 이름을 바꾸라 하지 않는다)
+        text = unicodedata.normalize("NFC", "\n".join(pages.values()) + ("\n" + log_text if log_text else ""))
 
         def clean(value: str) -> str:
             value = value.strip().replace("\\", "/")
@@ -2874,7 +2883,7 @@ class Conductor(rea_host.ReaHost):
         folded = text.casefold()
         found = set()
         for key in keys:
-            rel = key[len(prefix) + 1:]
+            rel = unicodedata.normalize("NFC", key[len(prefix) + 1:])
             name = rel.rsplit("/", 1)[-1]
             stem = name.rsplit(".", 1)[0] if "." in name else name
             forms = {rel.casefold(), name.casefold()}

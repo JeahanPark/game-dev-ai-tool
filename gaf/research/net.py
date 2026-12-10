@@ -6,7 +6,10 @@ http 로 넘겨주면 따라가지 않는다. 막히면(403) 돌아가지 않고
 """
 from __future__ import annotations
 
+import datetime
+import email.utils
 import json
+import re
 import socket
 import time
 import urllib.error
@@ -78,10 +81,10 @@ def _header(headers, name: str) -> str:
 
 class Door:
     def __init__(self, hosts, *, deadline: float, pace: float = 1.2, budget: int = 30, fetch=None,
-                 clock=time.monotonic, sleep=time.sleep):
+                 clock=time.monotonic, sleep=time.sleep, wall=time.time):
         self.hosts = {host.casefold() for host in hosts}
         self.deadline, self.pace, self.budget = deadline, pace, budget
-        self._fetch, self._clock, self._sleep = fetch or _fetch, clock, sleep
+        self._fetch, self._clock, self._sleep, self._wall = fetch or _fetch, clock, sleep, wall
         self._memo: dict[str, object] = {}
         self._last: dict[str, float] = {}
         self.requests = 0
@@ -130,10 +133,7 @@ class Door:
         if status == 429 or status >= 500:
             wait = RETRY_WAIT
             if status == 429:
-                try:
-                    wait = float(_header(headers, "X-RateLimit-Reset") or RETRY_WAIT)
-                except ValueError:
-                    wait = RETRY_WAIT
+                wait = _rate_wait(headers, self._wall())
                 if not 0 <= wait <= RATE_WAIT_MAX:
                     raise NetError("rate-limited", f"한도에 걸렸다(HTTP 429 · {wait:g}초 뒤에 풀린다고 한다)")
             if self.left() - wait >= LEAST_SECONDS and self.requests < self.budget:
@@ -154,6 +154,39 @@ class Door:
             raise NetError("schema-drift", "JSON 이 아닌 응답이 왔다") from None
         self._memo[url] = data
         return data
+
+
+def _http_date(text: str) -> float | None:
+    """HTTP 날짜 꼴(「Wed, 21 Oct 2026 07:28:00 GMT」) → 초(epoch) · 못 읽으면 None."""
+    try:
+        when = email.utils.parsedate_to_datetime(text.strip()) if text.strip() else None
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+    if when is None:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=datetime.timezone.utc)
+    try:
+        return when.timestamp()
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def _rate_wait(headers, now: float) -> float:
+    """한도(429)가 말한 기다림(초) — Retry-After(초 · HTTP 날짜 꼴 — 1.35.1 ④ · 생각은 last30days 51ac7cd) → X-RateLimit-Reset → 정한
+    기다림. 날짜 꼴은 응답의 Date(서버의 시계)와 견주고, 없거나 못 읽으면 이 PC 의 시계(now)와 견준다(다른 눈 검토 F — PC 시계가 늦으면
+    기다림이 길어 보여 다시 해 보지 않았다). 지난 날짜면 0."""
+    said = _header(headers, "Retry-After").strip()
+    if re.fullmatch(r"\d{1,9}(?:\.\d+)?", said):
+        return float(said)
+    when = _http_date(said)
+    if when is not None:
+        base = _http_date(_header(headers, "Date"))
+        return max(0.0, round(when - (now if base is None else base), 3))
+    try:
+        return float(_header(headers, "X-RateLimit-Reset") or RETRY_WAIT)
+    except ValueError:
+        return RETRY_WAIT
 
 
 def _error_text(body) -> str:
