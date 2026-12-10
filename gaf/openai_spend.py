@@ -69,7 +69,8 @@ def _count(usage: dict, key: str) -> int:
 
 def cost(model: str, usage: dict, *, prices: dict | None = None) -> float | None:
     """한 요청의 실제 값($). usage: input_tokens(캐시 포함 전체) · cached_tokens · cache_write_tokens(모르면 None) · output_tokens(추론 포함).
-    입력이 긴 문맥 문턱을 넘으면 요청 전체를 긴 값으로. 캐시 쓰기는 어느 것(30m · 12h)인지 몰라 비싼 12h 로 센다. 캐시 쓰기 수를 모르면
+    입력이 긴 문맥 문턱을 넘으면 요청 전체를 긴 값으로. 캐시 쓰기는 usage 가 보관을 갈라 주면(cache_write_30m_tokens · cache_write_12h_tokens
+    — gptapi.usage_numbers 가 input_tokens_details.cache_write_tokens_details 에서 줍는다) 그 값으로, 아니면 비싼 12h 로 센다. 캐시 쓰기 수를 모르면
     캐시 안 된 입력 전부를 입력 · 캐시 쓰기 값 가운데 비싼 값으로 센다(덜 세지 않게)."""
     table = prices or load_prices()
     total = _count(usage, "input_tokens")
@@ -77,16 +78,31 @@ def cost(model: str, usage: dict, *, prices: dict | None = None) -> float | None
     if rate is None:
         return None
     cached = min(_count(usage, "cached_tokens"), total)
-    write_known = isinstance(usage.get("cache_write_tokens"), (int, float)) and not isinstance(usage.get("cache_write_tokens"), bool)
+    write_known = _known(usage.get("cache_write_tokens"))      # 음수 · NaN · 무한은 모르는 것(비싼 쪽 — 1.34.2 다른 눈 검토)
     write_rate = max(rate["write_30m"], rate["write_12h"])
     fresh = total - cached
     if write_known:
         writes = min(_count(usage, "cache_write_tokens"), fresh)
-        dollars = (fresh - writes) * rate["input"] + writes * write_rate
+        dollars = (fresh - writes) * rate["input"] + _write_dollars(usage, writes, rate, write_rate)
     else:
         dollars = fresh * max(rate["input"], write_rate)
     dollars += cached * rate["cached"] + _count(usage, "output_tokens") * rate["output"]
     return dollars / 1_000_000
+
+
+def _known(value) -> bool:
+    """usage 의 수를 「안다」로 볼 수 있는가 — 유한한 0 이상 수만."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+
+
+def _write_dollars(usage: dict, writes: int, rate: dict, dearest: float) -> float:
+    """캐시 쓰기 값(1.34.2 B). 30m · 12h 수가 둘 다 있으면 그대로(공식: 둘은 겹치지 않고 합이 cache_write_tokens). 비싼 12h 를 먼저
+    채우고 남은 것을 30m 로 — 둘의 합이 총합보다 크면 싼 쪽을 덜 센다 · 합이 모자라면 나머지와 하나라도 모르면 모두 비싼 쪽으로(덜 세지 않게)."""
+    if not (_known(usage.get("cache_write_30m_tokens")) and _known(usage.get("cache_write_12h_tokens"))):
+        return writes * dearest
+    long = min(_count(usage, "cache_write_12h_tokens"), writes)
+    short = min(_count(usage, "cache_write_30m_tokens"), writes - long)
+    return long * rate["write_12h"] + short * rate["write_30m"] + (writes - long - short) * dearest
 
 
 def estimate(model: str, input_tokens: int, max_output_tokens: int, *, prices: dict | None = None) -> float | None:

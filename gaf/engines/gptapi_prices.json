@@ -4,31 +4,32 @@
   "read_on": "2026-12-08",
   "unit": "USD / 1M tokens · Standard · 전역 끝점(지역 처리 10% 더함 없음)",
   "long_context_tokens": 272000,
-  "note": "입력이 272K 토큰을 넘는 요청은 그 요청 전체를 long 값으로 센다(쪽글: 2x 입력 · 캐시 · 1.5x 출력). 캐시 쓰기는 30m · 12h 두 값 — 어느 것인지 모르면 비싼 12h 로 센다(덜 세지 않게). 모델 쪽 쪽글(models/<id>)의 문맥 · 최대 출력은 1.05M · 128K.",
+  "note": "입력이 272K 토큰을 넘는 요청은 그 요청 전체를 long 값으로 센다(쪽글: 2x 입력 · 캐시 · 1.5x 출력). 캐시 쓰기는 30m · 12h 두 값 — usage 의 input_tokens_details.cache_write_tokens_details(ttl_30m_tokens · ttl_12h_tokens)가 가르면 그대로, 없으면 비싼 12h 로 센다(덜 세지 않게). 우리 요청은 보관(prompt_cache_options.ttl)을 적지 않아 기본 30m 이다(prompt-caching 안내 「Omitting both settings preserves the default \"30m\" behavior.」 · 12-10 읽음). 모델 쪽 쪽글(models/<id>)의 문맥 · 최대 출력은 1.05M · 128K.",
+  "image_source": "https://developers.openai.com/api/docs/guides/images-vision · models/<id>(12-10 읽음) — 일곱 모델 모두 「Input modalities: text, image」(image_input) · 그림 토큰 = 32px 조각 수 × 모델 배수 · 배수는 gpt-6-astra 1.2 만 문서에 있다(image_multiplier — 없는 모델은 표의 가장 큰 배수 2.46 으로 어림한다 · gaf/engines/gptapi_image.py)",
   "audio": {
     "gpt-transcribe": {"per_minute": 0.0045, "source": "https://developers.openai.com/api/docs/models/gpt-transcribe · pricing 의 Audio > Transcription 표(「$0.0045 / minute」 · 12-08 읽음)"}
   },
   "models": {
     "gpt-6.2-astra": {"input": 8.0, "cached": 0.40, "write_30m": 10.0, "write_12h": 20.0, "output": 40.0,
                       "long": {"input": 16.0, "cached": 0.80, "write_30m": 20.0, "write_12h": 40.0, "output": 60.0},
-                      "context": 1050000, "max_output": 128000},
+                      "context": 1050000, "max_output": 128000, "image_input": true},
     "gpt-6.2-sol": {"input": 2.0, "cached": 0.10, "write_30m": 2.50, "write_12h": 5.0, "output": 10.0,
                     "long": {"input": 4.0, "cached": 0.20, "write_30m": 5.0, "write_12h": 10.0, "output": 15.0},
-                    "context": 1050000, "max_output": 128000},
+                    "context": 1050000, "max_output": 128000, "image_input": true},
     "gpt-6-astra": {"input": 10.0, "cached": 1.0, "write_30m": 12.50, "write_12h": 25.0, "output": 50.0,
                     "long": {"input": 20.0, "cached": 2.0, "write_30m": 25.0, "write_12h": 50.0, "output": 75.0},
-                    "context": 1050000, "max_output": 128000},
+                    "context": 1050000, "max_output": 128000, "image_input": true, "image_multiplier": 1.2},
     "gpt-6.1-sol": {"input": 2.0, "cached": 0.10, "write_30m": 2.50, "write_12h": 5.0, "output": 10.0,
                     "long": {"input": 4.0, "cached": 0.20, "write_30m": 5.0, "write_12h": 10.0, "output": 15.0},
-                    "context": 1050000, "max_output": 128000},
+                    "context": 1050000, "max_output": 128000, "image_input": true},
     "gpt-6.1-terra": {"input": 1.0, "cached": 0.05, "write_30m": 1.25, "write_12h": 2.50, "output": 5.0,
                       "long": {"input": 2.0, "cached": 0.10, "write_30m": 2.50, "write_12h": 5.0, "output": 7.50},
-                      "context": 1050000, "max_output": 128000},
+                      "context": 1050000, "max_output": 128000, "image_input": true},
     "gpt-6-luna": {"input": 0.10, "cached": 0.01, "write_30m": 0.125, "write_12h": 0.25, "output": 0.50,
                    "long": {"input": 0.20, "cached": 0.02, "write_30m": 0.25, "write_12h": 0.50, "output": 0.75},
-                   "context": 1050000, "max_output": 128000},
+                   "context": 1050000, "max_output": 128000, "image_input": true},
     "gpt-6-sol": {"input": 2.0, "cached": 0.20, "write_30m": 2.50, "write_12h": 5.0, "output": 10.0,
                   "long": {"input": 4.0, "cached": 0.40, "write_30m": 5.0, "write_12h": 10.0, "output": 15.0},
-                  "context": 1050000, "max_output": 128000}
+                  "context": 1050000, "max_output": 128000, "image_input": true}
   }
 }

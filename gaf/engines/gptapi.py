@@ -28,7 +28,7 @@ from typing import Any, AsyncIterator, Callable, Sequence
 
 from .. import cloudvoice, openai_spend
 from ..paths import user_dir
-from . import gptapi_tools
+from . import gptapi_image, gptapi_tools
 from .base import EFFORTS, Engine, EngineEvent, EngineSession, NotRunning, SendRefused, SessionSpec, ToolDef, failure_parts, \
     mask_secrets, session_tools, tool_label
 
@@ -66,8 +66,14 @@ def usage_numbers(raw: Any) -> dict | None:
     if not isinstance(raw, dict):
         return None
     details = raw.get("input_tokens_details") if isinstance(raw.get("input_tokens_details"), dict) else {}
-    return {"input_tokens": raw.get("input_tokens"), "cached_tokens": details.get("cached_tokens"),
-            "cache_write_tokens": details.get("cache_write_tokens"), "output_tokens": raw.get("output_tokens")}
+    numbers = {"input_tokens": raw.get("input_tokens"), "cached_tokens": details.get("cached_tokens"),
+               "cache_write_tokens": details.get("cache_write_tokens"), "output_tokens": raw.get("output_tokens")}
+    # 1.34.2 B: 캐시 쓰기를 보관별로 가른 수(GPT-5.6 이후 · 공식 prompt-caching 안내 「cache_write_tokens_details breaks writes into
+    # ttl_30m_tokens and ttl_12h_tokens … Both fields are returned, including when one is zero」 · openai 3.66.0 의 ResponseUsage 와 같은 꼴)
+    ttl = details.get("cache_write_tokens_details")
+    if isinstance(ttl, dict):
+        numbers.update(cache_write_30m_tokens=ttl.get("ttl_30m_tokens"), cache_write_12h_tokens=ttl.get("ttl_12h_tokens"))
+    return numbers
 
 
 def _int(value: Any) -> int:
@@ -101,15 +107,14 @@ class Meter:
         self.last_input: int | None = None       # 마지막 모델 부름의 입력 토큰(문맥 크기)
         self.last_output: int | None = None
         self.last_compact: dict | None = None    # 마지막 압축 부름의 usage
+        self.images = 0                          # 마지막 모델 부름에 실린 그림 수(대화에 쌓인 것 — 실행기의 상한)
         self._open: dict[str, tuple[str, str]] = {}      # 표 → (모델, 길)
         self._unsettled: list[tuple[str, float | None]] = []
 
     async def begin(self, path: str, body: bytes) -> tuple[str | None, dict | None]:
         """→ (표, None) · 보내지 않을 때 (None, 지어 돌려줄 오류 본문)."""
-        try:
-            data = json.loads(body or b"{}")
-        except ValueError:
-            data = {}
+        # 그림이 든 대화는 본문이 수십 MB 다 — 큰 본문은 지휘자의 이벤트 루프 밖에서 푼다(1.34.2 다른 눈 검토)
+        data = await asyncio.to_thread(parse_body, body) if len(body or b"") > BIG_BODY else parse_body(body)
         if self.allow is not None and not self.allow():
             return None, refusal(WORDS["gate"], code=GATE_CODE)
         if self.stopped:
@@ -120,7 +125,17 @@ class Meter:
             return None, refusal(openai_spend.UNKNOWN_PRICE)
         cap = data.get("max_output_tokens")
         cap = cap if isinstance(cap, int) and not isinstance(cap, bool) and cap > 0 else row.get("max_output", MAX_OUTPUT)
-        tokens = min(math.ceil(len(body) / TOKEN_BYTES), int(row.get("context", 10**7)))
+        # 1.34.2: 그림(data URL)은 base64 글자 수가 아니라 문서의 조각 셈으로 어림한다 — 글자 수로 세면 800x800 한 장이 수십만 토큰으로 잡혀
+        # 장부가 터무니없이 막았다. 크기를 모르는 그림은 거절 상한(3만 조각)으로 · 배수를 모르는 모델은 표의 가장 큰 배수로(덜 세지 않게)
+        urls = gptapi_image.data_urls(data)
+        pictures = 0
+        if urls:
+            rate = gptapi_image.multiplier(row)
+            pictures = await asyncio.to_thread(lambda: sum(gptapi_image.url_tokens(url, rate) for url in urls))
+        if not path.endswith("/compact"):
+            self.images = len(urls)
+        text_bytes = max(0, len(body) - sum(len(url) for url in urls))
+        tokens = min(math.ceil(text_bytes / TOKEN_BYTES) + pictures, int(row.get("context", 10**7)))
         usd = openai_spend.estimate(model, tokens, cap, prices=self.prices)
         await asyncio.to_thread(self._retry_unsettled)
         ticket = uuid.uuid4().hex
@@ -384,6 +399,7 @@ def load_sdk() -> SimpleNamespace:
     agents.set_tracing_disabled(True)
     return SimpleNamespace(Agent=agents.Agent, Runner=agents.Runner, RunConfig=agents.RunConfig, ModelSettings=agents.ModelSettings,
                            FunctionTool=agents.FunctionTool, SQLiteSession=agents.SQLiteSession, Model=OpenAIResponsesModel,
+                           ToolOutputText=agents.ToolOutputText, ToolOutputImage=agents.ToolOutputImage,
                            Compaction=OpenAIResponsesCompactionSession, Reasoning=Reasoning, AsyncOpenAI=AsyncOpenAI, httpx=httpx2)
 
 
@@ -397,6 +413,78 @@ class ApiRefused(Exception):
     def __init__(self, why: str, message: str):
         super().__init__(message)
         self.why = why
+
+
+BIG_BODY = 1024 * 1024                  # 이보다 큰 요청 본문은 스레드에서 푼다
+
+
+def parse_body(body: bytes | None) -> Any:
+    try:
+        return json.loads(body or b"{}")
+    except ValueError:
+        return {}
+
+
+def image_refusal(exc: BaseException) -> str | None:
+    """API 가 그림 때문에 요청을 거절했으면 그 까닭(사람 말) · 아니면 None. 400 이고 오류 글에 image 가 있거나, 413(본문이 너무 큼 — 그림이
+    키운다). 문맥 넘침(context_length_exceeded)은 글에 image 가 끼어도 그림 탓으로 보지 않는다(1.34.2 재검토 C)."""
+    status = getattr(exc, "status_code", None)
+    if status not in (400, 413):
+        return None
+    body = getattr(exc, "body", None)
+    body = body if isinstance(body, dict) else {}
+    words = " ".join(str(part or "") for part in (getattr(exc, "code", None), body.get("code"), body.get("param"), body.get("message"), exc)).lower()
+    if "context_length_exceeded" in words or (status == 400 and "image" not in words):
+        return None
+    return mask_secrets(str(body.get("message") or exc))[:300]
+
+
+class HistoryLost(Exception):
+    """그림을 글로 바꿔 다시 쓰다 실패했고 옛 기록도 되돌려 넣지 못했다."""
+
+
+async def settle(awaitable: Any) -> Any:
+    """대화 기록 고치기는 끝까지 — 부른 쪽이 취소돼도 고치기를 마친 뒤 취소를 올린다(SDK 의 await_session_mutation 과 같은 꼴).
+    비우기 → 넣기 사이에서 끊겨 기록이 빈 채로 남지 않게."""
+    task = asyncio.ensure_future(awaitable)
+    cancelled: asyncio.CancelledError | None = None
+    while not task.done():
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError as exc:
+            cancelled = cancelled or exc
+    if cancelled is not None:
+        if not task.cancelled():
+            task.exception()                                          # 꺼내 두어 「꺼내지 않은 오류」가 남지 않게
+        raise cancelled
+    return task.result()
+
+
+SNAPSHOT_ROWS = 1_000_000_000                                         # 한 번에 바꾸는 길은 대화 전체를 읽는다(complete 일 때만 쓴다)
+
+
+def drop_images(items: list, why: str) -> tuple[list, int]:
+    """대화 항목 속 그림(input_image) → 「그림을 보내지 못했다: <까닭>」 글. → (바꾼 항목들 · 바꾼 그림 수)."""
+    count = 0
+
+    def parts(value: Any) -> Any:
+        nonlocal count
+        if not isinstance(value, list):
+            return value
+        out = []
+        for part in value:
+            if isinstance(part, dict) and part.get("type") == "input_image":
+                count += 1
+                out.append({"type": "input_text", "text": f"그림을 보내지 못했다: {why}"})
+            else:
+                out.append(part)
+        return out
+    fixed = []
+    for item in items:
+        if isinstance(item, dict):
+            item = {key: parts(value) if key in ("output", "content") else value for key, value in item.items()}
+        fixed.append(item)
+    return fixed, count
 
 
 def classify(exc: BaseException) -> tuple[str | None, str]:
@@ -470,6 +558,7 @@ class GptApiSession(EngineSession):
         self._client: Any = None
         self._history: Any = None
         self._agent: Any = None
+        self._runner: gptapi_tools.Runner | None = None
         self._result: Any = None
         self._lock = asyncio.Lock()
         self._pending: list[dict] = []
@@ -477,6 +566,7 @@ class GptApiSession(EngineSession):
         self._refused: tuple[str, str] | None = None
         self._resumed = False
         self._interrupted = False
+        self.forgot_by: str | None = None                  # 그림을 글로 바꾼 길(snapshot · rewrite) — 탐침이 SDK 의 한 번에 바꾸는 길을 탔는지 본다
 
     # ------------------------------------------------------------ 열기
     async def open(self) -> None:
@@ -513,7 +603,9 @@ class GptApiSession(EngineSession):
         sdk, spec = self._sdk, self.spec
         start = Path(spec.write_dirs[0]) if spec.write_dirs else Path(spec.cwd)
         runner = gptapi_tools.Runner(gate=spec.gate, cwd=start, env=gptapi_tools.child_env(spec.env),
+                                     pictures=self.prices["models"][self.model].get("image_input") is True, crowd=lambda: self.meter.images,
                                      **{k: v for k, v in (("spawn", self.options.spawn), ("search", self.options.search)) if v})
+        self._runner = runner
         denied = set(spec.deny_tools)
         tools = []
         for name in gptapi_tools.NAMES:
@@ -546,6 +638,8 @@ class GptApiSession(EngineSession):
             else:
                 ok, text = await runner.run(name, args)
             self._outcomes[str(getattr(ctx, "tool_call_id", ""))] = ok
+            if isinstance(text, gptapi_tools.Picture):         # 1.34.2: 글 한 줄 + 그림(Agents SDK 의 구조화된 도구 결과)
+                return [self._sdk.ToolOutputText(text=str(text)), self._sdk.ToolOutputImage(image_url=text.url, detail=text.detail)]
             return text
         return invoke
 
@@ -611,12 +705,15 @@ class GptApiSession(EngineSession):
                 yield EngineEvent("error", {"message": why})
                 return
             self.meter.turn = Tally()
+            if self._runner is not None:
+                self._runner.opened = 0                       # 한 턴에 여는 그림 상한은 턴마다
             texts: list[str] = []
             final: str | None = None
             failure: tuple[str | None, str] | None = None
             items = self._pending + self._input(text, images)
             self._pending = []
             self.turn_sent = True
+            retried: bool | str = False
             while items is not None:
                 result = self._sdk.Runner.run_streamed(
                     self._agent, items, session=self._history, max_turns=MAX_TURNS,
@@ -635,11 +732,24 @@ class GptApiSession(EngineSession):
                         result.cancel()
                     raise
                 except Exception as exc:  # noqa: BLE001
-                    failure = classify(exc)
+                    refused = None if retried else image_refusal(exc)
+                    forgot, lost = 0, ""
+                    if refused is not None:
+                        try:
+                            forgot = await self._forget_images(refused)
+                        except HistoryLost as gone:
+                            lost = str(gone)
+                    if forgot:
+                        retried = True                            # 그림을 글로 바꿔 그림 없이 한 번 더(한 번만)
+                    else:
+                        why, message = classify(exc)
+                        failure = (why, f"{message} — {lost}" if lost else message)
                 finally:
                     self._result = None
                 items = None
-                if failure is None and not self._interrupted and self._pending:
+                if retried is True and failure is None and not self._interrupted:
+                    items, retried = [], "done"                   # 새 글 없이 — 대화가 이미 다 들고 있다 · 멈췄으면 다시 보내지 않는다(재검토 A)
+                elif failure is None and not self._interrupted and self._pending:
                     items, self._pending = self._pending, []      # 끝 무렵에 넣은 글 — 같은 턴에서 이어 받는다(잃지 않게)
             if failure is not None:
                 why, message = failure
@@ -658,6 +768,60 @@ class GptApiSession(EngineSession):
                 "stop": "interrupted" if self._interrupted else "completed",
                 "wall_ms": int((time.monotonic() - started) * 1000),
             })
+
+    async def _forget_images(self, why: str) -> int:
+        """API 가 그림 든 요청을 거절했다(1.34.2 다른 눈 검토 8) — 대화(SQLite)에 남은 그림이 다음 요청마다 다시 실려 같은 거절을 되풀이하면
+        그 역할은 새 세션 전까지 막힌다. 그림을 「그림을 보내지 못했다: <까닭>」 글로 바꿔 둔다(역할도 그 까닭을 본다). → 바꾼 그림 수
+        (0 이면 기록은 그대로 · 보통 오류). 되돌려 넣기까지 실패하면 HistoryLost.
+
+        먼저 SDK 압축이 쓰는 한 트랜잭션 길(SQLiteSession._get_compaction_snapshot → replace_suffix: 지금 줄이 읽은 것과 같은가 → 지우기 →
+        넣기 → commit · 다르면 되돌림)로 바꾼다(재검토 B). 밑줄 길이라 SDK 가 바뀌면 없을 수 있다 — 없거나 None · False 면 감싼 비우기 →
+        넣기 · 넣기가 실패하면 옛 항목을 다시 넣는다."""
+        history = self._history
+        snap = getattr(history, "_get_compaction_snapshot", None)
+        if callable(snap):
+            try:
+                snapshot = await snap(SNAPSHOT_ROWS)
+            except Exception:  # noqa: BLE001 — 읽지 못하면 아래 길로
+                snapshot = None
+            if snapshot is not None and getattr(snapshot, "complete", False):
+                fixed, count = drop_images(list(snapshot.items), why)
+                if not count:
+                    return 0
+                try:
+                    if await settle(snapshot.replace_suffix(0, fixed)):
+                        self.forgot_by = "snapshot"
+                        return count
+                except Exception:  # noqa: BLE001 — 한 트랜잭션이라 되돌려졌다(기록 그대로)
+                    return 0
+        try:
+            items = list(await history.get_items())
+        except Exception:  # noqa: BLE001
+            return 0
+        fixed, count = drop_images(items, why)
+        if not count or not await settle(self._rewrite(items, fixed)):
+            return 0
+        self.forgot_by = "rewrite"
+        return count
+
+    async def _rewrite(self, old: list, new: list) -> bool:
+        """비우고 새 항목을 넣는다. 넣기가 실패하면 비우고 옛 항목을 되돌려 넣는다(→ False). 그것도 실패하면 HistoryLost."""
+        history = self._history
+        try:
+            await history.clear_session()
+        except Exception:  # noqa: BLE001 — 비우기는 한 번의 지우기라 실패면 그대로다
+            return False
+        try:
+            await history.add_items(new)
+            return True
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            await history.clear_session()                       # 도중까지 들어간 줄을 비우고
+            await history.add_items(old)
+            return False
+        except Exception as exc:  # noqa: BLE001
+            raise HistoryLost("대화 기록을 잃었다 — 그림을 글로 바꿔 다시 쓰다 실패했고 옛 기록도 되돌리지 못했다. 이 역할은 앞 대화를 기억하지 못한다") from exc
 
     def _events(self, event: Any, texts: list[str]) -> list[EngineEvent]:
         if getattr(event, "type", None) != "run_item_stream_event":
@@ -685,7 +849,7 @@ class GptApiSession(EngineSession):
         if name == "tool_output":
             call_id = str(field_of(raw, "call_id") or "")
             output = getattr(item, "output", None)
-            text = output if isinstance(output, str) else str(field_of(raw, "output") or "")
+            text = output_text(output if output is not None else field_of(raw, "output"))
             if self._outcomes.pop(call_id, False):
                 return [EngineEvent("tool_result", {"id": call_id, "ok": True, "excerpt": short(text, 300)})]
             masked, line = failure_parts(text, 300)
@@ -766,6 +930,15 @@ def part_text(part: Any) -> str:
     if kind == "refusal":
         return str(field_of(part, "refusal") or "")
     return ""
+
+
+def output_text(value: Any) -> str:
+    """도구 결과 → 화면 · 사건의 글. 구조화된 결과(글 + 그림)는 글 조각만 잇는다 — 그림의 base64 를 화면 · 사건 기록에 싣지 않는다."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (list, tuple)):
+        return "\n".join(str(field_of(part, "text") or "") for part in value if field_of(part, "type") in ("text", "input_text"))
+    return "" if value is None else str(value)
 
 
 def short(text: str, limit: int) -> str:

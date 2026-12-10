@@ -100,7 +100,7 @@ video,audio{display:block;width:100%;max-width:100%;min-width:0}video{max-height
 @keyframes live-dots{0%,80%,100%{opacity:.35}40%{opacity:1}}
 @media(prefers-reduced-motion:reduce){.live-dots i{animation:none}}
 .dock{padding:6px 0 calc(12px + env(safe-area-inset-bottom))}
-#decisions{max-height:46dvh;overflow:auto;margin-bottom:8px;border-top:1px solid transparent;border-bottom:1px solid transparent}#decisions.more-above{border-top-color:var(--edge)}#decisions.more-below{border-bottom-color:var(--edge)}.decision-body{display:grid;gap:12px;min-width:0;margin:0 -14px -14px;padding:0 14px 14px}.decision-body>*{min-width:0}.decision-head{position:sticky;top:0;z-index:2;background:var(--card);margin:-14px -14px -8px;padding:14px 14px 8px;border-radius:13px 13px 0 0}.decision-head.stuck{box-shadow:0 1px 0 var(--edge)}.decision-foot{position:sticky;bottom:0;z-index:1;display:grid;gap:8px;background:var(--card);margin:-8px -14px -14px;padding:8px 14px 14px;border-radius:0 0 13px 13px}.decision-foot>*{min-width:0}.decision-foot.stuck{box-shadow:0 -1px 0 var(--edge)}.decision-card:focus-within .decision-foot.stuck::before{display:none}.decision-foot.stuck::before{content:'아래에 더 있어요 · 밀어서 보기';content:'아래에 더 있어요 · 밀어서 보기' / '';position:absolute;left:0;right:0;bottom:100%;padding:18px 14px 2px;text-align:center;font-size:calc(12px*var(--u));color:var(--muted);background:linear-gradient(rgba(30,32,34,0),var(--card) 75%);pointer-events:none}
+#decisions{max-height:46dvh;overflow:auto;margin-bottom:8px;border-top:1px solid transparent;border-bottom:1px solid transparent}#decisions.more-above{border-top-color:var(--edge)}#decisions.more-below{border-bottom-color:var(--edge)}.decision-body{display:grid;gap:12px;min-width:0;margin:0 -14px -14px;padding:0 14px 14px}.decision-body>*{min-width:0}.decision-head{position:sticky;top:0;z-index:2;background:var(--card);margin:-14px -14px -8px;padding:14px 14px 8px;border-radius:13px 13px 0 0}.decision-head.stuck{box-shadow:0 1px 0 var(--edge)}.decision-foot{position:sticky;bottom:0;z-index:1;display:grid;gap:8px;background:var(--card);margin:-8px -14px -14px;padding:8px 14px 14px;border-radius:0 0 13px 13px}.decision-foot>*{min-width:0}.decision-foot.stuck{box-shadow:0 -1px 0 var(--edge)}.decision-card:focus-within .decision-foot.stuck::before{display:none}.decision-card.last-shown{margin-bottom:0}.decision-card.cramped .decision-head{position:static}.decision-card.cramped .decision-foot .age{display:none}.decision-foot.stuck::before{content:'아래에 더 있어요 · 밀어서 보기';content:'아래에 더 있어요 · 밀어서 보기' / '';position:absolute;left:0;right:0;bottom:100%;padding:18px 14px 2px;text-align:center;font-size:calc(12px*var(--u));color:var(--muted);background:linear-gradient(rgba(30,32,34,0),var(--card) 75%);pointer-events:none}
 .decision-card{border:1px solid #6B5320;border-radius:14px;padding:14px;background:var(--card);display:grid;gap:12px;margin-bottom:8px}
 .question{display:grid;gap:8px}.question p{white-space:pre-wrap;overflow-wrap:anywhere}.question input{width:100%}
 .options{display:flex;flex-wrap:wrap;gap:8px}.option{text-align:left;display:flex;flex-direction:column;gap:2px;flex:1 1 150px;min-height:44px}.option[aria-pressed=true]{border-color:var(--need);background:#2A2114}
@@ -1281,9 +1281,25 @@ function markDecisions() {
   const box = $('decisions');
   if (!markDecisions.watching) {                                       // 처음 한 번 — 상자를 밀거나 크기가 바뀌면 다시 잰다
     markDecisions.watching = true; box.addEventListener('scroll', markDecisions, {passive:true});
-    box.addEventListener('focusin', event => { placeFocus(event.target); if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => placeFocus(event.target)); });
-    if (window.ResizeObserver) {                                       // 키보드가 올라와 상자가 줄면 쓰던 칸을 다시 보이는 자리로
-      const watch = new ResizeObserver(() => { markDecisions(); placeFocus(document.activeElement); });
+    // 누르는 동안(누름 ~ 뗌)은 카드 꼴을 바꾸지 않는다 — 누르는 순간 상자가 밀리거나 걸린 시간 줄이 생기면 떼는 자리가 단추 밖이라 click 이
+    // 공통 조상으로 가 첫 번 누름이 안 먹었다(1.34.2 화면 재검토 11 — Safari 는 누른 단추가 포커스를 받지 않아 칸이 relatedTarget 없이 흐려진다)
+    document.addEventListener('pointerdown', () => { markDecisions.pressed = true; }, true);
+    for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, () => { markDecisions.pressed = false; }, true);
+    box.addEventListener('focusin', event => {
+      afterPress(() => { placeFocus(event.target); if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => placeFocus(event.target)); });
+    });
+    box.addEventListener('focusout', event => {                       // 카드 밖으로 나갈 때만 푼다 — 칸 → 답하기는 같은 카드라 단추가 움직이지 않는다
+      const card = event.target.closest ? event.target.closest('.decision-card') : null;
+      if (!card || (event.relatedTarget && card.contains(event.relatedTarget))) return;
+      afterPress(() => setTimeout(() => { if (!card.contains(document.activeElement)) card.classList.remove('cramped'); }, 0));   // click 이 간 뒤에
+    });
+    if (window.ResizeObserver) {
+      // 키보드가 올라와 상자가 줄면 쓰던 칸을 다시 보이는 자리로 — 상자 높이가 바뀐 때만. 목록만 바뀐 것(걸린 시간 줄 · 새 카드 · 오류 글)에
+      // 칸 자리로 되돌리면 사람이 밀어 둔 자리를 빼앗는다(1.34.2 재확인)
+      const watch = new ResizeObserver(() => {
+        markDecisions();
+        if (box.clientHeight !== markDecisions.height) { markDecisions.height = box.clientHeight; placeFocus(document.activeElement); }
+      });
       watch.observe(box); watch.observe($('decision-list'));
     }
   }
@@ -1291,7 +1307,11 @@ function markDecisions() {
   const frame = box.getBoundingClientRect();
   box.classList.toggle('more-above', box.scrollTop > 1);
   box.classList.toggle('more-below', box.scrollTop + box.clientHeight < box.scrollHeight - 1);
-  for (const card of box.querySelectorAll('.decision-card')) {
+  const cards = [...box.querySelectorAll('.decision-card')], last = cards.filter(card => !card.hidden).pop();
+  for (const card of cards) {
+    // 보이는 마지막 카드는 아래 여백이 없다 — 있으면 붙은 끝 줄의 자리와 맨 끝까지 민 자리가 달라, 답하기에 포커스가 가며 Chrome 이 단추의
+    // 제자리까지 밀 때 단추가 튄다(역할 화면에서는 뒤쪽 카드가 숨어 :last-child 가 보이는 마지막이 아니다 — 1.34.2 화면 재검토 12)
+    if (card.classList) card.classList.toggle('last-shown', card === last);
     const whole = card.getBoundingClientRect(), body = card.querySelector('.decision-body'), head = card.querySelector('.decision-head');
     if (card.foot && body) card.foot.classList.toggle('stuck', !card.hidden && body.getBoundingClientRect().top < frame.bottom && whole.bottom > frame.bottom + 1);
     if (head) head.classList.toggle('stuck', !card.hidden && whole.top < frame.top - 1 && whole.bottom > frame.top);
@@ -1299,11 +1319,30 @@ function markDecisions() {
 }
 // 1.34.1 다른 눈 검토 A(12-10): 포커스 받은 칸(직접 쓰기 · 보기)이 붙은 머리 · 끝 줄 밑에 숨지 않게 — 상자의 scroll-padding 을 그 카드의 머리 ·
 // 끝 줄 높이로 두고(포커스 · 키보드가 미는 자리), 그래도 가려 있으면 상자를 민다. 끝 줄 안의 칸(거절 까닭)은 끝 줄과 같이 붙어 있다
+// 누르는 중이면 뗀 뒤(click 이 간 뒤)에 · 아니면 바로
+function afterPress(work) {
+  if (!markDecisions.pressed) return work();
+  let done = false;
+  const go = () => {
+    if (done) return;
+    done = true;
+    for (const type of ['pointerup', 'pointercancel']) document.removeEventListener(type, go, true);
+    setTimeout(work, 0);
+  };
+  for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, go, true);
+}
+// 1.34.2 재확인: 상자가 머리 + 끝 줄 + 칸보다 작으면(키보드로 약 170px 아래) 그 카드는 머리를 붙이지 않고 걸린 시간 줄을 숨긴다(cramped) — 몸의
+// 글 칸(물음 카드의 직접 쓰기)에 포커스가 있을 때만 · 승인 카드의 글 칸은 끝 줄 안이라 걸리지 않는다
 function placeFocus(target) {
   const box = $('decisions'), card = target && target.closest ? target.closest('.decision-card') : null;
   if (!card || box.hidden || !box.contains(card)) return;
-  const head = card.querySelector('.decision-head'), top = head ? head.offsetHeight : 0;
-  const bottom = card.foot && !card.foot.contains(target) ? card.foot.offsetHeight : 0;
+  const head = card.querySelector('.decision-head'), inFoot = !!(card.foot && card.foot.contains(target));
+  if (!inFoot && target.matches && target.matches('input, textarea')) {
+    card.classList.remove('cramped');                                  // 다 보인 꼴로 잰다
+    card.classList.toggle('cramped', box.clientHeight < (head ? head.offsetHeight : 0) + (card.foot ? card.foot.offsetHeight : 0) + target.offsetHeight);
+  }
+  const top = head && !card.classList.contains('cramped') ? head.offsetHeight : 0;
+  const bottom = card.foot && !inFoot ? card.foot.offsetHeight : 0;
   box.style.scrollPaddingTop = top + 'px'; box.style.scrollPaddingBottom = bottom + 'px';
   if (!bottom) return;
   const frame = box.getBoundingClientRect(), rect = target.getBoundingClientRect();

@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 from .. import envclean, jobs, scope
-from . import gptapi_grep
+from . import gptapi_grep, gptapi_image
 
 NAMES = ("PowerShell", "Read", "Write", "Edit", "Grep", "Glob")
 SHELL_TIMEOUT = 600                 # 셸 한 번의 기본 상한(초)
@@ -268,16 +268,37 @@ def _int(value, default: int) -> int:
         return default
 
 
+class _NotPicture(Exception):
+    """머리만 그림인 글 파일 — Read 가 글 길로 되돌린다(1.34.2 다른 눈 검토)."""
+
+
+class Picture(str):
+    """Read 가 그림을 연 결과(1.34.2) — 글(경로 · 꼴 · 크기 한 줄)이면서 보낼 그림(url · detail)을 든다. 엔진이 SDK 의 구조화된 출력
+    (ToolOutputText + ToolOutputImage)으로 바꾼다 · call() 처럼 글만 쓰는 쪽에는 그 한 줄이다."""
+
+    url: str
+    detail: str
+
+    def __new__(cls, text: str, url: str, detail: str):
+        made = super().__new__(cls, text)
+        made.url, made.detail = url, detail
+        return made
+
+
 @dataclass
 class Runner:
     """한 세션의 실행기. gate(이름, 값, cwd=) → (들임, 까닭) 는 지휘자의 문 · cwd 는 셸의 시작 폴더(역할의 첫 쓰기 폴더) 이자 상대 경로의
-    기준 · env 는 자식 환경(child_env) · spawn 은 셸을 돌리는 손(jobs.run_capture) · search 는 뒤지기 자식을 돌리는 손."""
+    기준 · env 는 자식 환경(child_env) · spawn 은 셸을 돌리는 손(jobs.run_capture) · search 는 뒤지기 자식을 돌리는 손 · pictures 는 모델이
+    그림 입력을 받는가(값표 image_input) · crowd 는 대화에 쌓인 그림 수(엔진의 장부가 센다) · opened 는 이 턴에 연 그림 수(엔진이 턴마다 0)."""
 
     gate: Gate | None
     cwd: Path
     env: dict
     spawn: Callable = jobs.run_capture
     search: Callable = field(default=jobs.run_capture)
+    pictures: bool = False
+    crowd: Callable[[], int] | None = None
+    opened: int = 0
 
     async def call(self, name: str, args: dict) -> str:
         """도구 하나 → 모델에게 돌려줄 글. 돌지 않은 까닭도 글로 돌려준다(일을 죽이지 않는다)."""
@@ -399,14 +420,25 @@ class Runner:
         if not os.path.isfile(resolved):
             raise _Stop(f"파일이 없다: {resolved}")
         size = os.path.getsize(resolved)
-        if size > READ_BYTES:
-            raise _Stop(f"파일이 너무 크다({size}바이트) — Grep 으로 찾은 줄만 본다")
         self._same(joined, resolved)
         self._single_name(resolved, "읽지")               # 다른 이름이 막힌 곳(접근 값 · 지시문)에 걸려 있을 수 있다
         with open(resolved, "rb") as stream:
-            data = stream.read(READ_BYTES + 1)
+            head = stream.read(16)
+            picture = gptapi_image.kind(head)            # 1.34.2: 그림은 머리로 본다(확장자가 아니라)
+            limit = gptapi_image.FILE_BYTES if picture else READ_BYTES
+            if size > limit:
+                if picture:
+                    raise _Stop(f"그림 파일이 너무 크다({size:,}바이트 · 상한 {limit:,}바이트) — 줄인 그림을 따로 만들어 읽는다: {resolved}")
+                raise _Stop(f"파일이 너무 크다({size}바이트) — Grep 으로 찾은 줄만 본다")
+            data = head + stream.read(limit + 1 - len(head))
+        if picture:
+            try:
+                return await self._picture(resolved, data, picture)
+            except _NotPicture:                                   # 그림 머리로 시작하는 글 파일(GIF89a 로 시작하는 메모 · RIFF…WEBP) — 글로 읽는다
+                if size > READ_BYTES:
+                    raise _Stop(f"파일이 너무 크다({size}바이트) — Grep 으로 찾은 줄만 본다") from None
         if _utf16(data) is None and b"\0" in data[:8192]:
-            raise _Stop(f"이진 파일이라 읽지 않는다: {resolved}")
+            raise _Stop(f"글이 아닌 이진 파일이라 읽지 않는다: {resolved} — Read 로 볼 수 있는 것은 글과 그림({gptapi_image.KINDS_WORDS})뿐이다")
         lines = _lines(_text_of(data))
         if not lines:
             return "(빈 파일)"
@@ -429,6 +461,31 @@ class Runner:
         elif start > 1 or end < len(lines):
             body += f"\n({len(lines)}줄 가운데 {start}~{end}줄)"
         return body
+
+    async def _picture(self, resolved: str, data: bytes, kind: str) -> Picture:
+        """그림을 모델에게 보인다(1.34.2 · 12-10 GPT 역할이 PNG 7개를 「이진 파일」로 못 봤다). 문은 글과 같다(위 _read). 줄이고 바꾸는 일은
+        풀 스레드에서(큰 그림을 푸는 동안 지휘자의 이벤트 루프를 잡지 않게)."""
+        if not self.pictures:
+            raise _Stop(f"이 모델은 그림 입력을 받지 않는다(값표 image_input) — 그림을 보이지 못했다: {resolved}")
+        if self.opened >= gptapi_image.TURN_IMAGES:
+            raise _Stop(f"이 턴에 그림을 {self.opened}장 열었다(상한 {gptapi_image.TURN_IMAGES}장) — 그림은 대화에 남아 왕복마다 다시 가 "
+                        f"값이 든다. 꼭 볼 것만 다음 턴에 연다: {resolved}")
+        crowded = self.crowd() if self.crowd is not None else 0
+        if crowded >= gptapi_image.CONTEXT_IMAGES:
+            raise _Stop(f"대화에 그림이 {crowded}장 쌓였다(상한 {gptapi_image.CONTEXT_IMAGES}장 · 요청 하나는 512MB 안) — 대화를 압축하거나 "
+                        f"새 대화에서 연다: {resolved}")
+        try:
+            shown = await asyncio.get_running_loop().run_in_executor(_POOL, gptapi_image.prepare, data, kind)
+        except gptapi_image.Unreadable as refused:
+            # 머리가 글자(GIF89a · RIFF…WEBP)인 꼴만 — PNG · JPEG 머리(\x89 · \xff)는 글 파일의 첫 바이트가 될 수 없다. 그림은 첫 8KB 안에 NUL 이
+            # 있다(GIF 크기 · RIFF 길이) — 없으면 그 머리로 시작하는 글 파일이다
+            if kind in ("gif", "webp") and b"\0" not in data[:8192]:
+                raise _NotPicture() from None
+            raise _Stop(f"{refused}: {resolved}") from None
+        except gptapi_image.Refused as refused:
+            raise _Stop(f"{refused}: {resolved}") from None
+        self.opened += 1
+        return Picture(gptapi_image.describe(self._shown(resolved), shown), shown.url, gptapi_image.DETAIL)
 
     async def _write(self, args: dict) -> str:
         content = args.get("content")
@@ -635,7 +692,7 @@ SCHEMAS = {
                    "쓰기 범위 밖에 쓰거나 커밋 · 푸시하는 명령은 문이 막는다.",
                    _schema({"command": ("string", "돌릴 PowerShell 글"),
                             "timeout_seconds": ("integer", f"상한(초) · 없으면 {SHELL_TIMEOUT} · 최대 {SHELL_TIMEOUT_MAX}")}, ("command",))),
-    "Read": ("파일을 줄 번호와 함께 읽는다.",
+    "Read": ("파일을 줄 번호와 함께 읽는다. 그림(PNG · JPEG · WEBP · GIF)은 그림으로 보인다(큰 그림은 줄여서 · 한 턴에 12장까지).",
              _schema({"file_path": ("string", "프로젝트 폴더 기준 상대 경로나 절대 경로"),
                       "offset": ("integer", "첫 줄 번호(1부터)"), "limit": ("integer", f"줄 수(없으면 {READ_LINES})")}, ("file_path",))),
     "Write": ("파일을 통째로 쓴다(없으면 만든다 · 있으면 덮는다).",
