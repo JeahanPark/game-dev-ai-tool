@@ -233,7 +233,12 @@ class FakeSession(EngineSession):
                             else:
                                 denials += 1
                         elif command == "!ask":
-                            questions = [{"question": argument}]
+                            # 「!ask 물음 | 보기 :: 설명 | 보기」 — 보기가 붙은 카드(1.34.1 화면 탐침 · 지휘자의 막힘 카드와 같은 꼴)
+                            asked, *choices = [part.strip() for part in argument.split(" | ")]
+                            questions = [{"question": asked}]
+                            if choices:
+                                questions[0]["options"] = [dict(zip(("label", "description"), (*(bit.strip() for bit in choice.split(" :: ", 1)),)))
+                                                           for choice in choices]
                             response = await self.spec.asker(questions) if self.spec.asker else None
                             if response is None:
                                 ok, excerpt = False, "묻지 못함"
