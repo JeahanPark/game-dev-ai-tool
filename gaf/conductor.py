@@ -409,6 +409,14 @@ def _settles_wiki_recipient(method):
     return settled
 
 
+_LOST_WHEN = re.compile(r"[(]\d{2}-\d{2} \d{2}:\d{2}[)]$")
+
+
+def _lost_text(item: str) -> str:
+    """사라진 청 한 줄 — 1.36.0 까지 남긴 꼴(때가 없다)은 지어낸 시각 없이 「전에」로 보인다."""
+    return item if _LOST_WHEN.search(item) else item + "(전에)"
+
+
 def _kept_texts(saved: Any, current: list[str]) -> list[str]:
     """state.json 에 남긴 알림 글을 되살린다. 같은 프로세스에서 껐다 켜면 기억에도 같은 글이 있다 — 겹치지 않게 잇는다."""
     kept = [text for text in saved if isinstance(text, str) and 0 < len(text) <= 4000] if isinstance(saved, list) else []
@@ -1115,11 +1123,13 @@ class _Outcome:
     limit_refused: bool = False                # 12-03 전수 조사 Q1: 이 턴 안에 한도 거절(rejected) 사건이 왔다
     api_refused: bool = False                  # 1.31.0: API 키로 연 세션을 API 가 거절했거나(api_refused 사건) 키로 열리지 않았다
     compacted: bool = False                    # 이 턴 안에서 엔진이 대화를 압축했다(12-03 전수 조사 L2)
+    cost_upper: bool = False                   # 1.36.1: 값이 윗값이다 — 다시 연 세션의 첫 값을 엔진이 가리지 못했다(앞 프로세스의 값이 섞였을 수 있다)
 
     def absorb(self, other: "_Outcome") -> None:
         """다른 턴의 비용 · 턴 수 · 시간을 더한다. 뒷정리 턴의 한도 멈춤(유료 신호로 끊은 것 포함 — 12-09 다른 눈 검토 N2)도 잃지 않는다."""
         self.turns += other.turns
         self.cost_usd += other.cost_usd
+        self.cost_upper = self.cost_upper or other.cost_upper
         self.seconds += other.seconds
         for key, value in other.usage.items():
             self.usage[key] = self.usage.get(key, 0) + value
@@ -7340,10 +7350,13 @@ class Conductor(rea_host.ReaHost):
             # 청하면 사람은 까닭을 모른 채 승인 카드를 다시 받는다(11-23 사용자 「야라고만 했는데 … 커밋할 곳을 찾는다고」).
             self._lead_memo.append("지휘자가 다시 떠서 승인을 기다리던 청(" + ", ".join(discarded) + ")이 사라졌다 — 스스로 다시 청하지 않는다. "
                                    "무엇이 사라졌는지 사람에게 알리고, 사람이 하라고 하면 다시 청한다.")
-            self._lost_actions = (self._lost_actions + discarded)[-KEPT_TEXTS:]
+            # 1.36.1: 사라진 때를 같이 남긴다 — 사람이 지울 때까지 켤 때마다 다시 뜨는 알림이라, 때가 없으면 전에 사라진 것이 방금 일처럼
+            # 보였다(12-10). 총괄에게 남기는 글은 이번에 사라진 것뿐이라 그대로다
+            when = datetime.fromtimestamp(self.clock()).strftime("%m-%d %H:%M")
+            self._lost_actions = (self._lost_actions + [f"{item}({when})" for item in discarded])[-KEPT_TEXTS:]
         if self._lost_actions:
-            self._notice(LOST_NOTICE, "warn", "프로그램을 다시 켜며 승인을 기다리던 청이 사라졌어요: " + ", ".join(self._lost_actions)
-                         + ". 필요하면 총괄에게 다시 청하라고 하세요")
+            self._notice(LOST_NOTICE, "warn", "프로그램을 다시 켜며 승인을 기다리던 청이 사라졌어요: "
+                         + ", ".join(_lost_text(item) for item in self._lost_actions) + ". 필요하면 총괄에게 다시 청하라고 하세요")
 
     @staticmethod
     def _action_view(action):
@@ -9109,7 +9122,8 @@ class Conductor(rea_host.ReaHost):
             # 엔진이 준 값을 「줄인 대화」의 크기라고 밝혀 적는다(지금 문맥인 것처럼 적지 않는다 — 11-27 다른 눈의 검수).
             # 12-03 전수 조사 E13: 압축 호출 자체의 사용량 · 비용 · 시간도 싣는다(엔진이 모르면 null)
             self.store.emit("session.compacted", role=w.name, pre_tokens=before, post_tokens=after, context_tokens=now,
-                            usage=result.get("usage"), cost_usd=result.get("cost_usd"), seconds=result.get("seconds"))
+                            usage=result.get("usage"), cost_usd=result.get("cost_usd"), seconds=result.get("seconds"),
+                            **({"cost_upper": True} if result.get("cost_upper") else {}))
             # Claude · Codex 의 compact() 는 압축 알림을 안에서 소비하고 결과만 준다. _on_event 와 겹치지 않는다.
             self._record_compaction(w, "roll", w.task_id)       # 12-03 전수 조사 L3: 일 끝 지휘자 압축 · 그 일 번호
             known = type(now) in (int, float)
@@ -9744,10 +9758,12 @@ class Conductor(rea_host.ReaHost):
         if expect:
             lines += ["결과물(끝난 뒤 지휘자가 있는지 확인한다): " + ", ".join(expect), EXPECT_UNCHANGED]
         if check:
-            # 12-03 전수 조사 K10: 잘린 명령을 그대로 돌려 보지 않게 잘렸다고 적는다
+            # 1.36.1: 검사 명령은 역할이 통과시켜야 할 기준이라 맡기기가 받는 상한(JOB_COMMAND_MAX)까지 글자 그대로 싣는다(12-10 겪은 것:
+            # 300자에서 잘라 「일의 기록에 있다」고 했으나 역할은 .gaf/tasks 도 `gaf result` 도 못 본다). 넘치는 것은 맡기기가 받지 않는다 —
+            # 그래도 넘치면(옛 기록) 12-03 전수 조사 K10 대로 잘렸다고 적고, 갈 수 있는 길(맡긴 이에게 묻기)을 적는다
             lines += ["검사: 네가 끝냈다고 답하면 지휘자가 이 명령을 돌려 본다 — "
                       "통과(종료 코드 0)할 때까지 고친다: "
-                      + _cut(check, 300, f"전문은 일 {task_id}의 기록에 있다 — 잘린 글을 그대로 돌리지 않는다")]
+                      + _cut(check, JOB_COMMAND_MAX, "잘린 글을 그대로 돌리지 않고 맡긴 이에게 SendMessage 로 전문을 묻는다")]
         if review:
             lines += [f"검토: 네가 끝냈다고 답할 때마다 {' · '.join(review)}이 결과물을 처음 보는 눈으로 검토한다 — "
                       "채택되지 않으면 까닭이 오고, 그것을 고쳐 다음 후보를 낸다."
@@ -10627,7 +10643,7 @@ class Conductor(rea_host.ReaHost):
         # 턴 하나의 값(총괄의 턴도 여기서만 남는다)
         self.store.emit("turn", role=w.name, task=w.task_id, ok=bool(out.got_result and out.ok and not out.error),
                         turns=out.turns, cost_usd=round(out.cost_usd, 6), usage=dict(out.usage),
-                        seconds=round(out.seconds, 1))
+                        seconds=round(out.seconds, 1), **({"cost_upper": True} if out.cost_upper else {}))
         self._talk(w, "end", ok=bool(out.got_result and out.ok and not out.error), seconds=round(out.seconds, 1),
                    error=out.error or None, task=w.task_id or None)
         self._touch()
@@ -10831,6 +10847,7 @@ class Conductor(rea_host.ReaHost):
             out.stop = str(data.get("stop") or "")
             out.turns += int(data.get("turns") or 0)
             out.cost_usd += float(data.get("cost_usd") or 0.0)
+            out.cost_upper = out.cost_upper or bool(data.get("cost_upper"))
             for key, value in (data.get("usage") or {}).items():
                 if type(value) in (int, float):
                     out.usage[key] = out.usage.get(key, 0) + value
@@ -12544,6 +12561,10 @@ class Conductor(rea_host.ReaHost):
                       cost_usd=round(out.cost_usd, 6), usage=dict(out.usage), outside=outside,
                       wrote=list(dict.fromkeys([*out.wrote, *record.get("observed_wrote", [])]))[:50],
                       session=(w.session_id or "")[:8], seconds=round(out.seconds, 1))
+        if out.cost_upper:
+            record["cost_upper"] = True             # 1.36.1: 윗값이라고 밝힌다(_Outcome.cost_upper)
+        else:
+            record.pop("cost_upper", None)
         self.store.write_task(record)
         if record.get("review"):
             await asyncio.to_thread(self._prune_reviews)
@@ -12554,6 +12575,7 @@ class Conductor(rea_host.ReaHost):
         self.store.emit("task.finished", role=w.name, task=record["id"], status=status, summary=_brief(text, 200),
                         turns=out.turns, cost_usd=round(out.cost_usd, 6), usage=dict(out.usage),
                         seconds=round(out.seconds, 1), outside=outside, wrote=record["wrote"],
+                        **({"cost_upper": True} if out.cost_upper else {}),
                         **({"changes_seconds": slow} if slow >= CHANGES_SLOW else {}))
         self._poke()
         self._after_finished(record["id"])
@@ -12845,7 +12867,8 @@ class Conductor(rea_host.ReaHost):
         self.store.emit("task.finished", role=record.get("role"), task=record.get("id"), status=status,
                         summary=_brief(text, 200), turns=record.get("turns") or 0,
                         cost_usd=record.get("cost_usd") or 0.0, usage=record.get("usage") or {}, seconds=0,
-                        outside=record.get("outside") or [], wrote=record.get("wrote") or [])
+                        outside=record.get("outside") or [], wrote=record.get("wrote") or [],
+                        **({"cost_upper": True} if record.get("cost_upper") else {}))
         self._after_finished(record["id"])
         w = self._workers.get(str(record.get("role")))
         if w is not None:

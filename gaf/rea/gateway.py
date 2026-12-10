@@ -12,6 +12,7 @@ import os
 import posixpath
 import re
 import sys
+import tempfile
 import urllib.parse
 from pathlib import Path
 from typing import Any
@@ -813,10 +814,13 @@ def _save(name: str, body: str, work: Path, suffix: str) -> Path:
             number += 1
     else:
         raise OSError("결과에 붙일 번호를 잡지 못했다")
-    temp = folder / f".{final.name}.{os.getpid()}.tmp"
+    # 1.36.1: 임시 이름은 없을 때만 만든다(mkstemp 는 O_EXCL · 덧붙인 난수) — 미리 알 수 있던 이름(`.<번호>-<도구>.<pid>.tmp`)에 바깥
+    # 파일의 하드 링크를 두면 결과가 그 파일에 쓰였다
+    handle, name = tempfile.mkstemp(prefix=f".{final.name}.{os.getpid()}.", suffix=".tmp", dir=folder)
+    temp = Path(name)
     try:
-        with open(temp, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(body)
+        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(body)
         os.replace(temp, final)
     except BaseException:
         for leftover in (temp, final):

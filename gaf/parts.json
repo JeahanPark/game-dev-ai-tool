@@ -10,7 +10,7 @@
       "license": "MIT(부품) · Claude Code · Claude 사용은 Anthropic 약관과 각자의 구독",
       "requirements": ["requirements-claude.txt", "requirements.txt"],
       "check": [{"type": "pypi", "package": "claude-agent-sdk"}],
-      "tests": ["tests/test_doctor.py", "tests/test_claude_engine.py", "probes/engine_live.py", "probes/compact_live.py", "probes/lead_live.py"]
+      "tests": ["tests/test_doctor.py", "tests/test_claude_engine.py", "probes/claude_sdk_raw_path.py", "probes/engine_live.py", "probes/compact_live.py", "probes/lead_live.py"]
     },
     {
       "id": "openai-codex", "group": "A", "name": "Codex SDK(+ 딸린 Codex CLI)", "kind": "pypi",

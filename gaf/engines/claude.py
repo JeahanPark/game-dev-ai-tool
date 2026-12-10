@@ -20,7 +20,9 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import importlib
 import json
+import math
 import mimetypes
 import os
 import time
@@ -54,6 +56,11 @@ API_KEY_REFUSALS = ("invalid api key", "your apikeyhelper script is failing",
                     "your organization has disabled api key authentication", "your anthropic_api_key belongs to a disabled organization")
 # 사람이 보낸 것으로 치는 턴의 출처(ResultMessage.origin.kind)
 OWN_ORIGINS = (None, "human")
+# 1.36.1: 결과마다 CLI 가 싣는 「앞 결과 뒤로 이 프로세스가 센 모델 호출」(모델별 쓰임 · 값). 묶인 CLI 2.1.337 의 설명: 「Sum it over a
+# conversation's results instead of subtracting modelUsage totals: within a conversation each call is stated on at most one result,
+# whatever a resume or a kill does to modelUsage … Nothing is carried from one process to the next」 · stream-json 실행이면 늘 싣는다
+# (pvl() → trackUsageSinceLastResult). SDK 0.2.190 의 parse_message 는 이 칸을 버린다 — ClaudeSession._messages 가 날것에서 붙인다
+SINCE_LAST = "model_usage_since_last_result"
 _EOF = object()
 _DONE = object()
 # CLI 가 쉰다는 상태 값(session_state_changed.state). None 은 그 알림을 한 번도 못 받은 것이다(알림이 없는 CLI)
@@ -175,6 +182,8 @@ def merge_results(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "duration_ms": sum(int(row.get("duration_ms") or 0) for row in rows),
         "stop": rows[-1].get("stop"),
         "denials": sum(int(row.get("denials") or 0) for row in rows),
+        # 1.36.1 다른 눈의 검토 R1: 하나라도 윗값이면 합친 값도 윗값이다(그 값이 더해져 있다)
+        **({"cost_upper": True} if any(row.get("cost_upper") for row in rows) else {}),
     }
 
 
@@ -192,6 +201,29 @@ def result_text(content: Any) -> str:
     return "\n".join(p for p in parts if p)
 
 
+def since_last_cost(value: Any) -> float | None:
+    """결과의 SINCE_LAST 칸(모델별 쓰임)의 값(costUSD) 합 — 그 결과가 맡은 호출만의 값이다. {} 는 「센 것이 없다」(0). 칸이 없거나 꼴이
+    틀리면 None(가릴 수 없다)."""
+    if not isinstance(value, dict):
+        return None
+    total = 0.0
+    for usage in value.values():
+        cost = usage.get("costUSD") if isinstance(usage, dict) else None
+        if type(cost) not in (int, float) or not math.isfinite(cost) or cost < 0:
+            return None
+        total += cost
+    return total
+
+
+def _raw_parser(sdk: Any) -> Any:
+    """SDK 의 날것 → 메시지 바꾸개(claude_agent_sdk._internal.message_parser.parse_message) — 없으면 None."""
+    parser = getattr(getattr(sdk, "_internal", None), "message_parser", None)
+    if parser is None and getattr(sdk, "__path__", None):            # 진짜 패키지면 불러 본다(가짜 모듈은 부르지 않는다)
+        with contextlib.suppress(ImportError):
+            parser = importlib.import_module(sdk.__name__ + "._internal.message_parser")
+    return getattr(parser, "parse_message", None)
+
+
 class ClaudeSession(EngineSession):
     def __init__(self, spec: SessionSpec, options: ClaudeEngineOptions) -> None:
         self.spec = spec
@@ -203,7 +235,8 @@ class ClaudeSession(EngineSession):
         self._queue: asyncio.Queue[Any] = asyncio.Queue()
         self._reader: asyncio.Task[None] | None = None
         self._lock = asyncio.Lock()
-        self._cost_seen = 0.0
+        self._cost_seen = 0.0                  # 이 프로세스(클라이언트)가 준 누적 값의 가장 큰 것 — SINCE_LAST 가 없는 결과의 차분 기준
+        self._results_seen = 0                 # 이 프로세스에서 받은 결과 수(다시 연 프로세스의 첫 결과를 가린다)
         self._stderr: list[str] = []
         self._resumed = bool(spec.resume)
         self._state: str | None = None         # CLI 의 상태(running · requires_action · idle) · 알림을 못 받았으면 None
@@ -378,7 +411,7 @@ class ClaudeSession(EngineSession):
     # ------------------------------------------------------------------ 읽기
     async def _read_loop(self) -> None:
         try:
-            async for message in self._client.receive_messages():
+            async for message in self._messages():
                 await self._queue.put(message)
         except asyncio.CancelledError:
             raise
@@ -386,6 +419,25 @@ class ClaudeSession(EngineSession):
             await self._queue.put(exc)
         finally:
             await self._queue.put(_EOF)
+
+    async def _messages(self) -> AsyncIterator[Any]:
+        """SDK 의 메시지를 읽는다. 1.36.1: SDK(0.2.190)의 receive_messages 와 같은 길(_query 의 날것 → parse_message)로 읽되, SDK 가
+        버리는 결과의 SINCE_LAST 칸을 결과 객체에 붙인다(그 칸을 이미 싣는 SDK 면 그대로). 그 길이 없는 SDK 면 receive_messages 그대로 —
+        그때 다시 연 첫 결과의 값은 윗값으로 밝힌다(_convert)."""
+        query = getattr(self._client, "_query", None)
+        parse = _raw_parser(self._sdk)
+        if query is None or parse is None or not hasattr(query, "receive_messages"):
+            async for message in self._client.receive_messages():
+                yield message
+            return
+        async for data in query.receive_messages():
+            message = parse(data)
+            if message is None:
+                continue
+            if isinstance(data, dict) and SINCE_LAST in data and getattr(message, SINCE_LAST, None) is None:
+                with contextlib.suppress(AttributeError, TypeError):
+                    setattr(message, SINCE_LAST, data[SINCE_LAST])
+            yield message
 
     def _api_refusal(self, message: Any) -> str | None:
         """assistant 메시지가 API 의 거절이면 그 갈래(credits · auth) — 아니면 None. CLI 가 만든 거절 메시지(Ws())에는 늘 error 가
@@ -487,9 +539,20 @@ class ClaudeSession(EngineSession):
                             out.append(EngineEvent("tool_result", {"id": block.tool_use_id, "ok": True, "excerpt": _short(text, 300)}))
             return out
         if isinstance(message, sdk.ResultMessage):
-            total = float(message.total_cost_usd or 0.0)      # 한 클라이언트 안에서는 누적값이다
-            cost = max(0.0, total - self._cost_seen)
+            # 1.36.1: total_cost_usd 는 누적이고, 다시 연(resume) 세션이면 앞 프로세스들의 누적을 대화 기록에서 되살려 이어 준다(12-11 겪은
+            # 값: 첫 턴에 $9.830634 · 그 턴만은 $0.090766). 한 결과의 값은 CLI 가 결과마다 싣는 SINCE_LAST 칸의 합이다(프로세스 사이로
+            # 넘기지 않아 다시 열어도 · 지휘자를 다시 켜도 그 결과의 값만이다). 그 칸이 없으면(옛 CLI) 한 프로세스 안의 누적 차 — 다시 연
+            # 프로세스의 첫 결과는 되살렸는지 가릴 수 없어 엔진이 준 값을 그대로 적고 윗값(cost_upper)이라고 밝힌다(적게 적지 않는다)
+            total = float(message.total_cost_usd or 0.0)
+            if not math.isfinite(total):
+                total = 0.0
+            cost = since_last_cost(getattr(message, SINCE_LAST, None))
+            upper = False
+            if cost is None:
+                cost = max(0.0, total - self._cost_seen)
+                upper = self._resumed and self._results_seen == 0 and cost > 0
             self._cost_seen = max(self._cost_seen, total)
+            self._results_seen += 1
             usage = message.usage or {}
             out.append(EngineEvent("result", {
                 "ok": (not message.is_error) and message.subtype == "success",
@@ -502,6 +565,7 @@ class ClaudeSession(EngineSession):
                 "duration_ms": message.duration_ms,
                 "stop": message.terminal_reason or message.subtype,
                 "denials": len(message.permission_denials or []),
+                **({"cost_upper": True} if upper else {}),
             }))
             return out
         return out
@@ -681,7 +745,8 @@ class ClaudeSession(EngineSession):
         # 차분에도 안 잡혔다. 모르면 None
         wall = spent.get("wall_ms")
         return {**result, "usage": spent.get("usage"), "cost_usd": spent.get("cost_usd"),
-                "seconds": round(wall / 1000, 1) if type(wall) in (int, float) else None}
+                "seconds": round(wall / 1000, 1) if type(wall) in (int, float) else None,
+                **({"cost_upper": True} if spent.get("cost_upper") else {})}
 
     async def send(self, text: str, images: Sequence[Path] = ()) -> None:
         """도는 덩이에 글을 더 넣는다 — 같은 입력 줄에 글을 하나 더 쓴다. CLI 는 다음 도구 차례에 그 글을 붙이고, 도구 차례가 더 없으면

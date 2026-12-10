@@ -21,6 +21,8 @@
   peer_hold    {"from_name", "cause"}             밖의 세션이 보낸 글이 보류됨
   note         {"what", ...}                      그 밖에 적어 둘 것(예: 밖에서 온 턴)
   result       {"ok", "text", "turns", "cost_usd", "usage", "duration_ms", "stop", "denials"}   한 턴의 끝
+                                                  1.36.1: 엔진이 그 턴의 값을 가리지 못해 받은 값을 그대로 적은 윗값이면
+                                                  "cost_upper": True 도(다시 연 Claude 세션의 첫 결과 — compact() 의 결과도 같다)
   error        {"message"}                        턴이 끝까지 못 감(이 뒤에 result 는 오지 않는다)
 """
 from __future__ import annotations

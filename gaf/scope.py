@@ -1177,6 +1177,7 @@ _WRITE_COMMANDS = set(_WRITE_ALIASES) | set(_WRITE_ALIASES.values()) | {
     # 12-03 전수 조사 G13: 목적지가 명령 글에 드러나는 흔한 쓰기
     "export-csv", "export-clixml", "start-transcript", "start-bitstransfer", "git", "tar", "unzip", "sort", "shuf",
     "find",                                        # 12-03 두 번째 검토 덤: -delete · -exec 쓰는 명령 · -fprint
+    "mklink", "fsutil",                            # 1.36.1: cmd 의 링크 만들기 · `fsutil hardlink create`
 }
 # 12-03 전수 조사 G2: 명령 글을 넘겨 돌리는 셸 · 식 — 그 글을 다시 본다
 _SHELL_MODES = {"bash": "bash", "sh": "bash", "zsh": "bash", "dash": "bash", "ksh": "bash", "mksh": "bash", "ash": "bash",
@@ -1184,9 +1185,59 @@ _SHELL_MODES = {"bash": "bash", "sh": "bash", "zsh": "bash", "dash": "bash", "ks
 _RUNNERS = {"iex", "invoke-expression", "eval", "start-process", "saps", "start", "env", "xargs", "exec", "nohup", "time",
             "timeout", "command", "builtin", "nice", "stdbuf", "sudo", "doas", "winpty", "gaf",
             "chronic", "unbuffer", "setsid", "ionice", "taskset", "chrt", "flock", "watch", "trap"}    # 12-03 두 번째 검토 덤
+# 1.36.1: 빌드 도구의 「결과가 쓰이는 자리」 긴 선택지(이름이 결과 자리를 뜻하는 것 · tsc · vite 의 --outDir · esbuild 의 --outfile · cargo 의
+# --target-dir · pyinstaller 의 --distpath · npm pack 의 --pack-destination …). 명령 이름과 상관없이 보되 값이 경로 꼴일 때만 쓰기 대상으로
+# 본다(`--output json` 같은 낱말 값은 건드리지 않는다). 짧은 `-o` 는 도구마다 뜻이 달라 넣지 않는다(받기 · 압축의 것은 그 명령의 표가 본다).
+# 12-10 겪은 것: `npx vite build --outDir ../../../<이름> --emptyOutDir` 가 문을 지나 드라이브 뿌리에 썼다
+_OUTPUT_OPTIONS = frozenset({
+    "--outdir", "--out-dir", "--outfile", "--out-file", "--output", "--output-dir", "--output-directory", "--output-file",
+    "--output-path", "--dist", "--dist-dir", "--distpath", "--target-dir", "--dest", "--dest-dir", "--destination",
+    "--pack-destination", "--build-path", "--build-dir", "--workpath", "--wheel-dir",
+})
+_REMOTE_VALUE = re.compile(r"[A-Za-z][\w+.-]*://|[\w.-]+@[\w.-]+:")     # 주소(s3:// · https://) · 원격 자리(user@host:)
+_PATH_SHAPED = re.compile(r"[\\/]|[.~]|[A-Za-z]:")             # 구분자가 있거나 . · .. · ~ · 드라이브로 시작
+# 1.36.1 다른 눈의 검토 D3: `키=값,…` 꼴(docker · buildx 의 `--output type=local,dest=…`)은 통째로 경로가 아니다 — `dest=` 의 값만 본다.
+# 둘째 검토 E: 조각 가운데 `type=` · `dest=` 로 시작하는 것이 있을 때만 그 꼴이다(아니면 값 전체가 경로 — `--outDir a=b/../../x`)
+_KV_KEYS = ("type=", "dest=")
+# 1.36.1 다른 눈의 검토 D3: 제 표가 있는 명령(받기 · git)의 그 선택지는 그 표의 기준으로만 본다(`curl --output-dir` 아래의 `--output` ·
+# `git -C` 아래의 `--output=` 을 지금 폴더에서 한 번 더 풀어 헛막았다). git 의 `--output` 은 git 표가 `-C` 기준으로 본다 — 1.36.0 과 같다
+_OWN_OUTPUT = frozenset({"curl", "wget", "git"})
+
+
+def _path_shaped(value: str) -> bool:
+    if not value or _REMOTE_VALUE.match(value):
+        return False
+    return bool(re.search(r"[\\/]", value)) or bool(_PATH_SHAPED.match(value))
+
+
+def _output_targets(words) -> list[str]:
+    """명령 낱말에서 결과 자리 선택지(_OUTPUT_OPTIONS)의 경로 꼴 값 — `--outDir=값` · `--outDir 값` 둘 다."""
+    found, index = [], 1
+    while index < len(words):
+        word = words[index]
+        index += 1
+        if not word.startswith("--"):
+            continue
+        name, mark, value = word.partition("=")
+        if name.lower() not in _OUTPUT_OPTIONS:
+            continue
+        if not mark:
+            if index >= len(words) or words[index].startswith("-") or words[index] == _COMMA:
+                continue                                   # 값이 없다(다음이 선택지)
+            value = words[index]
+            index += 1
+        # 둘째 검토 A: bash 는 따옴표 · 역슬래시 속 쉼표를 표시 글자로 넘긴다 — 그것으로도 나누고, 키는 표시를 되돌려 본다
+        parts = re.split("[,%s]" % ",".translate(_MARK), value)
+        if any(part.translate(_UNMARK).lower().startswith(_KV_KEYS) for part in parts):
+            found += [part[5:] for part in parts if part.translate(_UNMARK)[:5].lower() == "dest=" and _path_shaped(part[5:])]
+        elif _path_shaped(value):
+            found.append(value)
+    return found
+
+
 _WRITE_HINT = re.compile(
     r"[>\\`'\"]|(?<![\w.-])(?:" + "|".join(sorted(_WRITE_COMMANDS | set(_SHELL_MODES) | _RUNNERS | {"popd", "pop-location"}))
-    + r")(?:\.exe)?(?![\w.-])", re.IGNORECASE)
+    + r")(?:\.exe)?(?![\w.-])|--(?:" + "|".join(sorted(name[2:] for name in _OUTPUT_OPTIONS)) + r")(?![\w-])", re.IGNORECASE)
 _WRITE_CHARS, _WRITE_WORDS, _WRITE_SEGMENTS, _WRITE_TARGETS = 65536, 4096, 256, 256
 SHELL_WRITE_LIMIT_REASON = "셸 쓰기 검사 한도를 넘었다 — 범위 밖 쓰기가 남을 수 있으니 명령을 나눠 다시 부른다"
 HEREDOC_REASON = ("여기 글(<<표 · @' '@)의 끝 표시 줄을 찾지 못했다 — 범위 밖 쓰기가 가려질 수 있으니 끝 표시를 줄 맨 앞에 "
@@ -2115,8 +2166,83 @@ def _stack_words(words, mode) -> bool:
                                 and "stackname".startswith(re.split(r"[:=]", word[1:], maxsplit=1)[0].lower()) for word in args)
 
 
-def _write_targets(words, mode="ps", ps5=False):
-    """12-02: 옮기기는 원본도 쓰기다. 복사 · 압축 · 링크는 목적지만 본다."""
+# 1.36.1: 링크는 만드는 자리만이 아니라 가리키는 곳도 쓰기다 — 범위 안 이름으로 범위 밖을 가리키면 그 이름으로 범위 밖을 쓰게 된다.
+# 정션 · 심볼릭 링크는 다음 쓰기에서 문이 진짜 자리로 풀지만 같은 글 안의 쓰기는 판정 때 아직 없고, 하드 링크는 이름으로 가를 수 없다.
+_LINK_ITEM_TYPES = ("symboliclink", "junction", "hardlink")
+_MKLINK_SWITCH = re.compile(r"/{1,2}([dhj])", re.IGNORECASE)
+
+
+def _parent(word: str) -> str:
+    """경로 낱말의 폴더(없으면 지금 폴더) — 심볼릭 링크의 상대 대상은 링크가 놓인 폴더에서 풀린다."""
+    cut = max(word.rstrip("/" + chr(92)).rfind("/"), word.rstrip("/" + chr(92)).rfind(chr(92)))
+    return word[:cut] if cut > 0 else "."
+
+
+def _link_ends(links, sources, symbolic, here=True, ends=None, slash_folder=False):
+    """링크가 가리키는 곳 — 하드 링크 · 정션은 지금 폴더에서, 심볼릭 링크의 상대 경로는 링크 자리(이름이 폴더면 그 안)에서 푼다.
+    ends 를 주면 거기에도 더한다(거절 글이 「가리키는 곳」이라고 알린다)."""
+    found = [source for source in sources if here or _rooted(source)]
+    if symbolic:
+        # 둘째 검토 F: ln 의 링크 자리가 `/` · `\` 로 끝나면 폴더다 — 그 안에서만 푼다. 셋째 검토 M: ln 에만(slash_folder) —
+        # Windows 는 끝이 `\` 인 폴더 심볼릭 링크 이름을 받으니 mklink · New-Item 은 끝 빗금을 떼고 링크의 윗 폴더에서도 푼다
+        found += [_joined(folder, source) for source in sources if not _rooted(source)
+                  for link in links for folder in ((link,) if slash_folder and link.endswith(("/", chr(92)))
+                                                   else (_parent(link), link.rstrip("/" + chr(92)) or link))]
+    if ends is not None:
+        ends += found
+    return found
+
+
+def _mklink_targets(words, ends=None):
+    """cmd 의 `mklink [/D | /H | /J] 링크 대상` — `cmd //c mklink //J`(Git Bash 가 `//` 를 `/` 로 넘긴다)도 같다."""
+    switches, places = set(), []
+    for word in words:
+        found = _MKLINK_SWITCH.fullmatch(word)
+        if found:
+            switches.add(found.group(1).lower())
+        else:
+            places.append(word)
+    links, sources = places[:1], places[1:2]
+    symbolic = not switches & {"h", "j"}                 # 심볼릭 링크(/D · 선택지 없음)의 상대 대상은 링크 자리에서만 풀린다
+    return links + _link_ends(links, sources, symbolic, here=not symbolic, ends=ends)
+
+
+def _fsutil_targets(words):
+    """`fsutil hardlink create 새이름 있는파일` — 둘 다(있는 파일은 새 이름으로 쓰게 된다). 다른 하위 명령은 보지 않는다."""
+    if [word.lower() for word in words[:2]] == ["hardlink", "create"]:
+        return list(words[2:4])
+    return []
+
+
+def _makes_parents(words, mode) -> bool:
+    """1.36.1 다른 눈의 검토 D2: 폴더를 만들며 윗 폴더까지 만드는 명령인가 — bash 의 `mkdir -p` · `--parents`, PowerShell 의 mkdir ·
+    md · `New-Item -ItemType Directory`, cmd 의 mkdir · md. bash 의 `-p` 없는 mkdir 과 보통 쓰기(`echo x > a/b/c.txt`)는 아니다."""
+    name = _command_name(words[0])
+    cmd = _WRITE_ALIASES.get(name, name)
+    if cmd == "mkdir":
+        if mode != "bash":
+            return True
+        _, named = _write_arguments(words[1:], cmd, mode, unix=True)
+        return name == "mkdir" and any(key in named for key in ("-p", "--parents"))
+    if cmd == "new-item" and mode == "ps":
+        _, named = _write_arguments(words[1:], cmd, mode)
+        return any(kind and "directory".startswith(kind.lower()) for kind in named.get("-itemtype", []))
+    return False
+
+
+def _ancestors(full: str) -> list[str]:
+    """정리된 전체 경로(`/` 꼴)의 윗 폴더들."""
+    found = []
+    cut = full.rstrip("/").rfind("/")
+    while cut > 0:
+        full = full[:cut]
+        found.append(full)
+        cut = full.rfind("/")
+    return found
+
+
+def _write_targets(words, mode="ps", ps5=False, ends=None):
+    """12-02: 옮기기는 원본도 쓰기다. 복사 · 압축 · 링크는 목적지만 본다. 1.36.1: ends 를 주면 링크가 가리키는 곳을 거기에 더한다."""
     name = _command_name(words[0])
     if name not in _WRITE_COMMANDS:
         return "write", []
@@ -2126,6 +2252,10 @@ def _write_targets(words, mode="ps", ps5=False):
         return "write", special(words[1:])
     if cmd == "find":
         return "write", _find_targets(words[1:])
+    if cmd == "mklink":
+        return "write", _mklink_targets(words[1:], ends)
+    if cmd == "fsutil":
+        return "write", _fsutil_targets(words[1:])
     if cmd in ("curl", "wget"):
         # 12-03 교차 검토 R4: PowerShell 5.1 의 맨 이름은 Invoke-WebRequest 의 별칭이다(`wget.exe` · 경로를 붙이면 진짜 프로그램)
         # 12-03 두 번째 검토 R4: 별칭으로 보는 것은 5.1 이라고 알 때만이다(모르면 진짜 curl · wget — 7 에는 그 별칭이 없다)
@@ -2153,7 +2283,13 @@ def _write_targets(words, mode="ps", ps5=False):
         names = [value for key in _NEW_ITEM_NAMES for value in named.get(key, [])]
         parents = paths + positions
         joined = [_joined(parent or ".", value) for parent in (parents or ["."]) for value in names]
-        return "write", parents + joined + [value for value in names if _rooted(value)]
+        made = parents + joined + [value for value in names if _rooted(value)]
+        # 1.36.1: 링크 꼴(-ItemType SymbolicLink · Junction · HardLink — 앞 글자만 적어도 된다)의 -Value(-Target)는 가리키는 곳이다
+        kinds = [value.lower() for value in named.get("-itemtype", [])]
+        link = next((name for kind in kinds if kind for name in _LINK_ITEM_TYPES if name.startswith(kind)), None)
+        if link and not any(name.startswith(kind) for kind in kinds if kind for name in ("directory", "file")):
+            made += _link_ends(made, named.get("-value", []), symbolic=link == "symboliclink", ends=ends)
+        return "write", made
     if cmd in ("remove-item", "mkdir", "touch", "truncate"):
         return "write", paths + positions
     if cmd in ("tee", "tee-object"):
@@ -2164,7 +2300,17 @@ def _write_targets(words, mode="ps", ps5=False):
         sources = paths or (args[0] if args else [])
         target = dest or (args[0] if paths and args else args[1] if not paths and len(args) > 1 else ["."])
         return "write", (sources if cmd == "move-item" else []) + target
-    if cmd in ("copy-item", "move-item", "expand-archive", "compress-archive", "ln", "install"):
+    if cmd == "ln":
+        # 1.36.1: 가리키는 곳(`ln [-s] 대상… 링크`)도 쓰기다 — 인자 하나뿐이면(`ln -s 대상`) 지금 폴더에 같은 이름으로 만든다(다른 눈의
+        # 검토 ③ — 진짜 Git Bash 로 잼). `-r` · `--relative` 면 심볼릭 링크의 대상도 지금 폴더 기준이다
+        if not dest and len(positions) == 1:
+            links, sources = ["./" + re.split(r"[\\/]", positions[0].rstrip("/" + chr(92)))[-1]], positions
+        else:
+            links = dest or (args[-1] if args else [])
+            sources = positions if dest else [value for group in args[:-1] for value in group]
+        symbolic = any(key in named for key in ("-s", "--symbolic")) and not any(key in named for key in ("-r", "--relative"))
+        return "write", links + _link_ends(links, sources, symbolic, here=not symbolic, ends=ends, slash_folder=True)
+    if cmd in ("copy-item", "move-item", "expand-archive", "compress-archive", "install"):
         target = dest or (args[-1] if args else [])
         if cmd == "move-item":
             target = paths + (positions if dest else [value for group in args[:-1] for value in group]) + target
@@ -3241,9 +3387,10 @@ class _Writes:
     goto · call 과 폴더 옮기기가 한 글에 든 것, 자리가 16번 안에 다 모이지 않는 되풀이(G2-2), 갈래 · 하위 셸 · 함수 몸 안에서 만든
     함수(G2-3), 모르는 자리(_LOST)에서 푸는 상대 경로. ps5 는 PowerShell 이 5.1 인지 안다는 뜻이다(R4)."""
 
-    def __init__(self, base: Path, look=None, ps5=False):
+    def __init__(self, base: Path, look=None, ps5=False, stay=True):
         self.base, self.anchor = base, (Path(base.anchor).as_posix() if base.anchor else None)
         self.seen, self.resolved, self.counted, self.active = set(), {}, {}, set()
+        self.made, self.ends, self.stay = set(), set(), stay     # 1.36.1 다른 눈의 검토 D2 · ④
         self.segments = self.targets = self.work = self.calls = self.loops = self.inside = self.nest = 0
         self.look, self.ps5, self.jumped, self.frames = look, ps5, False, []
 
@@ -3533,7 +3680,11 @@ class _Writes:
                     yield from self.text(text, inner_mode, _fresh(inner if same is not None else [_LOST]), depth + 1, ps5)
                 finally:
                     self.inside -= 1
-        action, arguments = _write_targets(words, mode, self.ps5) if words else ("write", [])
+        ends = []                                          # 1.36.1 다른 눈의 검토 ④: 링크가 가리키는 곳(거절 글에 쓴다)
+        action, arguments = _write_targets(words, mode, self.ps5, ends) if words else ("write", [])
+        parented = list(arguments) if action == "write" and words and _makes_parents(words, mode) else []
+        if words and action == "write" and _WRITE_ALIASES.get(_command_name(words[0]), _command_name(words[0])) not in _OWN_OUTPUT:
+            arguments = list(arguments) + _output_targets(words)     # 1.36.1: 빌드 도구의 결과 자리(_OUTPUT_OPTIONS)
         pairs = [(target, before) for target in outer] + [(target, inner) for target in (arguments if action == "write" else [])]
         if mode == "bash":
             pairs = [(branch, bases) for target, bases in pairs for branch in _brace_all(target)]    # 12-03 교차 검토 G12
@@ -3546,7 +3697,26 @@ class _Writes:
             for full in self.places(target, bases, mode):
                 if full not in self.seen:
                     self.seen.add(full)
+                    if target in ends:
+                        self.ends.add(full)
                     yield full
+        for target in parented:                            # 1.36.1 다른 눈의 검토 D2: 윗 폴더까지 만드는 명령 — 그 윗 폴더도 이 글이 만든다
+            for branch in (_brace_all(target) if mode == "bash" else [target]):
+                # 둘째 검토 C: 상대 대상은 그것을 푼 바탕 폴더 자신과 그 윗 폴더를 뺀 윗 폴더만(mkdir 은 지금 폴더를 만들지 않는다 —
+                # 옮긴 길에서만 있다고 친 바탕이 다른 갈래 · 뒤 명령의 「만든 자리」로 새지 않게 · 셋째 검토 N: `..` 로 바탕 밖을 거쳐
+                # 내려간 길의 폴더는 mkdir -p 가 만든다). 절대 경로 대상은 윗 폴더 전부.
+                # 총괄 K: 그 바탕이 있다고 아는 자리(may_stay 와 같은 기준 — 앞에서 쓴 자리 · 만든 자리 · 훅 때 있는 폴더)일 때만 —
+                # 없는 폴더로 옮긴 길에서만 있다고 친 바탕 아래도 새지 않게
+                if _rooted(branch.translate(_UNMARK)):
+                    for full in self.places(branch, inner, mode):
+                        self.made.update(_ancestors(full))
+                    continue
+                for base in inner:
+                    if base == _LOST or not (base in self.seen or base in self.made or os.path.isdir(base)):
+                        continue
+                    above = {base.rstrip("/"), *_ancestors(base)}
+                    for full in self.places(branch, [base], mode):
+                        self.made.update(place for place in _ancestors(full) if place not in above)
         moved = self.move(action, arguments, words, mode, state) if chdir is None else None
         if moved is not None and (self.jumped or any(frame[0] for frame in self.frames)):
             # 12-03 GPT 마지막 확인 ①: 제어 넘김(throw · return · break · continue · goto · call :라벨) 뒤의 폴더 변화는 모른다 —
@@ -3590,7 +3760,10 @@ class _Writes:
             if mode == "bash" and name in ("true", ":"):
                 return _Flow([state])                      # `while true` 는 break 로만 나간다(false 는 모르는 것으로 둔다 — 몸의 쓰기도 본다)
         if moved is not None:                              # cd 가 되면 옮긴 자리, 안 되면 제자리(그 길은 `||` 뒤 · else 에서만 본다)
-            return _Flow([{**moved, "failed": False}], [{**state, "failed": True}])
+            # 1.36.1: 옮길 폴더가 훅 때 없고 이 글이 앞에서 만든 것도 아니면 옮기지 못할 수 있다 — 다음 명령(`;` · 줄바꿈 — PowerShell 도
+            # 실패해도 잇는다)은 제자리에서도 돈다고 본다(12-10 겪은 것). `&&` 뒤는 잘 된 길만 보니 그대로다
+            stays = self.may_stay(action, arguments, moved)
+            return _Flow([{**moved, "failed": False}], [{**state, "failed": not stays}])
         return _Flow([state], [state])
 
     def inner_argv(self, spec, mode, bases, depth):
@@ -3609,6 +3782,14 @@ class _Writes:
                 yield from self.simple(argv, mode, _fresh([_LOST] if execdir else bases), depth + 1)
         finally:
             self.inside -= 1
+
+    def may_stay(self, action, arguments, moved) -> bool:
+        """옮기는 명령이 못 옮길 수 있는가 — 대상이 있는 폴더(또는 이 글이 앞에서 쓰기 대상으로 낸 자리 · 윗 폴더까지 만드는 명령이 만든
+        윗 폴더)면 아니다. 앞에서 쓰기 대상으로 나온 자리는 무엇이든(지운 것 · 파일 · 돌지 않는 갈래) 있는 폴더로 친다."""
+        if not self.stay or action not in ("set-location", "push-location") or not arguments or arguments[0] == "-":
+            return False
+        return any(place != _LOST and place not in self.seen and place not in self.made and not os.path.isdir(place)
+                   for place in moved["bases"])
 
     def move(self, action, arguments, words, mode, state):
         """폴더 이동 → 옮긴 뒤의 새 상태(옮기는 명령이 아니면 None). 12-03 교차 검토 G2: 상태를 고치지 않는다(갈래마다 따로 본다)."""
@@ -3640,7 +3821,7 @@ def _mode_of(bash) -> str:
     return bash if isinstance(bash, str) else "bash" if bash else "ps"
 
 
-def _shell_writes(command, root, bash=False, cwd=None, ps5=False):
+def _shell_writes(command, root, bash=False, cwd=None, ps5=False, writes=None):
     """12-02: 같은 명령 글의 폴더 이동을 따라 쓰기 자리(전체 경로)를 뽑는다. bash 면 Git Bash 의 `/tmp` 를 PC 의 임시 폴더로 본다.
     12-03 전수 조사 G1: 상대 경로는 셸이 시작하는 폴더(cwd — 엔진이 알려 준 세션의 지금 폴더 · 모르면 뿌리)에서 푼다. 범위의 기준은
     늘 뿌리다."""
@@ -3652,7 +3833,19 @@ def _shell_writes(command, root, bash=False, cwd=None, ps5=False):
         raise _ShellWriteLimit
     base = _root(root)
     start = _canon(cwd, base) if cwd else base.as_posix()
-    yield from _Writes(base, ps5=ps5).walk(command, _mode_of(bash), [start])
+    yield from (writes or _Writes(base, ps5=ps5)).walk(command, _mode_of(bash), [start])
+
+
+def _write_hint(command, root, bash, cwd, ps5, full, writes) -> str | None:
+    """1.36.1 다른 눈의 검토 ④: 막은 자리가 링크가 가리키는 곳이거나, 못 옮긴 자리(제자리)에서만 나온 것인가 — 거절 글에 할 일을 붙인다.
+    판정은 그대로다(막은 뒤에 한 번 더 걸어 본다 — 옮기기가 늘 된다고 보면 나오지 않는 자리면 제자리 탓이다)."""
+    if full in writes.ends:
+        return LINK_HINT
+    try:
+        moved = set(_shell_writes(command, root, bash, cwd, ps5, _Writes(_root(root), ps5=ps5, stay=False)))
+    except _ShellWriteLimit:
+        return None
+    return STAY_HINT if full not in moved else None
 
 
 def _external_write(command, root, bash=False, cwd=None, ps5=False):
@@ -3679,7 +3872,11 @@ def _shorten(text: str, limit: int) -> str:
     return text[:limit - 1 - tail] + "…" + text[-tail:]
 
 
-def _shell_reason(reason: str, shown: str) -> str:
+STAY_HINT = "옮길 폴더가 아직 없어 제자리에서도 봤다 — 폴더를 만든 뒤 따로 부르거나 온전한 경로로 쓴다"
+LINK_HINT = "링크는 가리키는 곳도 쓰기로 본다 — 읽기만 하려면 링크 없이 그 경로를 읽는다"
+
+
+def _shell_reason(reason: str, shown: str, hint: str | None = None) -> str:
     # 12-02: 총괄 자신도 이 글을 받는다 — 「총괄에게 알린다」만으로는 총괄에게 틀린 말이었다.
     # 12-03 전수 조사 G15: 늘 막는 곳은 범위를 넓혀도 못 쓴다 — can_write 의 까닭(Write 도구가 받는 글)을 그대로 쓴다.
     head = "늘 막는 곳이다: "
@@ -3688,13 +3885,17 @@ def _shell_reason(reason: str, shown: str) -> str:
     if not reason.startswith("쓰기 범위 밖이다"):
         return reason
     prefix, suffix = "셸로 쓰기 범위 밖에 쓰려 한다: ", " — 범위 안에 쓰거나, 모자라면 범위를 넓혀 달라고 한다(역할은 총괄에게 · 총괄은 사람에게)"
+    if hint:                                       # 1.36.1 다른 눈의 검토 ④: 범위를 넓혀 달라고 청할 일이 아닌 것
+        suffix = " — " + hint
     return prefix + _shorten(shown, 150 - len(prefix) - len(suffix)) + suffix
 
 
 def _shell_write_check(command, write, root, bash=False, cwd=None, ps5=False):
     base = _root(root)
     temps = [_canon(path, base) for path in (os.environ.get("TEMP"), os.environ.get("TMP"), tempfile.gettempdir()) if path]
-    for full in _shell_writes(command, root, bash, cwd, ps5):
+    writes = _Writes(base, ps5=ps5)
+    for found in _shell_writes(command, root, bash, cwd, ps5, writes):
+        full = found
         # 12-02: 와일드카드 앞의 폴더까지만 알 수 있다. 임시 프로젝트 자체의 범위는 그대로 지킨다.
         if any(char in full for char in "*?["):
             full = re.split(r"[*?\[]", full, maxsplit=1)[0].rsplit("/", 1)[0] or base.anchor
@@ -3706,7 +3907,8 @@ def _shell_write_check(command, write, root, bash=False, cwd=None, ps5=False):
                 continue
         allowed, reason = can_write(full, write, root)
         if not allowed:
-            return False, _shell_reason(reason, shown)
+            hint = _write_hint(command, root, bash, cwd, ps5, found, writes) if reason.startswith("쓰기 범위 밖이다") else None
+            return False, _shell_reason(reason, shown, hint)
     return True, ""
 
 

@@ -38,6 +38,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import threading
 import unicodedata
 from dataclasses import dataclass, field
@@ -596,11 +597,13 @@ class ReaHost:
                 state.temps.remove(temp)
             await asyncio.to_thread(_drop_temps, [temp])
             raise
-        (work / ".gitignore").write_text("# REA 가 꺼낸 것 · 결과 · 증거 묶음 — 남의 게임에서 나온 것이다. git 에 올리지 않는다.\n*\n",
-                                         encoding="utf-8", newline="\n")
+        # 1.36.1: 두 파일은 _write_ignore 로 쓴다 — 그 이름이 바깥 파일에 이어진 하드 링크 · 파일 심볼릭 링크여도 이어진 파일을 덮지 않는다
+        # (역할의 셸 `cmd /c mklink /H` 가 1.36.0 까지 문을 지났다)
+        await asyncio.to_thread(_write_ignore, work / ".gitignore",
+                                "# REA 가 꺼낸 것 · 결과 · 증거 묶음 — 남의 게임에서 나온 것이다. git 에 올리지 않는다.\n*\n")
         # 낱말 찾기(ripgrep — Grep 도구 · rg)는 윗폴더 `.gaf/.ignore` 의 `*` 를 따라 이 폴더를 가리켜도 건너뛴다. 이 폴더만 다시 연다 —
         # 뿌리에서 뒤질 때는 여전히 `.gaf` 를 건너뛴다(11-27 ripgrep 으로 잼: 가리키면 찾고 · 뿌리에서는 안 나온다).
-        (work / ".ignore").write_text("!*\n", encoding="utf-8", newline="\n")
+        await asyncio.to_thread(_write_ignore, work / ".ignore", "!*\n")
         client = rea_client.ReaClient(argv, env, work)
         try:
             await client.start()
@@ -916,6 +919,34 @@ def _linked_places(work: Path) -> tuple[Path, ...]:
     own = Path(os.path.abspath(work))
     home = gaf_paths.rea_temp_home(Path(work).resolve())
     return (own, home.parent, home) if home is not None else (own, own / "tmp")
+
+
+def _write_ignore(path: Path, text: str) -> None:
+    """REA 작업 폴더의 무시 파일 하나를 쓴다(1.36.1). 그 이름을 따라가지 않고 본다(os.lstat):
+    없으면 다른 이름에 써서 바꿔 넣는다 · 링크 없는 보통 파일(심볼릭 링크 · 다른 곳을 가리키는 reparse 아님 — gaf_paths.is_link · 이름
+    하나)이고 내용이 바이트로 같으면 쓰지
+    않는다 · 내용이 다르면 바꿔 넣고, 다른 프로세스가 쥐고 있어 바꿔 넣기가 접근 거부로 실패하면(Windows — 낱말 찾기 ripgrep 이 그 파일을
+    연 채일 때 · 1.36.1 다른 눈의 검토가 재현) 제자리에 쓴다(링크가 아니니 바깥을 덮지 않는다 — 1.36.0 의 동작). 링크면 바꿔 넣기만
+    한다 — 실패하면 물러서지 않고 올린다(띄우기가 실패한다 · 바깥을 덮지 않는 쪽)."""
+    data = text.encode("utf-8")
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        info = None
+    # 둘째 검토 I: 다른 곳을 가리키지 않는 reparse point(클라우드 자리 파일 등)는 연결이 아니다 — 1.36.0 의 is_link 규칙과 같게
+    plain = (info is not None and stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not gaf_paths.is_link(path))
+    if plain and info.st_size == len(data):
+        with contextlib.suppress(OSError):
+            with open(path, "rb") as stream:
+                if stream.read(len(data) + 1) == data:
+                    return
+    try:
+        gaf_paths._atomic_text(path, text)
+    except PermissionError:
+        if not plain:
+            raise
+        with open(path, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(text)
 
 
 def _refuse_links(work: Path) -> None:
