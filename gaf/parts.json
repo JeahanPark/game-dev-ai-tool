@@ -4,7 +4,7 @@
   "parts": [
     {
       "id": "claude-agent-sdk", "group": "A", "name": "Claude SDK(+ 묶인 Claude Code CLI)", "kind": "pypi",
-      "package": "claude-agent-sdk", "version": "0.2.180", "cli": "2.1.321", "pin": "exact", "sha256": null,
+      "package": "claude-agent-sdk", "version": "0.2.190", "cli": "2.1.337", "pin": "exact", "sha256": null,
       "source": "https://pypi.org/project/claude-agent-sdk/", "install": "setup",
       "login": "프로그램 화면의 로그인 단추(각자의 Claude 구독)",
       "license": "MIT(부품) · Claude Code · Claude 사용은 Anthropic 약관과 각자의 구독",
@@ -25,7 +25,7 @@
     },
     {
       "id": "openai-agents", "group": "A", "name": "OpenAI Agents SDK(GPT 역할의 크레딧까지 쓰기 길 · 엔진 codex-api · 1.33.0)", "kind": "pypi",
-      "package": "openai-agents", "version": "0.26.2", "pin": "exact", "sha256": null,
+      "package": "openai-agents", "version": "0.27.0", "pin": "exact", "sha256": null,
       "source": "https://pypi.org/project/openai-agents/", "install": "setup",
       "login": "사람이 PC 화면 「음성 입력」에 넣은 OpenAI API 키(돈 — 이 PC 가 센 값 $100 까지 · 크레딧까지 쓰기일 때만)",
       "license": "MIT(딸린 꾸러미: MIT · BSD · Apache-2.0 · ISC · PSF · certifi 만 MPL-2.0) · API 사용은 OpenAI 약관",
@@ -78,13 +78,13 @@
     },
     {
       "id": "voice", "group": "A", "name": "음성 입력 꾸러미(이 PC 음성 인식)", "kind": "pypi-set",
-      "version": "2026-11-16", "pin": "exact", "sha256": null,
+      "version": "2026-12-10", "pin": "exact", "sha256": null,
       "packages": {
-        "faster-whisper": "1.2.1", "ctranslate2": "4.9.0", "av": "19.0.2", "numpy": "2.5.5", "onnxruntime": "1.32.0",
-        "tokenizers": "0.23.3", "huggingface_hub": "2.4.0", "hf-xet": "1.8.0", "filelock": "4.2.10", "fsspec": "2026.9.0",
-        "flatbuffers": "25.12.19", "protobuf": "7.36.2", "PyYAML": "6.0.3", "tqdm": "4.70.1", "colorama": "0.4.6"
+        "faster-whisper": "1.2.1", "ctranslate2": "4.9.2", "av": "19.0.2", "numpy": "2.5.5", "onnxruntime": "1.32.0",
+        "tokenizers": "0.23.3", "huggingface_hub": "2.6.0", "hf-xet": "1.8.2", "filelock": "4.4.2", "fsspec": "2026.9.0",
+        "flatbuffers": "25.12.19", "protobuf": "7.37.0", "PyYAML": "6.0.4", "tqdm": "4.70.1", "colorama": "0.4.6"
       },
-      "gpu_packages": {"nvidia-cublas-cu12": "12.9.2.10", "nvidia-cudnn-cu12": "9.28.1.4", "nvidia-cuda-nvrtc-cu12": "12.9.86"},
+      "gpu_packages": {"nvidia-cublas-cu12": "12.9.2.10", "nvidia-cudnn-cu12": "9.29.0.40", "nvidia-cuda-nvrtc-cu12": "12.9.86"},
       "source": "https://pypi.org/", "install": "first-use", "login": null,
       "license": "대부분 MIT · NVIDIA 그래픽 부품은 NVIDIA 라이선스",
       "requirements": ["requirements-voice.txt", "requirements-voice-gpu.txt"],
@@ -103,7 +103,7 @@
     },
     {
       "id": "yt-dlp", "group": "A", "name": "yt-dlp(YouTube 영상 정보)", "kind": "pypi",
-      "package": "yt-dlp", "version": "2026.11.23", "pin": "exact", "sha256": null,
+      "package": "yt-dlp", "version": "2026.12.6", "pin": "exact", "sha256": null,
       "source": "https://pypi.org/project/yt-dlp/", "install": "person", "login": null,
       "license": "Unlicense · YouTube 약관(자동 접근을 막는다 — 승인 카드)",
       "requirements": ["requirements-research.txt"],
@@ -123,15 +123,15 @@
     },
     {
       "id": "node", "group": "A", "name": "Node.js(REA 가 쓴다)", "kind": "download",
-      "version": "22.23.5", "pin": "exact",
+      "version": "22.24.0", "pin": "exact",
       "url": "https://nodejs.org/dist/v{version}/node-v{version}-{name}",
       "sha256": {
-        "win-x64.zip": "4a191082e9706866830379d577d2cc8a50c776fcd9436a8d061b063ed0d9a0e3",
-        "linux-x64.tar.xz": "cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8",
-        "darwin-arm64.tar.gz": "e7131995759b61a0170b646010d2ad35a5d37b4cb0d471f3e8317eac6f742f3d",
-        "darwin-x64.tar.gz": "c53383238206b9ae4db23c5d8a63645e2e753bec8ab51a49cc81939aa64e9422"
+        "win-x64.zip": "4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366",
+        "linux-x64.tar.xz": "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2",
+        "darwin-arm64.tar.gz": "3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b",
+        "darwin-x64.tar.gz": "c31d8e8e0312aa534472f9bbc08745cc00df11ec32038a29a52c34a486478741"
       },
-      "source": "https://nodejs.org/dist/v22.23.5/SHASUMS256.txt", "install": "person", "login": null,
+      "source": "https://nodejs.org/dist/v22.24.0/SHASUMS256.txt", "install": "person", "login": null,
       "license": "MIT 와 묶인 것들의 라이선스(nodejs.org 의 LICENSE)",
       "note": "REA 를 켤 때 맞는 판의 Node 가 PC 에 없을 때만 — ~/.gaf/tools/node 에만 푼다",
       "check": [{"type": "node-index", "line": 22}],
@@ -244,20 +244,21 @@
     {
       "id": "karpathy-llm-wiki", "group": "B", "name": "Karpathy 「LLM Wiki」 gist(위키 꼴의 생각)", "kind": "ported",
       "gist": "442a6bf555914893e9891c11519de94f", "version": "ac46de1a", "commit": "ac46de1a", "pin": "exact", "sha256": null,
-      "path": "gaf/templates/wiki/", "read_on": "2026-12-02",
+      "path": "gaf/templates/wiki/", "read_on": "2026-12-10",
       "source": "https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f", "install": "bundled", "login": null,
       "license": "표기 없음 — 글은 옮기지 않고 생각만", "check": [{"type": "gist", "gist": "442a6bf555914893e9891c11519de94f", "commit": "ac46de1a"}],
       "tests": ["tests/test_wiki.py"]
     },
     {
       "id": "wiki-refs", "group": "B", "name": "LLM 위키 자동화 레퍼런스(위키관리자 · index · log 의 생각)", "kind": "ported",
-      "repos": ["AgriciDaniel/claude-obsidian", "Pratiyush/llm-wiki", "nashsu/llm_wiki"], "version": "2026-12-02", "pin": "none", "sha256": null,
-      "path": "gaf/conductor.py", "read_on": "2026-12-02",
+      "repos": ["AgriciDaniel/claude-obsidian", "Pratiyush/llm-wiki", "nashsu/llm_wiki"], "version": "2026-12-10", "pin": "none", "sha256": null,
+      "path": "gaf/conductor.py", "read_on": "2026-12-10",
       "source": "docs/조사/위키-자동화/reports/LLM 위키 자동화 레퍼런스.md", "install": "bundled", "login": null,
       "license": "코드는 들이지 않고 생각만(nashsu/llm_wiki 는 GPL-3.0)",
-      "check": [{"type": "github-since", "repo": "AgriciDaniel/claude-obsidian", "since": "2026-12-02"},
-                {"type": "github-since", "repo": "Pratiyush/llm-wiki", "since": "2026-12-02"},
-                {"type": "github-since", "repo": "nashsu/llm_wiki", "since": "2026-12-02"}],
+      "note": "12-10 다시 읽은 커밋으로 견준다(날짜 기준은 늦게 합쳐 들어온 옛 날짜 커밋을 빠뜨렸다)",
+      "check": [{"type": "github-commits", "repo": "AgriciDaniel/claude-obsidian", "commit": "c4caf86"},
+                {"type": "github-commits", "repo": "Pratiyush/llm-wiki", "commit": "b108889"},
+                {"type": "github-commits", "repo": "nashsu/llm_wiki", "commit": "e08cfce"}],
       "tests": ["tests/test_wiki_auto.py"]
     },
     {
@@ -272,11 +273,11 @@
     },
     {
       "id": "last30days", "group": "B", "name": "last30days(레퍼런스 조사 구조의 생각)", "kind": "ported",
-      "repo": "mvanhorn/last30days-skill", "version": "4b82dc4", "commit": "4b82dc4", "pin": "exact", "sha256": null,
-      "path": "gaf/research/ · gaf/library/procedures/reference-research.md · gaf/library/templates/research-brief.md", "read_on": "2026-11-26",
+      "repo": "mvanhorn/last30days-skill", "version": "25debda", "commit": "25debda", "pin": "exact", "sha256": null,
+      "path": "gaf/research/ · gaf/library/procedures/reference-research.md · gaf/library/templates/research-brief.md", "read_on": "2026-12-10",
       "source": "https://github.com/mvanhorn/last30days-skill", "install": "bundled", "login": null,
       "license": "MIT · 생각만 가져옴",
-      "check": [{"type": "github-commits", "repo": "mvanhorn/last30days-skill", "commit": "4b82dc4"}],
+      "check": [{"type": "github-commits", "repo": "mvanhorn/last30days-skill", "commit": "25debda"}],
       "tests": ["tests/test_research_run.py"]
     }
   ],

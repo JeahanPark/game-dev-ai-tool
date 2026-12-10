@@ -100,7 +100,7 @@ video,audio{display:block;width:100%;max-width:100%;min-width:0}video{max-height
 @keyframes live-dots{0%,80%,100%{opacity:.35}40%{opacity:1}}
 @media(prefers-reduced-motion:reduce){.live-dots i{animation:none}}
 .dock{padding:6px 0 calc(12px + env(safe-area-inset-bottom))}
-#decisions{max-height:46dvh;overflow:auto;margin-bottom:8px;border-top:1px solid transparent;border-bottom:1px solid transparent}#decisions.more-above{border-top-color:var(--edge)}#decisions.more-below{border-bottom-color:var(--edge)}.decision-body{display:grid;gap:12px;min-width:0;margin:0 -14px -14px;padding:0 14px 14px}.decision-body>*{min-width:0}.decision-head{position:sticky;top:0;z-index:2;background:var(--card);margin:-14px -14px -8px;padding:14px 14px 8px;border-radius:13px 13px 0 0}.decision-head.stuck{box-shadow:0 1px 0 var(--edge)}.decision-foot{position:sticky;bottom:0;z-index:1;display:grid;gap:8px;background:var(--card);margin:-8px -14px -14px;padding:8px 14px 14px;border-radius:0 0 13px 13px}.decision-foot>*{min-width:0}.decision-foot.stuck{box-shadow:0 -1px 0 var(--edge)}.decision-card:focus-within .decision-foot.stuck::before{display:none}.decision-card.last-shown{margin-bottom:0}.decision-card.cramped .decision-head{position:static}.decision-card.cramped .decision-foot .age{display:none}.decision-foot.stuck::before{content:'아래에 더 있어요 · 밀어서 보기';content:'아래에 더 있어요 · 밀어서 보기' / '';position:absolute;left:0;right:0;bottom:100%;padding:18px 14px 2px;text-align:center;font-size:calc(12px*var(--u));color:var(--muted);background:linear-gradient(rgba(30,32,34,0),var(--card) 75%);pointer-events:none}
+#decisions{max-height:46dvh;overflow:auto;margin-bottom:8px;border-top:1px solid transparent;border-bottom:1px solid transparent}#decisions.more-above{border-top-color:var(--edge)}#decisions.more-below{border-bottom-color:var(--edge)}.decision-body{display:grid;gap:12px;min-width:0;margin:0 -14px -14px;padding:0 14px 14px}.decision-body>*{min-width:0}.decision-head{position:sticky;top:0;z-index:2;background:var(--card);margin:-14px -14px -8px;padding:14px 14px 8px;border-radius:13px 13px 0 0}.decision-head.stuck{box-shadow:0 1px 0 var(--edge)}.decision-foot{position:sticky;bottom:0;z-index:1;display:grid;gap:8px;background:var(--card);margin:-8px -14px -14px;padding:8px 14px 14px;border-radius:0 0 13px 13px}.decision-foot>*{min-width:0}.decision-foot.stuck{box-shadow:0 -1px 0 var(--edge)}.decision-card:focus-within .decision-foot.stuck::before{display:none}.parts-news summary{cursor:pointer}.parts-news p{margin:6px 0 0;overflow-wrap:anywhere}.parts-news .part-major,.parts-news .part-security,.parts-news .part-new{font-weight:600}.decision-card.last-shown{margin-bottom:0}.decision-card.cramped .decision-head{position:static}.decision-card.cramped .decision-foot .age{display:none}.decision-foot.stuck::before{content:'아래에 더 있어요 · 밀어서 보기';content:'아래에 더 있어요 · 밀어서 보기' / '';position:absolute;left:0;right:0;bottom:100%;padding:18px 14px 2px;text-align:center;font-size:calc(12px*var(--u));color:var(--muted);background:linear-gradient(rgba(30,32,34,0),var(--card) 75%);pointer-events:none}
 .decision-card{border:1px solid #6B5320;border-radius:14px;padding:14px;background:var(--card);display:grid;gap:12px;margin-bottom:8px}
 .question{display:grid;gap:8px}.question p{white-space:pre-wrap;overflow-wrap:anywhere}.question input{width:100%}
 .options{display:flex;flex-wrap:wrap;gap:8px}.option{text-align:left;display:flex;flex-direction:column;gap:2px;flex:1 1 150px;min-height:44px}.option[aria-pressed=true]{border-color:var(--need);background:#2A2114}
@@ -1446,7 +1446,18 @@ function programVersion() {
   rows.push(node('p', p.error ? '마지막 확인 못 함 — ' + p.error : p.checked ? '마지막 확인 ' + p.checked : '아직 새 판을 확인하지 않았어요', 'muted'), again);
   if (programVersion.note) rows.push(node('p', programVersion.note, 'message'));
   if (p.originals) rows.push(...originalsRows(p.originals));
+  if (p.parts) rows.push(partsRows(p.parts));
   box.replaceChildren(...rows);
+}
+// 1.35.0: 외부 부품(부품 표)의 새 판 — 보이기만. 올리는 것은 총괄이 시험한 뒤 프로그램 새 판에 싣는다. 요약 한 줄을 누르면 펼친다
+function partsRows(v) {
+  const box = node('details', null, 'parts-news');
+  box.open = !!programVersion.partsOpen;
+  box.addEventListener('toggle', () => { programVersion.partsOpen = box.open; });
+  box.append(node('summary', v.summary), ...v.rows.map(row => node('p', row.line, 'part-' + row.state)),
+    node('p', [v.note, v.when].filter(Boolean).join(' · '), 'muted'));
+  if (v.error) box.append(node('p', v.error, 'muted'));
+  return box;
 }
 // 1.34.0 C1: 서랍 원문 — 이 PC 가 읽는 판 · 새 판 · [미리 보기](받아서 견주기) → [올리기] · [되돌리기] — 단추는 PC 화면만
 function originalsRows(o) {

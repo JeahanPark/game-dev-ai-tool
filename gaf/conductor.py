@@ -42,7 +42,7 @@ from . import claudekey, cloudvoice, newversion, openai_spend
 from . import limits as limits_mod
 from . import machine
 from . import roles as roles_mod
-from . import library, followthrough, originals
+from . import library, followthrough, originals, parts_latest
 from . import globs, scope
 from .config import (Config, ConfigError, JOB_COMMAND_MAX, VersionError, load_config, validate_checks, change_check,
                      validate_reviews, change_review, LIVE_LIMITS, change_limit, change_default)
@@ -111,6 +111,7 @@ MODE_NOTICE = "limit-mode:"             # 알림의 열쇠 앞머리 + 엔진 �
 ENGINE_RESTART_NOTICE = "engines:restart"  # 12-03 전수 조사 새-2: 켤 때 쓴 엔진 값과 지금이 다르다 — 다시 켤 때까지 선다
 PROGRAM_NOTICE = "program:new"              # 1.34.0 B: 프로그램 새 판 — PC 화면에 [업데이트] [나중에] · 지우면 그 판을 숨긴다
 PROGRAM_RESULT = "program:result"           # 1.34.0 B: 화면의 [업데이트]가 떼어 띄운 올림의 끝
+PROGRAM_RESET = "program:reset"             # 1.35.0 둘째 검토 R2: 새 판 기록 파일이 깨져 옆으로 옮기고 새로 시작했다(한 번)
 ORIGINALS_NOTICE = "originals:new"          # 1.34.0 C1: 서랍 원문 새 판 — PC 화면에 [업데이트] [나중에] · 지우면 그 판을 숨긴다
 ORIGINALS_BROKEN = "originals:broken"       # 1.34.0 C1: 받은 판의 읽는 원문이 없거나 바뀌어 묶음 판을 읽는다(12-09 다른 눈 검토 6)
 PROGRAM_BUSY_SECONDS = 180                  # [업데이트]를 누른 뒤 올림이 대기를 걸 때까지 두 번 누르지 않게
@@ -1128,6 +1129,30 @@ class _Outcome:
             self.ok, self.error, self.stop = False, other.error, other.stop
 
 
+def _daemon_call(fn, *args) -> asyncio.Future:
+    """fn 을 끌 때 기다리지 않는 스레드(daemon)에서 돌린다 → 그 결과의 Future. asyncio.to_thread 의 기본 실행기 스레드는 asyncio.run 이
+    끝날 때 기다린다(1.35.0 다른 눈 검토 G5 · 12-10 실측: 부품을 읽는 중에 끄면 89초 늦게 끝났다)."""
+    loop = asyncio.get_running_loop()
+    future = loop.create_future()
+
+    def settle(ok: bool, value) -> None:
+        if not future.done():
+            if ok:
+                future.set_result(value)
+            else:
+                future.set_exception(value)
+
+    def run() -> None:
+        try:
+            value, ok = fn(*args), True
+        except BaseException as exc:  # noqa: BLE001 — 기다리는 쪽에 그대로 넘긴다
+            value, ok = exc, False
+        with contextlib.suppress(RuntimeError):       # 루프가 이미 닫혔다(끈 뒤)
+            loop.call_soon_threadsafe(settle, ok, value)
+    threading.Thread(target=run, daemon=True, name="gaf-parts-check").start()
+    return future
+
+
 @dataclass
 class _Worker:
     """역할 하나의 줄 · 일꾼 · 세션."""
@@ -1170,6 +1195,7 @@ class _Worker:
     proven: bool = False            # 이 세션으로 턴이 한 번은 끝까지 갔다
     first_turn: bool = True
     compacted: bool = False         # 압축 뒤 첫 글에 인계를 읽으라는 알림을 붙인다(쉬어서 닫혀도 남는다 · 새 대화를 열면 지운다)
+    compact_auto: bool = False      # 그 압축은 엔진이 스스로 했다(인계를 새로 적지 못했다 — 알림에 한 줄을 더한다 · 1.35.0 C1)
     compact_base: float | None = None   # 마지막 압축 바로 뒤의 문맥 토큰 — 그 대화가 이어지는 동안 든다
     compact_base_rough: bool = False    # 그 값이 엔진이 준 「줄인 대화」의 크기다(압축 뒤의 문맥을 못 물었다) — 문맥을 처음 알 때 고쳐 잡는다
     announced: str | None = None    # session.opened 를 이미 적은 세션 id
@@ -1328,9 +1354,16 @@ class Conductor(rea_host.ReaHost):
         self._program_task: asyncio.Task | None = None
         self._program_started: float | None = None    # [업데이트]를 누른 때(monotonic)
         self._program_result_seen: float | None = None
+        self._program_reset_seen: float | None = None      # 둘째 검토 R2: 알린 「기록이 깨져 새로 시작」(그 때)
+        self._program_errors: dict[str, str] = {}           # 둘째 검토 R1 · R2: 새 판 확인 쪽의 오류 — 같은 까닭은 한 번만 남긴다
         self._originals_seen: str | None = None            # 1.34.0 C1: 이 지휘자가 마지막으로 본 서랍 원문 판(바뀌면 총괄에게 한 줄)
         self._originals_broken: tuple[str, str] = ("", "")  # 받은 판의 깨진 원문 (지금 표 · 사람이 지운 표) — 같은 것은 다시 띄우지 않는다
         self._program_watch_task: asyncio.Task | None = None    # 판이 바뀌어 켜진 뒤 잠깐 올림 결과를 본다
+        # 1.35.0: 외부 부품의 새 판 — 프로그램 확인 뒤에 같이(serve 가 parts_latest.check 를 준다 · 시험은 None 이라 아무것도 부르지 않는다)
+        self.parts_check = None
+        self._parts_task: asyncio.Task | None = None
+        # 「다시 보기」가 부품을 다시 읽지 않은 때(time.monotonic)와 그 까닭(맺음 줄에 10분 알린다 — S1 · 둘째 검토 R9)
+        self._parts_kept: tuple[float, str] | None = None
         self._install = Path(__file__).resolve().parent.parent
         self._install_kind = newversion.install_kind(self._install)
         self._compactions: dict[str, dict] = {}      # 역할마다 성공한 압축 시각과 마지막 알림 시각이다
@@ -1601,6 +1634,11 @@ class Conductor(rea_host.ReaHost):
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await self._program_watch_task
             self._program_watch_task = None
+        if self._parts_task is not None:         # 1.35.0: 부품 읽기 — 끌 때 기다리지 않는 스레드(daemon)라 취소만 한다(읽던 요청은
+            self._parts_task.cancel()            # 프로세스와 같이 끝난다 · 다른 눈 검토 G5 — 고치기 전 asyncio.run 이 89초 기다렸다)
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._parts_task
+            self._parts_task = None
         if self._account_task is not None:
             self._account_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -7830,15 +7868,68 @@ class Conductor(rea_host.ReaHost):
 
     # ------------------------------------------------------------------ 프로그램 새 판(1.34.0 B)
     def _check_program(self) -> None:
-        """하루 한 번(PC 하나에 한 번) 공개 릴리스를 읽게 하고, 기록대로 위 알림을 세우거나 거두며, 떼어 띄운 올림의 끝을 알린다."""
+        """하루 한 번(PC 하나에 한 번) 공개 릴리스를 읽게 하고, 기록대로 위 알림을 세우거나 거두며, 떼어 띄운 올림의 끝을 알린다.
+        무슨 예외든 여기서 담는다 — 켤 때 · 점검마다 부르니 새 판 확인 쪽의 어떤 고장도 켜기와 점검의 나머지(엔진 · 빈자리 · 위키)를 막지
+        않는다(둘째 검토 R1: 기록의 inf 가 OverflowError 로 지휘자를 못 뜨게 했다). 같은 까닭의 오류는 한 번만 남긴다."""
         try:
+            if newversion.seen().get("unreadable"):      # 기록을 못 읽는다 — 빈 기록처럼 알림 · 읽기를 하지 않는다(셋째 검토 F2)
+                self._program_failed("check", f"새 판 확인 실패: {newversion.UNREADABLE}")
+                return
             if (self.program_check is not None and not self._closing and newversion.enabled()
                     and (self._program_task is None or self._program_task.done())
-                    and newversion.due(newversion.seen(), self.clock())):
+                    and newversion.due(newversion.seen(), self.clock()) and not newversion.resting("program", self.clock())):
                 self._program_task = asyncio.get_running_loop().create_task(self._program_fetch(), name="gaf-program-check")
             self._program_notice()
+            self.start_parts()
         except OSError:
             pass                                 # 접근 값 폴더를 못 읽으면 이번은 건너뛴다(다음 점검에 다시)
+        except Exception as exc:  # noqa: BLE001
+            self._program_failed("check", f"새 판 확인 실패: {type(exc).__name__}")
+        else:
+            self._program_errors.pop("check", None)
+
+    def _program_failed(self, where: str, message: str) -> None:
+        """새 판 확인 쪽의 오류 — 같은 까닭이 이어지면 한 번만 남긴다(풀렸다가 다시 생기면 다시 · 둘째 검토 R2: 점검마다 하루 1,440줄)."""
+        if self._program_errors.get(where) != message:
+            self._program_errors[where] = message
+            self.store.emit("error", message=message)
+
+    def start_parts(self, *, force: bool = False) -> bool:
+        """1.35.0: 외부 부품의 새 판을 때가 됐으면 뒤에서 읽는다 → 읽기를 띄웠는가. 프로그램 확인이 끝난 뒤에만(같은 GitHub 한도 · 프로그램
+        몫이 먼저). force 는 사람의 「다시 보기」(저장된 값이 6시간보다 오래됐으면 모두 · 끊긴 줄은 5분 뒤부터 — 프로그램 확인의 10분
+        간격과 따로). 다시 읽지 않았으면 맺음 줄에 그 까닭을 보인다(다른 눈 검토 S1). 위 알림은 세우지 않는다(설정 「프로그램」에만)."""
+        if (self.parts_check is None or self._closing or not newversion.enabled()
+                or (self._parts_task is not None and not self._parts_task.done())
+                or (self._program_task is not None and not self._program_task.done())):
+            return False
+        data, now = newversion.seen(), self.clock()
+        record = parts_latest._record(data)
+        if data.get("unreadable"):
+            reason = "새 판 기록 파일을 읽지 못해 다시 읽지 않았어요"
+        elif parts_latest.resting(now, force=force):     # 끝 쓰기가 실패해 쉬는 중(셋째 검토 F1 ②)
+            reason = "방금 확인해서 다시 읽지 않았어요"
+        else:
+            reason = None if parts_latest.plan(record, now, force=force) is not None else parts_latest.kept_reason(record, now)
+        if reason is not None:
+            if force:
+                self._parts_kept = (time.monotonic(), reason)
+            return False
+        self._parts_kept = None
+        self._parts_task = asyncio.get_running_loop().create_task(self._parts_fetch(force), name="gaf-parts-check")
+        self._touch()                            # 화면에 「읽는 중이에요」
+        return True
+
+    async def _parts_fetch(self, force: bool) -> None:
+        try:
+            # 기다림은 잡아 두는 시간(가장 나쁜 읽기)보다 길다(둘째 검토 R7)
+            await asyncio.wait_for(_daemon_call(self.parts_check, force), parts_latest.WAIT)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — 부품 확인이 죽어도 지휘자는 돈다
+            self._program_failed("parts", f"부품 새 판 확인 실패: {type(exc).__name__}")
+        else:
+            self._program_errors.pop("parts", None)
+        self._touch()
 
     async def _program_fetch(self) -> None:
         try:
@@ -7846,10 +7937,20 @@ class Conductor(rea_host.ReaHost):
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 — 새 판 확인이 죽어도 지휘자는 돈다
-            self.store.emit("error", message=f"새 판 확인 실패: {type(exc).__name__}")
+            self._program_failed("program", f"새 판 확인 실패: {type(exc).__name__}")
             return
-        with contextlib.suppress(OSError):
+        self._program_errors.pop("program", None)
+        try:
             self._program_notice()
+        except Exception:  # noqa: BLE001 — 다음 점검의 _check_program 이 까닭을 남긴다
+            pass
+        asyncio.get_running_loop().call_soon(self._parts_after_program)   # 이 일이 끝난 뒤에(start_parts 는 도는 프로그램 확인을 기다린다)
+
+    def _parts_after_program(self) -> None:
+        try:
+            self.start_parts()
+        except Exception:  # noqa: BLE001 — 다음 점검에 다시
+            pass
 
     async def _program_watch(self, *, every: float = 3.0, tries: int = 40) -> None:
         """판이 바뀌어 켜진 뒤 잠깐(기본 2분) 올림 결과 파일을 본다 — 올림 명령은 지휘자를 다시 켠 뒤에 결과를 적어, 60초 점검까지
@@ -7869,8 +7970,14 @@ class Conductor(rea_host.ReaHost):
         view["updating"] = self._program_updating()
         try:
             view["originals"] = originals.view()            # 1.34.0 C1: 서랍 원문의 판(이 PC)
-        except (OSError, ValueError):
+        except Exception:  # noqa: BLE001 — 무슨 예외든 그 칸만 비운다(둘째 검토 R1)
             view["originals"] = None
+        kept = self._parts_kept[1] if self._parts_kept is not None and time.monotonic() - self._parts_kept[0] < 600 else False
+        try:                                                # 1.35.0: 외부 부품의 새 판(이 PC · 보이기만)
+            view["parts"] = parts_latest.view(newversion.seen(), reading=self._parts_task is not None and not self._parts_task.done(),
+                                              kept=kept)
+        except Exception:  # noqa: BLE001 — 무슨 예외든 그 칸만 비운다(둘째 검토 R1 — 기록의 inf 가 /api/state 를 500 으로 만들었다)
+            view["parts"] = None
         return view
 
     def _program_updating(self) -> bool:
@@ -7879,6 +7986,8 @@ class Conductor(rea_host.ReaHost):
         return self._program_started is not None and time.monotonic() - self._program_started < PROGRAM_BUSY_SECONDS
 
     def _program_notice(self) -> None:
+        if newversion.seen().get("unreadable"):
+            return                               # 기록을 못 읽는 동안 알림을 지우거나 세우지 않는다(셋째 검토 F2)
         view = self.program_view()
         if view["newer"] and not view["dismissed"]:
             when = f"({view['published']})" if view["published"] else ""
@@ -7887,6 +7996,13 @@ class Conductor(rea_host.ReaHost):
         else:
             self._clear_notice(PROGRAM_NOTICE)
         self._originals_notice()
+        # 둘째 검토 R2: 새 판 기록이 깨져 옆으로 옮기고 새로 시작했다 — 이 지휘자가 켜진 뒤의 것만 한 번(닫으면 다시 띄우지 않는다)
+        reset = newversion.seen().get("reset")
+        at = newversion._number(reset.get("at")) if isinstance(reset, dict) else None
+        if at is not None and at != self._program_reset_seen and at >= (self._started_at or 0) - 60:
+            self._program_reset_seen = at
+            moved = str(reset.get("file") or "")[:80]
+            self._notice(PROGRAM_RESET, "warn", f"새 판 기록 파일이 깨져 새로 시작했어요 — 옛 파일은 {moved} 로 옮겼어요")
         result = newversion.result_since(self._started_at or 0)
         if result is not None and result["at"] != self._program_result_seen:
             self._program_result_seen = result["at"]
@@ -7896,7 +8012,10 @@ class Conductor(rea_host.ReaHost):
     # ------------------------------------------------------------------ 서랍 원문(1.34.0 C1)
     def _originals_notice(self) -> None:
         """서랍 원문 새 판 알림(PC 화면에 [업데이트] [나중에])을 세우거나 거두고, 이 PC 가 읽는 원문 판이 바뀌었으면(다른 지휘자의 화면 ·
-        `gaf library origin`) 총괄에게 한 줄 알린다. 원문 기록을 못 읽으면 이번은 건너뛴다."""
+        `gaf library origin`) 총괄에게 한 줄 알린다. 원문 기록을 못 읽으면 이번은 건너뛴다(못 읽음을 빈 기록처럼 보면 묶음 판을 골라
+        「서랍 원문이 … 이 됐다」를 거짓으로 보냈다 — 셋째 검토 F2)."""
+        if newversion.seen().get("unreadable"):
+            return
         try:
             mine = originals.view()
         except (OSError, ValueError):
@@ -8627,7 +8746,7 @@ class Conductor(rea_host.ReaHost):
         text = self._compose(w, letter)
         images = [self._abs(path) for item in [letter, *w.gathered] for path in item.images]
         w.research_open = record is not None and not w.role.lead      # 이 턴에서 청한 조사는 턴 뒤에 지휘자가 돌린다
-        compacted = w.compacted
+        compacted = (w.compacted, w.compact_auto)
         outcome = await self._turn(w, letter, text, images, joinable=True, requeue=True)
         if self._refused_before_work(w, outcome):
             await self._requeue_refused(w, letter, record, compacted)
@@ -8818,14 +8937,14 @@ class Conductor(rea_host.ReaHost):
         status, _ = self._session_gate(w)   # 12-03 전수 조사 N1
         return status == "stop"
 
-    async def _requeue_refused(self, w: _Worker, letter: Letter, record: dict | None, compacted: bool) -> None:
+    async def _requeue_refused(self, w: _Worker, letter: Letter, record: dict | None, compacted: tuple[bool, bool]) -> None:
         """12-03 전수 조사 Q1: 거절된 턴이 받았다고 적은 글(처음 글 · 모은 글 · 도는 턴에 넣은 글)을 받지 않은 글로 되돌려 줄 앞에
         차례대로 둔다. 일은 「줄에 있음」으로 돌리고, 메모 지우기 · 나누기 · 막힘 뒷정리 · 답 보내기는 하지 않는다. 세션을 닫아
         다음 글에서 대체 엔진을 고르거나(_effective) 한도가 풀리기를 기다리게 한다."""
         assert self.post is not None
         taken = self._unreceive(w, [letter, *w.joined, *w.gathered])
         w.acked = None
-        w.compacted = compacted                  # 압축 알림도 아직 닿지 않았다
+        w.compacted, w.compact_auto = compacted  # 압축 알림도 아직 닿지 않았다(엔진이 스스로 한 압축이었는지까지)
         w.research_open = False
         if record is not None:
             record.update(status="queued", started_at=None, session=None)
@@ -8888,7 +9007,7 @@ class Conductor(rea_host.ReaHost):
                 now = (w.context or {}).get("tokens")
                 known = type(now) in (int, float)
                 w.compact_base, w.compact_base_rough = (float(now) if known else None), not known
-                w.compacted = True                   # 다음 글에 「인계를 읽고 잇는다」를 붙인다 — 세션 기록에도 적는다
+                w.compacted, w.compact_auto = True, False   # 다음 글에 「인계를 읽고 잇는다」를 붙인다 — 세션 기록에도 적는다
                 await self._after_turn(w, None)
                 self._talk(w, "system", text="지휘자: 인계를 적는 사이 엔진이 대화를 압축했어요. 다음 글에서 인계를 읽고 이어 가요")
                 return
@@ -8977,7 +9096,7 @@ class Conductor(rea_host.ReaHost):
             now = (w.context or {}).get("tokens")
             w.compact_base = float(now) if type(now) in (int, float) else (float(after) if type(after) in (int, float) else None)
             w.compact_base_rough = type(now) not in (int, float) and w.compact_base is not None
-            w.compacted = True                               # 다음 글에 「인계를 읽고 잇는다」를 붙인다 — 세션 기록에도 적는다
+            w.compacted, w.compact_auto = True, False        # 다음 글에 「인계를 읽고 잇는다」를 붙인다 — 세션 기록에도 적는다
             await self._after_turn(w, None)                  # 그 바닥 값과 압축 표시까지 세션 기록에 적는다(이어 열 때 다시 본다)
             # 엔진이 주는 post_tokens 는 요약된 대화만의 크기다(진짜 세션 11-16: 2,581) — 사람에게는 지시문 · 도구까지 든
             # 지금 문맥(25,190)을 보인다. 이벤트에는 둘 다 남긴다. 지금 문맥을 다음 턴까지 모르는 엔진(Codex — 1.14.1)은
@@ -9524,7 +9643,11 @@ class Conductor(rea_host.ReaHost):
         if w.compacted:
             # 표시는 여기서 지우지 않는다 — 이 글로 턴이 시작된 것을 확인한 때(_consume 의 받음 확인) 지운다. 턴이 시작도
             # 못 하면 다음 글에 다시 붙는다(11-16 최종 검수).
-            parts.append(f"[지휘자 알림 — 사람의 말이 아니다] 방금 이 대화를 압축했다. 먼저 team/{w.name}/인계.md 를 읽고 이어서 한다.")
+            head = f"[지휘자 알림 — 사람의 말이 아니다] 방금 이 대화를 압축했다. 먼저 team/{w.name}/인계.md 를 읽고 이어서 한다."
+            if w.compact_auto:
+                # 1.35.0 다른 눈 검토 C1: 엔진이 스스로 압축한 때는 압축 전에 인계를 새로 적지 않았다
+                head += " 엔진이 스스로 압축해서 인계를 새로 적지 못했다 — 인계가 지금 일보다 오래됐으면 압축 요약을 따른다."
+            parts.append(head)
         wiki_note = self._wiki_note(w)
         if wiki_note:
             parts.append(wiki_note)
@@ -9818,7 +9941,7 @@ class Conductor(rea_host.ReaHost):
             previous = roles_mod.read_session(role) if candidate else None
             w.session, w.resumed, w.proven, w.first_turn = session, bool(candidate), False, True
             if not candidate:                    # 새 대화다 — 앞 대화의 압축 표시 · 문맥 값은 뜻이 없다
-                w.compacted, w.compact_base, w.compact_base_rough = False, None, False
+                w.compacted, w.compact_base, w.compact_base_rough, w.compact_auto = False, None, False, False
                 w.context = None                 # 앞 대화의 토큰 수로 막 연 대화를 압축하러 들지 않게(문맥을 못 물은 턴에 옛 값이 남았다)
             else:                                # 이어 연 대화 — 지휘자를 다시 켠 뒤에도 압축 뒤의 바닥 값과 압축 알림을 안다
                 base = (previous or {}).get("compact_base")
@@ -9829,6 +9952,9 @@ class Conductor(rea_host.ReaHost):
                                         and type((previous or {}).get("context_tokens")) not in (int, float))
                 # 압축 알림은 세션 기록에도 있다: 지휘자를 다시 켰거나, 이 역할이 사이에 검토(새 세션)를 맡아 메모리의 표시가
                 # 지워졌어도, 본 대화를 이어 열면 다음 글에 「인계를 읽고 잇는다」가 붙는다(11-16 최종 검수).
+                # 엔진이 스스로 한 압축이었는지(C1 줄)도 같이 되살린다(둘째 검토 R4 — 검토 · 다시 켠 뒤에 그 줄이 빠졌다)
+                if not w.compacted and (previous or {}).get("compacted") is True:
+                    w.compact_auto = (previous or {}).get("compact_auto") is True
                 w.compacted = w.compacted or (previous or {}).get("compacted") is True
             w.session_role_model = role.model
             w.session_effort = spec.effort
@@ -10358,7 +10484,7 @@ class Conductor(rea_host.ReaHost):
                 "instructions_parts": w.session_instructions_parts,
                 "opened_at": w.session_opened, "last_used_at": self.clock(),
                 "context_tokens": (w.context or {}).get("tokens"), "context_max": (w.context or {}).get("max"),
-                "compact_base": w.compact_base, "compacted": w.compacted,
+                "compact_base": w.compact_base, "compacted": w.compacted, "compact_auto": w.compacted and w.compact_auto,
                 "tasks": list(w.session_tasks)})
         except OSError as exc:
             self.store.emit("error", role=w.name, message=f"세션.json 을 쓰지 못했다: {exc}")
@@ -10520,7 +10646,7 @@ class Conductor(rea_host.ReaHost):
                 if event.kind != "error" and w.acked != letter.id:      # 엔진이 이 글로 턴을 시작했다 — 받았다는 확인
                     w.acked = letter.id
                     if letter.kind != "review":
-                        w.compacted = False                             # 이 글 머리의 압축 알림(_compose)이 닿았다
+                        w.compacted = w.compact_auto = False            # 이 글 머리의 압축 알림(_compose)이 닿았다
                     if w.wiki_note:                                     # 12-03 전수 조사 W4: 이 글 머리의 위키 안내가 닿았다
                         w.session_instructions, w.session_instructions_parts = w.wiki_note
                         w.wiki_note = ()
@@ -10672,6 +10798,11 @@ class Conductor(rea_host.ReaHost):
                 # 12-03 전수 조사 L2 · L3: 이 턴에서 압축했다는 표시(인계 턴이면 또 압축하지 않는다) · 인계 턴 안이면 일 끝 압축으로 센다
                 out.compacted = True
                 self._record_compaction(w, "roll" if w.rolling else "auto", w.task_id)
+                if not w.rolling and not (w.current is not None and w.current.kind == "review"):
+                    # 1.35.0(12-10): 일 도중 엔진이 스스로 압축했다(한 턴이 크게 자라거나 keep 대화면 지휘자보다 먼저 온다) — 다음 글에
+                    # 「인계를 읽고 잇는다」를 붙인다(인계 턴의 압축은 _roll_session 이 붙인다). 검토 턴은 새 세션이라 본 대화가 아니다
+                    # (다른 눈 검토 C2 — 그 표시가 남아 본 대화를 이어 열 때 「방금 압축했다」가 붙었다)
+                    w.compacted, w.compact_auto = True, True
         elif kind == "error":
             out.error = str(data.get("message") or "엔진 오류")
             self.store.emit("error", role=w.name, task=w.task_id, message=out.error)

@@ -16,8 +16,8 @@ nvidia-cuda-nvrtc-cu12==12.9.86 \
     # via
     #   -r requirements-voice-gpu.in
     #   nvidia-cublas-cu12
-nvidia-cudnn-cu12==9.28.1.4 \
-    --hash=sha256:3467aafa9b260e6adf5fbbfc0e21d180133305b42032aa1160be2d3142bb8b09 \
-    --hash=sha256:cbcf6f33c77fef3aa61d3fec36f2e89b07eb27d65b9f369c1adf3cfee08c2c21 \
-    --hash=sha256:ef24078b4d2f45e80b5ce425f9e4a190bc48806e8c9ea1467496f85ed9b0a1fe
+nvidia-cudnn-cu12==9.29.0.40 \
+    --hash=sha256:39ebddf6846e0a7db26fc22ce19388dfd668985ebe1f416c385f6fa1bbdf1bc7 \
+    --hash=sha256:69e3b98a4307d9981cdb9503e252a9c7d1d760ded838b5728db98b714ba97088 \
+    --hash=sha256:d9b9184290e7f9997bcd7ccaef4e992f7f736e0717755bbd6002afac611e97aa
     # via -r requirements-voice-gpu.in

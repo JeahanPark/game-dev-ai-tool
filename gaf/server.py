@@ -1475,7 +1475,7 @@ class Server:
     def _program_view(c) -> dict | None:
         try:
             return c.program_view()
-        except OSError:
+        except Exception:  # noqa: BLE001 — 새 판 보기의 어떤 고장도 상태 요청을 500 으로 만들지 않는다(1.35.0 둘째 검토 R1)
             return None
 
     async def _program(self, c, data):
@@ -1485,7 +1485,12 @@ class Server:
             raise RequestError(400, "check · dismiss · update 가운데 하나를 true 로 보내 주세요")
         try:
             if "check" in data:
-                await asyncio.to_thread(lambda: newversion.check(force=True, others=originals.checks()))
+                try:
+                    await asyncio.to_thread(lambda: newversion.check(force=True, others=originals.checks()))
+                finally:
+                    # 1.35.0: 같은 단추로 부품도(뒤에서) — 프로그램 확인이 이르다(10분 간격)고 해도 부품은 제 간격으로 본다(다른 눈 검토 S1)
+                    with contextlib.suppress(OSError):
+                        c.start_parts(force=True)
                 with contextlib.suppress(OSError):
                     c._program_notice()
                 return {"ok": True, "program": c.program_view()}

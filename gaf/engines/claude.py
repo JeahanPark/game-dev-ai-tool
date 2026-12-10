@@ -40,6 +40,7 @@ MAX_APPEND_CHARS = 12000
 # 699KB jpg 를 Read 하다 겪음 · probes/bigread_live.py 로 재현: 700KB JPEG 한 장이면 넘는다). 한도는 미리 잡는 메모리가 아니라
 # 「한 줄이 이보다 길면 그만 읽는다」는 선이다 — 그림 여러 장 · PDF 쪽을 한 번에 읽어도 남게 넉넉히 둔다.
 MAX_MESSAGE_BYTES = 64 * 1024 * 1024
+AUTO_COMPACT_WINDOW = 1_000_000  # 세션의 자동 압축 창(토큰) — CLI 가 모델 창까지로 자른다(1.35.0 · 아래 open 의 설명)
 ACCOUNT_TIMEOUT = 30.0          # 연결과 계정 읽기의 제한 시간(초)
 ACCOUNT_CLOSE_TIMEOUT = 10.0    # 읽기가 끝난 뒤 닫기에 따로 주는 시간(초)
 # 1.31.0 크레딧까지 쓰기: API 키로 연 세션을 API 가 거절한 글(묶인 CLI 2.1.321 에서 읽었다 — 그 글로 assistant 메시지를 낸다).
@@ -291,8 +292,13 @@ class ClaudeSession(EngineSession):
             # 도우미 키는 요청 머리에만 쓰이고 자식(Bash 등)의 환경에 들어가지 않는다. CLI 는 키를 5분(QW=300000 · TTL 환경변수가 없을 때)
             # 쥐고 다시 부른다 — 지휘자가 세션을 닫으며 키 파일을 지우면 그 뒤 부름은 실패한다(닫힌 쪽으로)
             settings["apiKeyHelper"] = spec.api_key_helper           # 환경의 키는 위에서 비웠다
-        if settings:
-            kwargs["settings"] = json.dumps(settings)
+        # 1.35.0(12-10 총괄 「이번 판은 지금과 똑같이 돌게 한다」): 자동 압축 창을 1M 로 — 묶인 CLI 2.1.337 의 기본(auto)은 1M 모델에서
+        # 창 400K · 자동 압축 367K 라(공식 model-config 「On current models with a native 1M context window, auto is 400K」) 지휘자의
+        # 기준(get_context_usage 의 maxTokens 의 50%)이 500K → 200K 로 내려가 압축이 잦아졌다. CLI 가 모델 창까지로 자른다(12-10 실측:
+        # claude-sonnet-4-6 · claude-haiku-4-5 는 200K · 167K 그대로 · 옛 CLI 2.1.321 도 받는다). 환경변수 CLAUDE_CODE_AUTO_COMPACT_WINDOW 는
+        # 이 값보다 앞선다 — 지휘자는 그 이름을 지우고(envclean) 사람이 pass_env 로 일부러 넘긴 때만 남는다
+        settings["autoCompactWindow"] = AUTO_COMPACT_WINDOW
+        kwargs["settings"] = json.dumps(settings)
         if self.options.cli_path:
             kwargs["cli_path"] = self.options.cli_path
         self._client = sdk.ClaudeSDKClient(sdk.ClaudeAgentOptions(**kwargs))

@@ -421,6 +421,10 @@ def prepare(tag, *, opener=None, now: float | None = None) -> dict:
     """그 판을 받아 지문을 맞추고 이 PC 에 둔다(쓰는 판은 그대로) → {"key", "version", "commit", "count"}."""
     _refuse_session()
     tag = _tag(tag)
+    try:
+        newversion.writable()                       # 받기 전에 — 기록에 못 쓰면 받고 풀어 놓은 뒤 저장에서 실패했다(1.35.0 둘째 검토 R2)
+    except newversion.Unreadable:
+        raise Failed("새 판 기록 파일을 읽지 못해 받지 않았어요 — 잠시 뒤에 다시 해 주세요") from None
     now = time.time() if now is None else now
     opener = _OPENER if opener is None else opener
     commit, entries = _remote(tag, opener=opener)

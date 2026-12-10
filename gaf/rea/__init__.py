@@ -2,19 +2,19 @@
 
 깔기 · PC 마다 켠 상태 · 자식의 환경은 `setup` · `state` 가, 자식과 말하기 · 효과 · 경로 · 결과 줄이기는 다른 모듈이 한다.
 판과 받는 곳은 여기 한 곳에 못 박는다 — 깔 판(VERSION)과 그 판이 바라는 Node 의 범위(NODE_RANGE), 맞는 Node 가 없을 때 받을 판과
-그 SHA-256(nodejs.org 의 SHASUMS256.txt · 2026-11-27 읽음), 그 판이 받는 Ghidra 의 줄(GHIDRA_LINE · GHIDRA_MIN_MINOR)과 Ghidra 가
+그 SHA-256(nodejs.org 의 SHASUMS256.txt · 2026-12-10 읽음 — 22.24.0 보안 판), 그 판이 받는 Ghidra 의 줄(GHIDRA_LINE · GHIDRA_MIN_MINOR)과 Ghidra 가
 바라는 JDK(JAVA_MIN_DEFAULT · GHIDRA_JAVA_MIN · 1.17.1).
 """
 
 PACKAGE = "rea-agents"
 VERSION = "6.10.1"
 NODE_RANGE = "^22.23.4 || ^24.22.1 || >=26.12.1"
-NODE_VERSION = "22.23.5"
-NODE_SHA256 = {            # https://nodejs.org/dist/v22.23.5/SHASUMS256.txt (read 2026-11-27)
-    "win-x64.zip": "4a191082e9706866830379d577d2cc8a50c776fcd9436a8d061b063ed0d9a0e3",
-    "linux-x64.tar.xz": "cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8",
-    "darwin-arm64.tar.gz": "e7131995759b61a0170b646010d2ad35a5d37b4cb0d471f3e8317eac6f742f3d",
-    "darwin-x64.tar.gz": "c53383238206b9ae4db23c5d8a63645e2e753bec8ab51a49cc81939aa64e9422",
+NODE_VERSION = "22.24.0"
+NODE_SHA256 = {            # https://nodejs.org/dist/v22.24.0/SHASUMS256.txt (read 2026-12-10)
+    "win-x64.zip": "4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366",
+    "linux-x64.tar.xz": "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2",
+    "darwin-arm64.tar.gz": "3c50870c74752340f1413be9b5005f1b1d71dbbe8e1a890a9425568614a75b5b",
+    "darwin-x64.tar.gz": "c31d8e8e0312aa534472f9bbc08745cc00df11ec32038a29a52c34a486478741",
 }
 NODE_URL = "https://nodejs.org/dist/v{version}/node-v{version}-{name}"
 # VERSION 이 받는 Ghidra — GHIDRA_LINE.x 가운데 부판이 GHIDRA_MIN_MINOR 이상(6.10.1 의 dist/mcp/binary-*.js 「GhidraReleasePolicy」:

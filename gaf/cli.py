@@ -863,6 +863,9 @@ async def _serve_locked(paths, port, starting):
     app = build(paths.root)
     # 1.34.0 B: 프로그램 새 판을 하루 한 번(PC 하나에 한 번) 읽는다 · C1: 서랍 원문 저장소의 최신 판도 같이
     app.conductor.program_check = lambda: newversion.check(others=originals.checks())
+    # 1.35.0: 외부 부품(부품 표의 줄)의 새 판도 프로그램 확인 뒤에 같이 — 설정 「프로그램」에 보이기만 한다
+    from . import parts_latest
+    app.conductor.parts_check = lambda force=False: parts_latest.check(force=force)
     # GPT 받아쓰기의 키(1.9.0): 아래의 환경 정리는 이름에 KEY 가 든 변수를 지운다 — 그 앞에서 읽어 받아쓰기에만 쓴다(세션에는 넘기지 않는다).
     voice_key = os.environ.get(cloudvoice.ENV, "")
     winpath.refresh()                          # 1.32.0 다른 눈 검토 1: 설치가 방금 깐 Git · Unity CLI 의 자리(레지스트리의 PATH)
@@ -2385,10 +2388,17 @@ def _part_table(args, *, run=subprocess.run, which=shutil.which, version=None) -
     except parts.PartsError as exc:
         print(f"오류: {exc}", file=sys.stderr)
         return 1
+    # 1.35.0: 지휘자가 하루 한 번 읽어 둔 최신 판(접근 값 폴더의 upstream.json) — 네트워크를 부르지 않는다 · 없으면 비운다
+    try:
+        from . import newversion, parts_latest
+        latest = parts_latest.latest_by_id(newversion.seen())
+    except (OSError, ValueError):
+        latest = {}
     for item in found:
         have = item.have or "—"
         want = item.want or "판을 박지 않음"
-        print(f"[{PART_STATE[item.state]}] {item.name} — 이 PC {have} · 표 {want}" + (f" · {item.detail}" if item.detail else ""))
+        newest = f" · 최신 {latest[item.id]}" if latest.get(item.id) else ""
+        print(f"[{PART_STATE[item.state]}] {item.name} — 이 PC {have} · 표 {want}{newest}" + (f" · {item.detail}" if item.detail else ""))
     off = sum(item.state in ("differ", "older", "missing") for item in found)
     print(f"표와 다른 것 {off}개 — python -m gaf parts sync 로 맞춘다" if off else "표와 같다")
     return 1 if off else 0
