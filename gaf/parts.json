@@ -14,7 +14,7 @@
     },
     {
       "id": "openai-codex", "group": "A", "name": "Codex SDK(+ 딸린 Codex CLI)", "kind": "pypi",
-      "package": "openai-codex", "version": "0.172.0", "pin": "exact", "sha256": null,
+      "package": "openai-codex", "version": "0.175.0", "pin": "exact", "sha256": null,
       "source": "https://pypi.org/project/openai-codex/", "install": "setup",
       "winget": "OpenAI.Codex", "npm": "@openai/codex",
       "login": "프로그램 화면의 로그인 단추(각자의 ChatGPT 구독)",

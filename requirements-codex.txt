@@ -531,19 +531,19 @@ openai-agents==0.27.0 \
     --hash=sha256:0156cdb28f363b097b13fc975323326d39fa15c1030c7b5d0fbd0140df189ec3 \
     --hash=sha256:8cc6728294a5d76ef2d1aa84f447c131928c5a1fd321e21866e287a3d0118c47
     # via -r requirements-codex.in
-openai-codex==0.172.0 \
-    --hash=sha256:b1feee9a28928f40497a8ae60b72bc805288ded4908f0bae6a4f575c9b267afb \
-    --hash=sha256:c137d2d6330544d0e8c97f2a1b8e20dad12f66a2e84ca2d7c101e82bd3defbe0
+openai-codex==0.175.0 \
+    --hash=sha256:201d39c2b833ecae0a06d915bb0caeb4bce771e1004d80e5b844e1b108dad55f \
+    --hash=sha256:9c9409edac7528a12e4ca4d41b64c70cde67b8b1e988546b63ecc974c4efa0ca
     # via -r requirements-codex.in
-openai-codex-cli-bin==0.172.0 \
-    --hash=sha256:0fc2b9270aff7b8ec213903a38a36bfd2d6fbe4017ed33f52d285b9cde74f3c8 \
-    --hash=sha256:1e7cf7f9698705d9dfa21a8198ef593a9787eb70f7847e32fcc0884781f9b641 \
-    --hash=sha256:371707cc2d9c0fdc2ef8e144deb835bdcd3226bec0bbd76d85c704262fabc2ab \
-    --hash=sha256:909062fd87c64035dff307af1fb9af603686bd50f5e2ad7b0032887dfb1f7c37 \
-    --hash=sha256:98b524c3a68438db8c6f7c859359f172d84d3ab9480dd2e4704d5c94559b2d0f \
-    --hash=sha256:a8c4c3e23595aa48ea38179d20544d6ee6a58889cc5967cf034822c5b1242f8a \
-    --hash=sha256:ad7b2aaf2769abf3437e5aa336541e14e8447de918d8f4f3440f7a7b97c4ea5f \
-    --hash=sha256:ced0578532dcb49413a298e480cabfcacc025bb882029ea2469c6c474a8fb799
+openai-codex-cli-bin==0.175.0 \
+    --hash=sha256:032c104a0d5f0cfa116668ad805b5bfde1ede4b226dcb057267bd1bd35221095 \
+    --hash=sha256:38d05b1f66e90023dc34144af44862abcdcbc08e595fbdb49b16a2e0e8a1f003 \
+    --hash=sha256:6323360c72dca0f2d42d54952bea003b78b7925cad72d539e4e1ef134bf82a38 \
+    --hash=sha256:65168c39a095de820841cfa12eeadd6ca8a6b43084dc9469fab24f49245c7d39 \
+    --hash=sha256:cf75c4017ffe36edf0a39289db4566489fc54586be44506447f489f72bc8f7ad \
+    --hash=sha256:d09ae5f7ca7a2a778e057904aa802236761f7b92e773f71bbf8284bc5abb9ec3 \
+    --hash=sha256:deea6ff2226412580e24e2c655512f76413607c945dba9b0a531c05e915cdb92 \
+    --hash=sha256:f8ea54bffb70a44b82034c3e376ac77b1a14a6033f056290982bbee3bcf16dc4
     # via openai-codex
 opentelemetry-api==1.46.1 \
     --hash=sha256:070965952c8c5c5fe4784b19c1a413aaa9d4f9e0651bc3cbac4aa8a74888acd9 \

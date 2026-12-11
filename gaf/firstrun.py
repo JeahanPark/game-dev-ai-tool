@@ -159,6 +159,10 @@ def _codex(*, run, which, read_registry_path=None):
         return resolved.path
     installed = False
     broken = resolved if resolved.reason == CODEX_NOT_RUNNABLE else None
+    if broken and broken.source == "부품에 딸림":
+        # 1.36.4: 딸린 것은 PATH · WinGet · npm 보다 앞이라 새로 깔아도 그 파일을 고른다(실행도 그 파일) — 헛설치를 하지 않는다
+        print(CODEX_NOT_RUNNABLE + " · " + broken.detail)
+        return None
 
     def install(command):
         nonlocal installed, resolved, broken

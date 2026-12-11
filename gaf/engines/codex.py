@@ -319,10 +319,12 @@ def _global_npm_codex(environ):
 def resolve_codex(*, configured=None, which=None, bundled=None, run=None, install_root=None,
                   environ=None, refresh_path=False, read_registry_path=None, verify_version=True,
                   use_default_sources=True, venv=None, winget=None, npm=None) -> CodexResolution:
-    """설정 → PATH → SDK 동반 → 설치 venv → WinGet → npm의 공통 후보 순서.
+    """설정 → SDK 동반 → 설치 venv → PATH → WinGet → npm 의 차례에서 처음 있는 실행 파일 하나 — 실행 · 점검 · 설치 · 로그인이 같은 파일.
 
-    설치·점검만 판을 확인하고 낮은 외부 판을 동반 사본으로 대체한다. 실행 탐색은 파일 존재만 본다.
-    명시 설정은 실패해도 다른 설치로 바꾸지 않는다. venv·winget·npm 찾기는 경로 목록을 돌려주는 함수다.
+    1.36.4: 부품에 딸린 것(표가 고정한 SDK 와 같은 판)을 PATH 보다 먼저 본다 — 그 앞에는 실행이 PATH 의 낮은 판(이 PC 의 npm 전역
+    0.172.0)을 띄우는데 점검은 「딸린 CLI」를 보고 맞다고 했다. 점검 · 설치는 고른 파일의 --version 으로 돌아가는지와 판(표보다
+    낮으면 「판이 낮다」)만 더 보고, 다른 파일로 건너가지 않는다(실행은 그 파일을 띄우니까). venv·winget·npm 찾기는 경로 목록을
+    돌려주는 함수다.
     """
     # 12-03 전수 조사 E3: 기본 찾기(넘기지 않았거나 shutil.which — 점검이 넘기는 기본값)는 PATH 의 온전한 폴더만 본다
     which = path_which if which is None or which is shutil.which else which
@@ -351,6 +353,11 @@ def resolve_codex(*, configured=None, which=None, bundled=None, run=None, instal
         if configured:
             yield from ((path, "설정") for path in _native_codex(configured))
             return
+        if use_default_sources or bundled is not None:
+            cli = find_bundled_codex(bundled)
+            if cli:
+                yield Path(cli), "부품에 딸림"
+        yield from from_source(venv, lambda: _venv_codex(root), "부품에 딸림")
         shim = which("codex")
         if shim:
             yield from ((path, "PATH") for path in _native_codex(shim))
@@ -365,50 +372,29 @@ def resolve_codex(*, configured=None, which=None, bundled=None, run=None, instal
                     candidate = Path(folder) / name
                     if candidate.is_file():
                         yield from ((path, "PATH") for path in _native_codex(candidate))
-        if use_default_sources or bundled is not None:
-            cli = find_bundled_codex(bundled)
-            if cli:
-                yield Path(cli), "부품에 딸림"
-        yield from from_source(venv, lambda: _venv_codex(root), "부품에 딸림")
         yield from from_source(winget, lambda: _winget_codex(environ), "winget")
         yield from from_source(npm, lambda: _global_npm_codex(environ), "npm")
 
-    failed = None
-    old = None
-    seen = set()
     for path, source in candidates():
-        if old is not None and source in {"winget", "npm"}:
-            return old
         try:
             path = path.resolve()
-            key = os.path.normcase(str(path))
-            if key in seen or not path.is_file():
+            if not path.is_file():
                 continue
-            seen.add(key)
         except OSError:
             continue
         if not verify_version:
             return CodexResolution(str(path), source)
+        # 1.36.4: 실행이 띄울 그 파일만 본다 — 돌지 않으면 다른 파일로 건너가지 않고 알린다(건너가면 점검은 맞다는데 실행은 깨진다)
         version = _codex_version(path, run)
         if not version:
-            failed = failed or CodexResolution(source=source, minimum=minimum, reason=CODEX_NOT_RUNNABLE)
-            continue
-        result = CodexResolution(str(path), source, version, minimum)
-        if source in {"설정", "부품에 딸림"}:
-            return result
-        if old is None:
-            if _version_key(version) >= _version_key(minimum):
-                return result
-            old = result
-        # 낮은 PATH 판 뒤에는 동반 사본까지만 본다. 외부 설치끼리 순서를 뒤집지 않는다.
-        if source in {"winget", "npm"}:
-            return old
-    return old or failed or CodexResolution(source="설정" if configured else "", minimum=minimum, reason=CODEX_NOT_FOUND)
+            return CodexResolution(source=source, minimum=minimum, reason=CODEX_NOT_RUNNABLE)
+        return CodexResolution(str(path), source, version, minimum)
+    return CodexResolution(source="설정" if configured else "", minimum=minimum, reason=CODEX_NOT_FOUND)
 
 
 def find_codex(which=None, bundled=None, *, run=None, configured=None,
                venv=None, winget=None, npm=None, read_registry_path=None) -> str | None:
-    """실행용 탐색: 판을 묻지 않고 PATH → 딸린 것 순서로 파일 존재만 본다.
+    """실행용 탐색: resolve_codex 와 같은 차례(설정 → 딸린 것 → PATH → WinGet → npm)에서 판을 묻지 않고 처음 있는 파일을 고른다.
 
     기본 which를 바꿔 넘겼으면 바깥 자리도 명시적으로 주입해야 한다.
     bundled는 파일 하나, venv·winget·npm은 파일 목록, read_registry_path는 PATH 문자열을 돌려준다.
