@@ -91,6 +91,20 @@ FOLLOWTHROUGH_ACTIONS = frozenset(engine_base.tool_label(name) for name in (
 # 12-03 전수 조사 T9: 행동으로 치지 않는 총괄 도구(보기만 한다) — 새 총괄 도구는 둘 중 하나에 넣는다(시험이 빠진 것을 잡는다)
 FOLLOWTHROUGH_READS = frozenset(engine_base.tool_label(name) for name in (
     "team", "owner", "result", "show", "check_list", "review_list", "library_list", "library_show", "jobs", "job_out"))
+# 1.36.2(1.36.1 첫 꼴에서 미룬 것): Claude 엔진은 역할이 셸로 고친(전에 Read 한) 파일에 「Note: <경로> changed on disk since you last read
+# it …」 알림을 붙인다 — 역할이 그것을 바깥 손으로 보고했다(12-10 · 세 번 다 그 역할의 Bash 쓰기와 같은 초). Claude 역할의 지시문 머리에
+# 싣는다(Codex 0.172.0 에는 그 글이 없다)
+DISK_NOTE = ("파일 내용을 손으로 고칠 때는 Edit · Write 도구를 쓴다. 셸 명령(빌드 · 생성 · 스크립트)이 파일을 쓴 뒤 "
+             "「changed on disk since you last read it」 알림이 오면 방금 네 명령이 쓴 파일인지부터 보고, 그렇다면 바깥 변경으로 "
+             "보고하지 않는다.")
+# 1.36.2 ⑦(12-11 총괄 — 범위 밖 빌드 사고의 뿌리): Claude 엔진은 셸을 부를 때마다 작업 폴더에서 시작하게 띄운다(engines/claude.py 의
+# CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR) — 지시문의 「작업 폴더는 … 다」 바로 뒤에 Claude 계열에만 싣는다
+# 1.36.2 다른 눈 검토 R1-1(총괄이 정한 글): PowerShell 5.1 에는 `&&` 가 없고, 묶인 CLI 2.1.337 의 PowerShell 도구 설명은 이 값을 켜도
+# 「Working directory persists between commands」 그대로다 — 두 셸의 꼴을 따로 적고 도구 설명과 다르다고 밝힌다
+SHELL_NOTE = ("셸 명령은 Bash · PowerShell 모두 부를 때마다 이 폴더에서 시작한다 — 앞 부름의 `cd` · `Set-Location` 은 이어지지 않는다"
+              "(도구 설명에 「Working directory persists」 라고 적혀 있어도 여기서는 이어지지 않는다). 다른 폴더에서 돌릴 것은 전체 경로로 "
+              "쓰거나 한 부름 안에서 옮긴다 — Bash 는 `cd <폴더> && …`, PowerShell 은 `Set-Location <폴더>; if ($?) { … }`"
+              "(`;` 로만 이으면 옮기기가 실패해도 뒤 명령이 이 폴더에서 돈다).")
 BLOCKED_OPTIONS = ("같은 역할에 다시 맡긴다", "총괄에게 넘긴다", "그대로 둔다")
 SPLIT_IGNORED = ('총괄에게 「{name}」의 압축이 잦다고 두 번 알려도 나누지 않았어요. '
                  '나누려면 총괄에게 「{name} 를 팀으로 나눠」라고 하고, 아니면 알림을 지우세요')
@@ -617,6 +631,147 @@ def is_blocked_answer(text: str) -> bool:
     return bool(lines) and (_blocked_line(lines[0]) or _blocked_line(lines[-1]))
 
 
+# 1.36.2 ⑨(12-11 총괄): 「앞 일 막힘」 줄의 까닭 한 줄 — LLM 없이 일 기록에서만 고른다. 차례(코드 그대로 — R4 총괄 결정):
+# (가) 지휘자가 끊은 까닭(한도 · 돈 · API 키 — _Outcome.stop) → (나) 「시간 한도」(지휘자가 끊으면 엔진이 딸린 오류를 낼 수 있어 엔진
+# 갈래보다 먼저) → (다) 엔진이 알려 준 오류 갈래(Claude SDK 의 AssistantMessage.error · Codex 앱 서버의 codexErrorInfo) → (라) 지휘자 ·
+# 엔진이 적는 오류 글의 머리 → (마) 그 밖의 오류는 「엔진 오류」(날 영어 · 주소는 싣지 않는다) → (바) 「검사 실패」 → (사) 지휘자 확인
+# (결과물 · 검토) → (아) 역할 답의 「막힘:」 첫 문장(판정과 같은 눈 — 답의 끝 줄 → 첫 줄) → (자) 없으면 빈 글(화면은 때만).
+# 1.36.2 가 끝맺는 막힘 · 문제 기록에는 늘 ending 칸이 있다(까닭이 없으면 빈 갈래) — 그 칸이 없는 기록(1.36.1 까지)만 결과 글에서 읽는다.
+# {engine} 은 「Claude 」 · 「GPT 」(모르는 엔진은 빈 글)
+END_KIND_WORDS = {
+    "limit": "{engine}한도에 걸려 끊김", "paid": "{engine}한도에 걸려 끊김",          # 지휘자가 끊었다(한도 문 · 구독 100% 뒤 돈)
+    "api": "API 키로 열리지 않아 끊김",
+    "no_session": "세션을 열지 못함",                                                # 지휘자가 세션을 열지 못해 닫은 일(R4-7)
+    # Claude SDK AssistantMessageError — rate_limit 은 묶인 CLI(2.1.337)가 구독 한도 글 · 1M 문맥 크레딧 · 모델 막힘에도 붙인다.
+    # 서버가 잠깐 막은 것(「Server is temporarily limiting requests」)은 엔진이 rate_limit_busy 로 가른다(R4-8) · 기다려도 풀리지 않는
+    # 크레딧 필요(모델 · 1M 문맥)는 rate_limit_credits · 모델 막힘은 rate_limit_model(R4-11 — engines.claude.error_kind)
+    "rate_limit": "{engine}한도에 걸려 끊김", "rate_limit_busy": "요청이 몰려 끊김", "billing_error": "결제 · 크레딧 문제로 끊김",
+    "rate_limit_credits": "결제 · 크레딧 문제로 끊김", "rate_limit_model": "모델을 쓸 수 없어 끊김",
+    "authentication_failed": "로그인이 풀려 끊김", "invalid_request": "엔진이 요청을 받지 않음", "server_error": "모델 서버 오류로 끊김",
+    "prompt_too_long": "대화가 너무 길어 끊김",           # invalid_request 인데 글이 「Prompt is too long」(엔진이 가른다 — R4-5)
+    "max_output_tokens": "답 · 대화가 너무 길어 끊김", "model_not_found": "모델을 찾지 못함",
+    "usageLimitExceeded": "{engine}한도에 걸려 끊김", "rateLimitExceeded": "요청이 몰려 끊김",   # Codex CodexErrorInfo
+    "sessionBudgetExceeded": "세션 예산을 넘어 끊김", "apiKeySpendLimitExceeded": "API 지출 한도에 걸려 끊김",
+    "projectSpendLimitExceeded": "API 지출 한도에 걸려 끊김", "organizationSpendLimitExceeded": "API 지출 한도에 걸려 끊김",
+    "contextWindowExceeded": "대화가 너무 길어 끊김", "serverOverloaded": "모델 서버가 바빠 끊김",
+    "internalServerError": "모델 서버 오류로 끊김", "unauthorized": "로그인이 풀려 끊김", "badRequest": "엔진이 요청을 받지 않음",
+    "modelNotFound": "모델을 찾지 못함", "flexUnavailable": "모델을 쓸 수 없어 끊김", "policyCapacityUnavailable": "모델을 쓸 수 없어 끊김",
+    "cyberPolicy": "정책에 걸려 멈춤", "bioPolicy": "정책에 걸려 멈춤", "misalignmentPolicyViolation": "정책에 걸려 멈춤",
+    "tooManyDenials": "거절이 많아 멈춤", "sandboxError": "샌드박스 오류",
+    "httpConnectionFailed": "연결이 끊김", "responseStreamConnectionFailed": "연결이 끊김",
+    "responseStreamDisconnected": "연결이 끊김", "responseTooManyFailedAttempts": "연결이 끊김",
+}
+# 지휘자 · 엔진이 스스로 적는 오류 글의 머리 → 쉬운 말(옛 기록은 갈래 없이 이 글만 있다)
+END_TEXT_WORDS = (
+    ("세션이 없다", "세션을 열지 못함"), ("세션 프로세스가 끝났다", "세션 프로세스가 끝남"), ("턴을 끊었다", "턴이 끊김"),
+    ("문(PreToolUse 훅)이 돌지 않아", "문이 돌지 않아 멈춤"), ("턴이 끝났다는 알림이 오지 않았다", "턴 끝 알림이 오지 않음"),
+    ("한도가 차 보내지 않았다", "{engine}한도에 걸려 끊김"), ("계정이 구독 100% 뒤 돈으로", "{engine}한도에 걸려 끊김"),
+    ("한 턴에 모델 부름이", "모델 부름 횟수에 걸려 멈춤"),
+    ("OpenAI 의 분당 한도에 걸렸어요", "요청이 몰려 끊김"), ("OpenAI 키가 맞지 않아요", "API 키를 못 써 끊김"),
+    ("OpenAI 키의 권한이 모자라요", "API 키를 못 써 끊김"), ("GPT API 크레딧이 다 됐다고", "결제 · 크레딧 문제로 끊김"),
+    ("이 모델은 API 에 없어요", "모델을 찾지 못함"), ("지휘자의 문이 닫혀 다음 API 요청을", "API 길이 닫혀 멈춤"),
+    # R4-4: GPT API 엔진이 도는 턴 가운데 이 PC 의 장부에 거절당했다(gptapi.classify ← openai_spend 의 글) — 설정 「GPT API 크레딧」 줄의 낱말
+    *((openai_spend.FULL.split(" — ")[0], "이 PC 의 {engine}API 크레딧 상한에 걸려 멈춤"),),
+    *((head.split("{")[0].split(" — ")[0], "{engine}API 장부를 못 써 멈춤")
+      for head in (openai_spend.BROKEN, openai_spend.BUSY, openai_spend.CLOCK_BACK)),
+    (openai_spend.UNKNOWN_PRICE.split(" — ")[0], "값을 모르는 모델이라 멈춤"),                   # R7-6
+)
+# 지휘자가 끝맺으며 본 것(ending 의 check) — (사)
+END_CHECK_WORDS = {"expect": "결과물 확인 실패", "review": "검토에서 채택되지 않음"}
+_END_LIMIT = re.compile(r"^(\S+) [^—\n]*?한도 [\d.?]+% — ")       # _limit_text 의 꼴(「claude 주간 한도 100% — …」)
+_END_ERROR_HEADS = ("(오류: ", "(엔진 오류: ")                       # 결과 글의 오류 줄(_finish_task · Codex 엔진)
+# R4-3 · R7-4: 1.36.1 까지의 기록에는 갈래가 없다 — 엔진이 한도로 끊으며 남긴 꼴만 한도로 읽는다(v1.36.1 코드에서 읽은 꼴):
+# Codex 는 답 끝에 「(엔진 오류: <turn.error>)」(codex.py 1095 — 「You’ve hit your usage limit. …」 · 뒤가 잘린 꼴) · Claude 는 CLI 의 답
+# 그대로라 문제 있음 기록의 결과 글 첫 줄(머리만 본다 — 아래 창 이름). 오류 줄은 그 글로 시작할 때만 · 인용(가운데 줄 · 들여 씀 · 「(오류: 검사
+# 출력: …)」) · 검사가 실패한 기록 · 막힘 기록(R10-3 — 첫 줄이 한도 글을 이야기하는 막힘 답)은 아니다. 굽은 · 곧은 따옴표
+# R10-8: 머리는 묶인 CLI 2.1.337(v1.36.1 과 같은 판)의 「You've hit your ${창 이름}${뒤}」 — 창 이름은 「limit」 · 「usage limit」 · 「session
+# limit」 · 구독 창(U6e: 5-hour · weekly · Opus · Sonnet · Fable limit). 돈 창(usage credit · monthly spend · 묶음 예산)은 넣지 않는다
+_END_USAGE_LINE = re.compile(r"You[’'`]?ve hit your (?:(?:usage|session|5-hour|weekly|Opus|Sonnet|Fable) )?limit\b", re.IGNORECASE)
+END_BLOCKED_CHARS = 60
+END_BLOCKED_SCAN = 240                  # R7-3: 막힘 줄은 이만큼만 본다(보이는 60자 + 떼는 표시의 여유)
+# R7-2 · R10-2 · R10-5: 강조 쌍 — 여는 별은 줄의 처음 · 빈칸 · 여는 괄호(「(「『[」) · 가운뎃점 · 따옴표 뒤에서 글자나 여는 괄호 · 따옴표
+# 앞에 붙을 때만(「**/*.md」 의 별은 열지 않는다). 닫는 별은 바로 앞이 글자면 줄 끝 · 빈칸 · 문장부호 · 한글(「**권한**이」) · 가운뎃점 · % ·
+# 따옴표 앞, 바로 앞이 문장부호(「docs/**」)면 줄 끝 · 빈칸 · 문장부호 · 따옴표 앞만(한글 앞은 아니다 — 「docs/**에」)
+_END_EMPHASIS = re.compile(
+    r"(?:(?<=^)|(?<=[\s(「『\[·'\"‘“]))(\*{1,3})(?=\w|[(「『\['\"‘“])(.+?)"
+    r"(?:(?<=\w)\1(?![^\s.,!?:;)」』\]가-힣·%'\"’”])|(?<=[^\s*\w])\1(?![^\s.,!?:;)」』\]'\"’”]))")
+
+
+def _end_engine(name: str) -> str:
+    return {"claude": "Claude ", "codex": "GPT "}.get(_base_engine(str(name or "").strip().lower()), "")
+
+
+def blocked_words(lines) -> str:
+    """줄들 가운데 처음 만난 「막힘: <이유>」의 첫 문장(앞 일 막힘 줄의 까닭 · 60자까지) — 없으면 빈 글. 머리(「막힘:」 둘레)를 싼 표시
+    · 백틱 · 강조 쌍(_END_EMPHASIS — 「**굵게**」)만 떼고 낱말 안의 글자(`gaf_hook.py` · `__init__.py` 의 밑줄 · `docs/**` · `a*b*c` ·
+    `**/*.md` 의 별)는 그대로 둔다(R4-6 · R7-2 · R10-2). 「- **막힘: …**」처럼 여는 별이 「막힘」 바로 앞에 붙어 줄 전체를 싼 꼴만 줄 끝의
+    별을 뗀다(R10-1 — 「**막힘:** … gaf/**」 · 「* 막힘: … gaf/**」 의 끝 글롭은 그대로). 정규식 앞에서 보이는 길이 + 여유(END_BLOCKED_SCAN)로
+    자른다 — 지휘자의 이벤트 루프에서 부르니 긴 줄(6만 자)에 멈추지 않게(R7-3) · 그렇게 잘려 문장이 끝나지 않았으면 「…」(R10-4).
+    남은 한계(표시가 남는 쪽): 「쓰기**권한**이」 · 「**docs**/」 · 「****x****」."""
+    for line in lines:
+        found = _BLOCKED.match(line)
+        if not (found and _blocked_line(line)):
+            continue
+        head, rest = line[:found.end()], line[found.end():]
+        cut = len(rest) > END_BLOCKED_SCAN
+        words = rest[:END_BLOCKED_SCAN].replace("`", "")
+        at = head.find("막힘")
+        closed = re.match(r"\s*\*+(?=\s)", words)                                    # 「**막힘:** …」 — 라벨만 굵게 하고 닫았다
+        wrapped = head[:at].endswith("*") and "*" not in head[at:] and not closed       # 「- **막힘: …**」 — 줄 전체를 쌌다
+        words = re.sub(r"^\s*(?:[*_]+(?=\s))?", "", words)                      # 「**막힘:** …」 · 「__막힘:__ …」의 닫는 표시
+        if wrapped:
+            words = re.sub(r"\s*\*+\s*$", "", words)                               # 줄 전체를 싼 「**막힘: …**」의 끝
+        words = _END_EMPHASIS.sub(r"\2", words).strip()                            # 문장 안의 강조 쌍
+        parts = re.split(r"(?<=[.!?。])\s", words, maxsplit=1)
+        words = parts[0].rstrip(".!?。 ")
+        if cut and len(parts) == 1 and words:
+            words += "…"                                                               # R10-4: 240자에서 잘린 문장
+        return _brief(words, END_BLOCKED_CHARS)
+    return ""
+
+
+def answer_blocked_words(text: str) -> str:
+    """역할 답의 「막힘:」 문장 — 판정(is_blocked_answer)과 같은 눈으로 끝 줄 → 첫 줄 차례(R4-2)."""
+    lines = [line for line in str(text or "").splitlines() if line.strip()]
+    return blocked_words([lines[-1], lines[0]]) if lines else ""
+
+
+def end_reason(record: dict, engine: str = "") -> str:
+    """「앞 일 막힘」(막힘 · 문제 있음으로 끝난 일)의 까닭 한 줄 — 없으면 빈 글. engine 은 기록에 엔진이 없을 때(옛 기록) 쓸 역할의 엔진."""
+    if record.get("status") not in ("blocked", "problem"):
+        return ""
+    ending = record.get("ending") if isinstance(record.get("ending"), dict) else None
+    result = str(record.get("result") or "")
+    if ending is not None:
+        error, kind, engine = str(ending.get("error") or ""), str(ending.get("kind") or ""), str(ending.get("engine") or engine)
+        check, blocked = str(ending.get("check") or ""), str(ending.get("blocked") or "")
+    else:                                         # 1.36.1 까지의 기록 — 결과 글의 오류 줄에서 읽는다
+        lines = result.splitlines()
+        line = next((line for line in lines if line.startswith(_END_ERROR_HEADS)), "")
+        error = line.split(": ", 1)[1] if line else ""
+        error, kind, check = (error[:-1] if error.endswith(")") else error), "", ""
+        # R10-3: 첫 줄 규칙은 문제 있음(v1.36.1 의 _task_status — 엔진이 실패한 결과는 늘 problem)일 때만 · 막힘 답은 막힘 문장
+        if record.get("check_ok") is not False and (_END_USAGE_LINE.match(error) or not line and lines
+                                                    and record.get("status") == "problem" and _END_USAGE_LINE.match(lines[0])):
+            kind = "limit"                                                                           # R4-3 · R7-4
+        blocked = blocked_words(reversed(lines))                     # 결과 글 끝에 지휘자 줄이 붙으니 끝 줄부터(R4-2)
+    if kind == "timeout" or error.startswith("시간 초과("):                                         # (나)
+        return "시간 한도"
+    limit = _END_LIMIT.match(error)
+    if limit and kind in ("", "limit"):
+        engine, kind = limit.group(1), "limit"
+    words = END_KIND_WORDS.get(kind) or next((words for head, words in END_TEXT_WORDS if error.startswith(head)), None)
+    if words:                                                                                        # (가) · (다) · (라)
+        return words.format(engine=_end_engine(engine))
+    if kind or error:                                                                                # (마)
+        return "엔진 오류"
+    if record.get("check_ok") is False:                                                             # (바)
+        return "검사 실패"
+    if check in END_CHECK_WORDS:                                                                     # (사)
+        return END_CHECK_WORDS[check]
+    return "막힘: " + blocked if blocked else ""                                                     # (아)
+
+
 # 이 상태의 이름 참조가 있는 역할은 일 · 검토를 시작하지 않는다(사람이 풀 때까지). refused · moved 는 짝 폴더 자체를 못 쓰는 것이다 —
 # 그 이름의 경로를 세션 · 스크립트에 주지 않는다(짝 폴더 아래의 한 줄만 닫힌 escaped · barred 는 기다리게 하지 않는다 — 11-26 Opus 검수).
 NAME_WAITS = ("undeclared", "unpaired", "missing", "invalid", "refused", "moved", "unknown")
@@ -1124,6 +1279,7 @@ class _Outcome:
     api_refused: bool = False                  # 1.31.0: API 키로 연 세션을 API 가 거절했거나(api_refused 사건) 키로 열리지 않았다
     compacted: bool = False                    # 이 턴 안에서 엔진이 대화를 압축했다(12-03 전수 조사 L2)
     cost_upper: bool = False                   # 1.36.1: 값이 윗값이다 — 다시 연 세션의 첫 값을 엔진이 가리지 못했다(앞 프로세스의 값이 섞였을 수 있다)
+    error_kind: str = ""                       # 1.36.2 ⑨: 실패한 결과에 엔진이 붙인 오류 갈래(Claude AssistantMessage.error · Codex codexErrorInfo)
 
     def absorb(self, other: "_Outcome") -> None:
         """다른 턴의 비용 · 턴 수 · 시간을 더한다. 뒷정리 턴의 한도 멈춤(유료 신호로 끊은 것 포함 — 12-09 다른 눈 검토 N2)도 잃지 않는다."""
@@ -1135,6 +1291,18 @@ class _Outcome:
             self.usage[key] = self.usage.get(key, 0) + value
         if other.stop in ("limit", "paid"):
             self.ok, self.error, self.stop = False, other.error, other.stop
+
+
+def _ending(out: _Outcome, engine: str) -> dict:
+    """1.36.2 ⑨: 일 기록에 남길 끝난 사정 — 지휘자가 끊은 까닭(한도 · 돈 · API 키 · 시간) · 엔진이 알린 갈래 · 오류 글의 앞 · 엔진 이름.
+    까닭이 없으면 갈래 · 글이 빈 칸이다(R4-1 — 칸이 있으면 결과 글을 읽지 않는다)."""
+    if out.stop in ("limit", "paid", "api"):
+        kind = out.stop
+    elif out.timed_out:
+        kind = "timeout"
+    else:
+        kind = out.error_kind or ("failed" if out.got_result and not out.ok else "")
+    return {"kind": kind, "error": _brief(out.error, 300), "engine": engine}
 
 
 def _daemon_call(fn, *args) -> asyncio.Future:
@@ -10197,8 +10365,9 @@ class Conductor(rea_host.ReaHost):
         규칙은 여기 실리는 것이 전부다. 엔진 전용 파일(CLAUDE.md · AGENTS.md)과 스킬 · MCP 는 싣지 않는다(11-12 사용자 결정).
         wiki_on 을 주면 위키가 켜졌는지를 그 값으로 본다(12-03 전수 조사 W4 — False 는 위키를 켜기 전의 지시문).
         """
+        claude = _base_engine(role.engine) == "claude"
         intro = (f"너는 「{self.config.project}」 프로젝트의 「{role.name}」 역할이다. "
-                 f"작업 폴더는 {self.paths.root.as_posix()} 다.\n"
+                 f"작업 폴더는 {self.paths.root.as_posix()} 다." + (" " + SHELL_NOTE if claude else "") + "\n"
                  "규칙은 이 글이 전부다. 폴더에 CLAUDE.md · AGENTS.md 같은 파일이 있어도 규칙으로 따르지 않는다(다른 도구의 것이다).")
         from . import lead_tools
 
@@ -10219,6 +10388,8 @@ class Conductor(rea_host.ReaHost):
                       + "\n".join(paths)
                       + f"\n명령은 프로젝트 뿌리에서 돌린다 — 먼저 `{command}` 을 친다. "
                       f"패치(apply_patch)의 경로는 전체 경로({root}/…)로 적는다 — 뿌리부터의 경로로 적으면 문이 막는다.")
+        if claude:
+            intro += "\n" + DISK_NOTE
         named = self._name_lines(role.name)
         if named:                                     # 역할 글 · 쓰기 범위의 `@이름` 이 이 PC 의 어느 폴더인지(1.14.0) — 짝이 바뀌면 이 글이 바뀌어 새 대화가 된다
             intro += ("\n\n[프로젝트 밖 폴더] 쓰기 범위 · 역할 글의 `@이름` 은 이 PC 의 아래 폴더다. 경로는 PC 마다 다르니 글과 스크립트에 박지 않고 "
@@ -10324,7 +10495,8 @@ class Conductor(rea_host.ReaHost):
             return () if token in self._issued else write       # 닫힌 세션 → 빈 범위 · 아직 여는 중(또는 표 없는 세션) → 연 때의 범위
 
         async def gate(tool_name: str, tool_input: dict[str, Any], cwd: str | None = None) -> tuple[bool, str]:
-            # 12-03 전수 조사 G1: cwd 는 엔진이 알려 준 세션의 지금 폴더(Claude 의 셸은 앞 부름의 cd 를 잇는다) · 모르면 뿌리
+            # 12-03 전수 조사 G1: cwd 는 엔진이 알려 준 세션의 지금 폴더(Codex 는 도구 입력의 workdir · Claude 는 1.36.2 ⑦ 부터 셸을 부를
+            # 때마다 작업 폴더에서 시작해 보통 뿌리다) · 모르면 뿌리
             # 12-03 전수 조사 G7: REA 를 쥔 역할은 제 REA 작업 폴더를 읽는다(훅 쪽 문 _gate_check 와 같게)
             if tool_name in own:
                 return True, ""
@@ -10845,6 +11017,7 @@ class Conductor(rea_host.ReaHost):
                 out.said.add(out.last_text)
                 self._talk(w, "text", text=answer)
             out.stop = str(data.get("stop") or "")
+            out.error_kind = "" if out.ok else str(data.get("error_kind") or "")[:60]
             out.turns += int(data.get("turns") or 0)
             out.cost_usd += float(data.get("cost_usd") or 0.0)
             out.cost_upper = out.cost_upper or bool(data.get("cost_upper"))
@@ -12565,6 +12738,21 @@ class Conductor(rea_host.ReaHost):
             record["cost_upper"] = True             # 1.36.1: 윗값이라고 밝힌다(_Outcome.cost_upper)
         else:
             record.pop("cost_upper", None)
+        if status in ("blocked", "problem"):
+            # 1.36.2 ⑨: 끝난 사정(앞 일 막힘 줄의 까닭 — end_reason). R4-1: 까닭이 없어도 칸을 쓴다(결과 글 읽기는 1.36.1 까지의 기록만)
+            ending = _ending(out, w.session_engine or w.role.engine)
+            blocked = answer_blocked_words(answer)            # R4-2: 판정과 같은 눈(답의 끝 줄 → 첫 줄)으로 고른 문장
+            if blocked:
+                ending["blocked"] = blocked
+            # R4-7: 지휘자가 끝맺으며 본 것 — R7-1: 그 확인이 일을 떨어뜨린 때(문제 있음)만. 막힘으로 답한 일은 확인이 붙어 있어도 막힘 문장
+            if status == "problem" and record.get("expect_ok") is False:
+                ending["check"] = "expect"
+            elif status == "problem" and record.get("review") and record.get("review_ok") is False and record.get("reviews"):
+                # R10-7: 검토가 실제로 한 회차라도 돌았을 때만(검토 전에 엔진이 결과 없이 끊긴 일은 review_ok 가 False 로 채워질 뿐이다)
+                ending["check"] = "review"
+            record["ending"] = ending
+        else:
+            record.pop("ending", None)                         # 다시 쓰는 기록에 옛 칸을 남기지 않는다
         self.store.write_task(record)
         if record.get("review"):
             await asyncio.to_thread(self._prune_reviews)
@@ -12830,7 +13018,7 @@ class Conductor(rea_host.ReaHost):
         self._notice(f"post:{letter.id}", "warn", f"「{w.name}」에게 글 {letter.id}을 못 전했어요: {error}")
         if record is not None:
             text = f"세션을 열지 못했다: {error}"
-            self._close_record(record, "problem", text)
+            self._close_record(record, "problem", text, "no_session")
             self._titles.pop(record["id"], None)
             from .lead_tools import check_line
             self._reply(w, letter, f"# 일 {record['id']} 끝: {record.get('title', '')} — {STATUS_WORDS['problem']}",
@@ -12860,9 +13048,16 @@ class Conductor(rea_host.ReaHost):
             self._lead_memo.append(f"사람이 일 {label}을 시작 전에 멈췄다. 사람이 다시 하라고 하기 전에는 다시 맡기지 않는다.")
         self._outside_task(w, f"일 {label}을 시작 전에 멈췄어요.", record["id"])
 
-    def _close_record(self, record: dict, status: str, text: str) -> None:
+    def _close_record(self, record: dict, status: str, text: str, kind: str = "") -> None:
+        """일을 턴 없이 닫는다. kind 는 「앞 일 막힘」 줄의 까닭 갈래(END_KIND_WORDS — 세션을 열지 못함 등 · R4-7)."""
         record.setdefault("verify", "not_run")
         record.update(status=status, finished_at=self._iso(), result=record.get("result") or text)
+        if status in ("blocked", "problem"):          # 1.36.2 ⑨ R4-1: 1.36.2 가 닫는 막힘 · 문제 기록에는 늘 칸이 있다
+            w = self._workers.get(str(record.get("role")))
+            record["ending"] = {"kind": kind, "error": "",
+                                "engine": (w.session_engine or w.role.engine) if w is not None else ""}
+        else:
+            record.pop("ending", None)
         self.store.write_task(record)
         self.store.emit("task.finished", role=record.get("role"), task=record.get("id"), status=status,
                         summary=_brief(text, 200), turns=record.get("turns") or 0,
@@ -12877,9 +13072,12 @@ class Conductor(rea_host.ReaHost):
         self._touch()
 
     def _last_of(self, record: dict) -> dict:
+        # 1.36.2 ⑨: 「앞 일 막힘」 줄의 까닭(why)과 끝난 때(at — 일 기록의 finished_at 이라 다시 켜도 그대로다)
+        w = self._workers.get(str(record.get("role")))
         return {"task": record.get("id"), "title": record.get("title"), "status": record.get("status"),
                 "verify": record.get("verify", "not_run"), "reviewed": bool(record.get("review")),
-                "summary": _brief(record.get("result"), 200), "at": record.get("finished_at")}
+                "summary": _brief(record.get("result"), 200), "at": record.get("finished_at"),
+                "why": end_reason(record, w.role.engine if w is not None else "")}
 
     def _read_task(self, task_id) -> dict | None:
         try:

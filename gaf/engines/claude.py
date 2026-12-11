@@ -172,6 +172,7 @@ def merge_results(rows: list[dict[str, Any]]) -> dict[str, Any]:
         for key, value in (row.get("usage") or {}).items():
             usage[key] = usage.get(key, 0) + (value or 0)
     texts = [text for text in (str(row.get("text") or "").strip() for row in rows) if text]
+    kind = next((row["error_kind"] for row in reversed(rows) if row.get("error_kind")), None)
     return {
         "ok": all(bool(row.get("ok")) for row in rows),
         "text": "\n\n".join(texts),
@@ -184,7 +185,36 @@ def merge_results(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "denials": sum(int(row.get("denials") or 0) for row in rows),
         # 1.36.1 다른 눈의 검토 R1: 하나라도 윗값이면 합친 값도 윗값이다(그 값이 더해져 있다)
         **({"cost_upper": True} if any(row.get("cost_upper") for row in rows) else {}),
+        **({"error_kind": kind} if kind else {}),         # 1.36.2 ⑨: 실패한 결과의 오류 갈래는 마지막 것
     }
+
+
+CREDIT_HEADS = ("you're out of usage credits", "you've hit your monthly spend limit", "you've hit your channel's monthly spend limit")
+
+
+def error_kind(error: Any, texts: Sequence[str]) -> str:
+    """1.36.2 ⑨: CLI 가 만든 오류 메시지의 갈래(AssistantMessage.error) — 실패한 결과에 싣는다(앞 일 막힘 줄의 까닭). 묶인 CLI(2.1.337)가
+    같은 갈래에 다른 사정을 싣는 둘은 글로 가른다(R4-5 · R4-8): invalid_request 의 「Prompt is too long」 → prompt_too_long ·
+    rate_limit 의 「API Error: Server is temporarily limiting requests (not your usage limit) · …」 → rate_limit_busy(잠깐 몰린 것).
+    R4-11: rate_limit 가운데 기다려도 풀리지 않는 것 — 「<모델> requires usage credits.」 · 「You're out of usage credits.」 · 「You've hit
+    your (channel's) monthly spend limit.」(모델 크레딧 필요 · consent 「… now requires usage credits」 포함) · 「API Error: Usage credits
+    required for 1M context」(1M 문맥 크레딧) → rate_limit_credits · 「<모델> is currently unavailable. Learn more: …」(모델 막힘) →
+    rate_limit_model. 구독 한도 글 뒤에 붙는 「· out of usage credits」 · 「manage usage credits at …」 · 「/usage-credits」는 가르지 않는다.
+    모델 막힘의 글은 서버가 따로 줄 수 있어(blockMessage) 그때는 구독 한도와 같은 말로 남는다."""
+    kind = str(error)
+    lowered = [str(text).strip().lower().replace("\u2019", "'") for text in texts]
+    if kind == "invalid_request" and any(text.startswith("prompt is too long") for text in lowered):
+        return "prompt_too_long"
+    if kind != "rate_limit":
+        return kind
+    if any("temporarily limiting requests" in text for text in lowered):
+        return "rate_limit_busy"
+    if any("requires usage credits" in text or text.startswith(CREDIT_HEADS) or "usage credits required for 1m context" in text
+           for text in lowered):
+        return "rate_limit_credits"
+    if any("is currently unavailable. learn more" in text for text in lowered):
+        return "rate_limit_model"
+    return kind
 
 
 def result_text(content: Any) -> str:
@@ -237,6 +267,7 @@ class ClaudeSession(EngineSession):
         self._lock = asyncio.Lock()
         self._cost_seen = 0.0                  # 이 프로세스(클라이언트)가 준 누적 값의 가장 큰 것 — SINCE_LAST 가 없는 결과의 차분 기준
         self._results_seen = 0                 # 이 프로세스에서 받은 결과 수(다시 연 프로세스의 첫 결과를 가린다)
+        self._error_kind: str | None = None    # 1.36.2 ⑨: 다음 결과 앞에 CLI 가 낸 오류 메시지의 갈래(AssistantMessage.error)
         self._stderr: list[str] = []
         self._resumed = bool(spec.resume)
         self._state: str | None = None         # CLI 의 상태(running · requires_action · idle) · 알림을 못 받았으면 None
@@ -304,6 +335,12 @@ class ClaudeSession(EngineSession):
         # 세션이 쌓은 MEMORY.md 와 「거기에 적어라」는 지시가 실렸다(문은 .claude 쓰기를 늘 막는다). 공식 문서(code.claude.com/docs/en/memory)
         # 「set CLAUDE_CODE_DISABLE_AUTO_MEMORY=1」 · 번들 CLI 도 이 값을 본다. 세션이 넘긴 값으로 다시 켜지 못한다
         env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
+        # 1.36.2 ⑦(12-11 총괄 — 범위 밖 빌드 사고의 뿌리): 셸은 부를 때마다 작업 폴더에서 시작한다. 이 값이 없으면 묶인 CLI 2.1.337 은 앞 부름의
+        # cd 를 다음 부름에 잇고, Bash 에서 옮긴 폴더가 PowerShell 부름에도 이어진다 — 역할이 뿌리에 있는 줄 알고 친 상대 경로가 다른 폴더에서
+        # 풀렸다. 12-11 진짜 구독 탐침(끈 때 → 켠 때): Bash `cd a` 뒤 Bash `pwd` a → 뿌리 · PowerShell `Set-Location b` 뒤 Get-Location b → 뿌리 ·
+        # Bash `cd c` 뒤 PowerShell Get-Location c → 뿌리 · 훅의 cwd 도 늘 뿌리 · 한 부름 안의 `cd d && pwd` · `Push-Location e; …` 는 그대로 된다.
+        # 세션이 넘긴 값으로 끄지 못한다
+        env["CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR"] = "1"
         if spec.api_key_helper:
             # 1.31.0: API 키 세션은 apiKeyHelper 만 인증 출처로(아래 설정의 설명) — 밖의 키를 가리고, 묶인 CLI 의 ea() 에서 도우미보다
             # 먼저인 ANTHROPIC_AUTH_TOKEN · CLAUDE_CODE_OAUTH_TOKEN 도 비운다(빈 값은 없는 것과 같다 — 그 값이 있으면 도우미를 안 쓴다)
@@ -386,8 +423,9 @@ class ClaudeSession(EngineSession):
         if gate is None:
             return {}
         name, data = str(input_data.get("tool_name", "")), dict(input_data.get("tool_input") or {})
-        # 12-03 전수 조사 G1: 훅 입력의 cwd 는 세션의 지금 폴더다 — Bash 는 앞 부름의 cd 를 잇는다(번들 CLI 의 안내 글). 문이 그 폴더에서
-        # 상대 경로를 풀게 넘긴다(없으면 넘기지 않는다 — 문은 뿌리에서 푼다)
+        # 12-03 전수 조사 G1: 훅 입력의 cwd 는 세션의 지금 폴더다. 1.36.2 ⑦ 부터 셸은 부를 때마다 작업 폴더에서 시작하므로(CLAUDE_BASH_
+        # MAINTAIN_PROJECT_WORKING_DIR — 12-11 탐침: 켠 때 훅의 cwd 는 늘 뿌리) 보통 뿌리지만, 엔진이 알려 준 값을 그대로 넘긴다 — 문이 그
+        # 폴더에서 상대 경로를 푼다(없으면 넘기지 않는다 — 문은 뿌리에서 푼다)
         cwd = input_data.get("cwd")
         ok, reason = await (gate(name, data, str(cwd)) if isinstance(cwd, str) and cwd else gate(name, data))
         if ok:
@@ -509,6 +547,9 @@ class ClaudeSession(EngineSession):
         if isinstance(message, sdk.AssistantMessage):
             sub = message.parent_tool_use_id is not None
             why = None if sub else self._api_refusal(message)
+            if not sub and getattr(message, "error", None):
+                self._error_kind = error_kind(message.error, [block.text for block in message.content
+                                                              if isinstance(block, sdk.TextBlock)])
             if why:
                 # 1.31.0: API 키로 연 세션을 API 가 거절했다(위 API_KEY_REFUSALS 의 근거) — 구독 세션의 같은 글은 지휘자가 보지 않는다
                 out.append(EngineEvent("api_refused", {"why": why, "error": getattr(message, "error", None)}))
@@ -554,8 +595,10 @@ class ClaudeSession(EngineSession):
             self._cost_seen = max(self._cost_seen, total)
             self._results_seen += 1
             usage = message.usage or {}
+            ok = (not message.is_error) and message.subtype == "success"
+            kind, self._error_kind = self._error_kind, None
             out.append(EngineEvent("result", {
-                "ok": (not message.is_error) and message.subtype == "success",
+                "ok": ok,
                 "text": message.result or "",
                 "turns": message.num_turns,
                 "cost_usd": round(cost, 6),
@@ -566,6 +609,7 @@ class ClaudeSession(EngineSession):
                 "stop": message.terminal_reason or message.subtype,
                 "denials": len(message.permission_denials or []),
                 **({"cost_upper": True} if upper else {}),
+                **({"error_kind": kind} if kind and not ok else {}),
             }))
             return out
         return out
@@ -674,6 +718,8 @@ class ClaudeSession(EngineSession):
                 yield EngineEvent("unsent", {"message": "한도가 차 보내지 않았다"})
                 return
             started = self._last_send = time.monotonic()
+            # 1.36.2 ⑨ R4-9: 결과 없이 끝난 앞 턴 · 밀린 사건의 오류 갈래를 이 글의 실패에 넘기지 않는다
+            self._error_kind = None
             client = self._client
             self.turn_sent = True                  # 여기서부터 이 글은 CLI 로 간다(보내다 실패해도 보낸 것으로 본다 — 끊지 않는 쪽)
             try:

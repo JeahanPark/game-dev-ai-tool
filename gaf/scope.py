@@ -291,12 +291,35 @@ def _impossible_name(part: str) -> bool:
     return len(part.encode("utf-8", "surrogatepass")) > 255
 
 
+_DEEP_PARTS = 64                                    # 1.36.2 다른 눈 검토 R2-8: 이보다 조각이 많은 경로는 있는 앞부분만 운영체제에 묻는다
+
+
+def _existing_parts(parts) -> int:
+    """1.36.2 다른 눈 검토 R2-8: 조각이 _DEEP_PARTS 보다 많은 경로에서 앞에서부터 있는(lexists) 조각 수 — 없는 자리 아래에는 아무것도
+    없으니 그 뒤는 운영체제에 묻지 않아도 된다. 조각이 적으면 모두(len) — 부르는 쪽이 지금처럼 푼다."""
+    if len(parts) <= _DEEP_PARTS:
+        return len(parts)
+    at, here = 1, parts[0]
+    while at < len(parts) and os.path.lexists(os.path.join(here, parts[at])):
+        here = os.path.join(here, parts[at])
+        at += 1
+    return at
+
+
 def _resolved(path: Path) -> Path:
     """resolve — 12-03(실제 명령 되돌려 보기): 운영체제가 이름을 풀지 못하면(긴 한글 글의 `이름:…:…` 꼴에서 WinError 1113 · 사라진 공유
     64 …) 문 전체가 오류로 막혔다.
     12-03 두 번째 검토 E1: 파일 이름이 될 수 없는 조각부터만 글자로 붙이고 그 앞은 그대로 푼다(앞의 링크는 따른다 — 그 뒤에는 있는 것이
     없다). 그런 조각이 없는데 풀지 못한 것(진짜 쓰기 대상 · 링크 대상일 수 있다)은 OSError 그대로 — 부르는 쪽이 막는다(PATH_REASON).
-    Windows 는 `..` 를 글자로 푼다."""
+    Windows 는 `..` 를 글자로 푼다.
+    1.36.2 다른 눈 검토 R2-8: 운영체제는 없는 경로를 조각마다 한 번씩 되물어 푼다(_getfinalpathname_nonstrict) — 조각이 수천인 낱말
+    (`\\a\\a…` 16,000자)에서 문이 십몇 초 걸렸다. 조각이 많으면 있는 앞부분까지만 운영체제에 묻고 나머지는 글자로 붙인다(없는 자리
+    아래에는 링크가 없다 — 푼 값은 같다)."""
+    if os.name == "nt":
+        parts = Path(os.path.normpath(path)).parts
+        at = _existing_parts(parts)
+        if at < len(parts):
+            return _resolved(Path(*parts[:at])).joinpath(*parts[at:])
     try:
         return path.resolve()
     except OSError as exc:
@@ -726,7 +749,7 @@ def _shell_commands(command, mode, depth=0):
         while index < len(item):
             word = item[index]
             index += 1
-            if word.startswith(_OP) and word != _COMMA:
+            if word.startswith(_OP) and word not in _COMMAS:
                 index += 0 if _FD_DUP.search(word) else 1      # 리다이렉트와 그 파일
                 continue
             raw.append(word)
@@ -935,6 +958,9 @@ def _own_id(path) -> tuple[int, int] | None:
 def _ids_upward(path: str):
     """그 경로와 윗폴더들의 파일 번호(있는 것만 · 아래에서 위로)."""
     current = PurePath(path)
+    at = _existing_parts(current.parts)                # 1.36.2 다른 눈 검토 R2-8: 아주 깊은 없는 경로는 있는 앞부분부터 위로
+    if at < len(current.parts):
+        current = PurePath(*current.parts[:at])
     for item in (current, *current.parents):
         found = _own_id(item)
         if found is not None:
@@ -1071,14 +1097,24 @@ def _glob_reaches(word: str, place: str, base: Path) -> bool:
     return False
 
 
-def _names_run_folder(text: str, root, cwd=None) -> bool:
+# 1.36.2 R5: 같은 글이 셸의 글롭 선택지(bash shopt · zsh setopt — globstar · dotglob 등)를 건드리면 홀로 선 `/**` 도 글롭으로 본다.
+# R6-2: shopt 없이 켜는 꼴(`bash -O globstar -c …` · `BASHOPTS=…` · zsh `-o GLOB_DOTS`)도 — 선택지 이름만 있어도 본다(zsh 는 `_` 를 가리지 않는다)
+_GLOB_OPTIONS = re.compile(r"\b(?:shopt|setopt|bashopts)\b|glob_*star|dot_*glob|glob_*dots", re.IGNORECASE)
+
+
+def _names_run_folder(text: str, root, cwd=None, *, shell: bool = False) -> bool:
     """셸 낱말마다 접근 값 폴더를 견준다. 모르는 부분과 한도를 넘은 낱말만 이름으로 본다.
 
     변수에 담아 잇기 · 스크립트 · cd 뒤의 상대 경로 · 더 윗폴더를 통째로 뒤지기는 못 본다(설계 §7 의 한계 — cd 뒤는 12-03 교차 검토 R5 부터
     _runs_in_closed 가 본다).
     상대 경로는 cwd(도는 폴더 · 모르면 뿌리)에서 푼다(12-03 전수 조사 G1).
+    shell(셸 명령 글)이면 홀로 선 낱말 `/**` 는 글롭으로 보지 않는다(1.36.2 R5 — 같은 글에 shopt · setopt · 글롭 선택지 이름이 있으면 본다): _glob_reaches 는
+    `**` 를 몇 겹이든 내려가는 조각으로 쳐서 뿌리부터 접근 값 폴더까지 닿는다고 보는데(`/*` 는 한 겹뿐이라 닿지 않는다), 그 낱말은 C 계열 문서
+    주석의 머리이고(12-11 켜진 프로젝트에서 해석기 글 속 JSDoc 으로 두 번 헛막음) · globstar 가 꺼진 bash 에서는 `/*` 와 같으며 · 뿌리부터
+    훑는 더 흔한 꼴(`grep -r x /` · `ls -R /`)은 전부터 지난다. 뒤에 글자가 붙은 꼴(`/**/` · `/**/x`)과 다른 바탕의 글롭은 그대로 본다.
     """
     run, base = _run_place(), (Path(_canon(cwd, _root(root))) if cwd else _root(root))
+    lone = shell and not _GLOB_OPTIONS.search(text)
     parent = run.rpartition("/")[0]
     own_parent = parent if _case(parent.rpartition("/")[2]) == "gaf" else None
     place = _place_in_text(run)
@@ -1113,6 +1149,8 @@ def _names_run_folder(text: str, root, cwd=None) -> bool:
                         or re.match(r"[A-Za-z]:", candidate)):
                     continue
                 checked.add(candidate)
+                if lone and candidate == "/**":
+                    continue
                 if any(char in candidate for char in "*?["):
                     if _glob_reaches(candidate, own_parent or run, base):
                         return True
@@ -1222,16 +1260,25 @@ def _output_targets(words) -> list[str]:
         if name.lower() not in _OUTPUT_OPTIONS:
             continue
         if not mark:
-            if index >= len(words) or words[index].startswith("-") or words[index] == _COMMA:
+            if index >= len(words) or words[index].startswith("-") or words[index] in _COMMAS:
                 continue                                   # 값이 없다(다음이 선택지)
             value = words[index]
             index += 1
-        # 둘째 검토 A: bash 는 따옴표 · 역슬래시 속 쉼표를 표시 글자로 넘긴다 — 그것으로도 나누고, 키는 표시를 되돌려 본다
-        parts = re.split("[,%s]" % ",".translate(_MARK), value)
-        if any(part.translate(_UNMARK).lower().startswith(_KV_KEYS) for part in parts):
-            found += [part[5:] for part in parts if part.translate(_UNMARK)[:5].lower() == "dest=" and _path_shaped(part[5:])]
-        elif _path_shaped(value):
-            found.append(value)
+        # 1.36.2 ⑤: PowerShell 의 배열 쉼표로 이은 낱말(`--output type=local,dest=../../out`) — 5.1 은 바깥 프로그램에 쉼표로 이은 한 인자로
+        # 넘긴다(총괄 실측 12-11). 이어 붙인 값도 본다(첫 낱말만의 값도 그대로).
+        # 다른 눈 검토 R2-2: 붙여 쓴 쉼표(_COMMA)만 잇는다 — 쉼표 뒤에 빈칸이 있으면(_COMMA_GAP) 5.1 은 인자를 따로 넘긴다(검토자 실측).
+        # 이은 값은 더 보는 것으로만 쓰고 뒤 낱말을 삼키지 않는다(`--outDir a,--outDir ../x` 의 둘째 선택지도 그대로 읽는다)
+        joined, ahead = value, index
+        while ahead + 1 < len(words) and words[ahead] == _COMMA:
+            joined += "," + words[ahead + 1]
+            ahead += 2
+        for value in dict.fromkeys((value, joined)):
+            # 둘째 검토 A: bash 는 따옴표 · 역슬래시 속 쉼표를 표시 글자로 넘긴다 — 그것으로도 나누고, 키는 표시를 되돌려 본다
+            parts = re.split("[,%s]" % ",".translate(_MARK), value)
+            if any(part.translate(_UNMARK).lower().startswith(_KV_KEYS) for part in parts):
+                found += [part[5:] for part in parts if part.translate(_UNMARK)[:5].lower() == "dest=" and _path_shaped(part[5:])]
+            elif _path_shaped(value):
+                found.append(value)
     return found
 
 
@@ -1261,7 +1308,9 @@ class _Unparsed(_ShellWriteLimit):
 # 12-03 두 번째 검토(총괄의 원칙): 문이 정확히 흉내 내지 못하는 꼴이 작업 폴더 · 쓰기 판정에 닿으면 모르는 채로 들이지 않고 막는다 —
 # PowerShell 의 break · continue · return 과 cmd 의 괄호 없는 if · for · goto · call 이 폴더 옮기기와 함께 나올 때, 16번 안에 자리가
 # 다 모이지 않는 되풀이, 갈래 · 하위 셸 안에서 만든 함수, bash 의 `break 2` 같은 여러 겹 건너뛰기.
-UNMODELED_REASON = "이 꼴은 문이 읽지 못해 막는다 — 명령을 나눠 쓴다"
+# 1.36.2 다른 눈 검토 R1-8: 나눠 부르면 셸은 다음 부름에서 다시 시작 자리(Claude 는 1.36.2 ⑦ 부터 뿌리 · Codex 는 그 부름의 workdir)에서
+# 돈다 — `cd` 만 따로 부르지 않게 옮기기와 쓰기는 한 부름에 두라고 적는다(두 엔진에 같은 말)
+UNMODELED_REASON = "이 꼴은 문이 읽지 못해 막는다 — 명령을 나눠 쓴다(옮기기와 그 자리의 쓰기는 한 부름에 두거나 온전한 경로로 쓴다)"
 PATH_REASON = "경로를 풀지 못해 막는다(운영체제가 이 이름을 읽지 못한다) — 다른 꼴의 경로로 적는다"
 
 
@@ -1271,6 +1320,9 @@ class _Unmodeled(_ShellWriteLimit):
 
 _OP = "\x00"                                      # 리다이렉트 연산자 낱말의 머리 — 따옴표 속 `>` 낱말과 가른다(12-03 전수 조사 G9)
 _COMMA = "\x00,"                                  # PowerShell 의 배열 쉼표(따옴표 속 쉼표와 가른다)
+# 1.36.2 다른 눈 검토 R2-2: 뒤에 빈칸이 있는 배열 쉼표 — cmdlet 에는 같은 배열이지만 바깥 프로그램에는 5.1 이 인자를 따로 넘긴다
+_COMMA_GAP = "\x00, "
+_COMMAS = frozenset({_COMMA, _COMMA_GAP})
 _UNKNOWN = "$(…)"                                 # 값을 모르는 식 · 블록 자리 — _literal_places 가 건너뛴다
 # 12-03 두 번째 검토 N1: bash 가 펼치지 않는 중괄호 · 쉼표(따옴표 · 이스케이프 속)는 다른 글자로 표시해 두고, 경로 · 넘길 글로 쓸 때 되돌린다
 _MARK = str.maketrans({"{": "", "}": "", ",": ""})
@@ -1567,7 +1619,10 @@ class _ShellText:
                     i = self.here_string(text, head, state)
                     continue
                 if text[i + 1] in "({":
+                    start = i
                     i = self.group(text, i, state["word"], skip=2, push=False, raw=False, closer=")" if text[i + 1] == "(" else "}")
+                    if text[start + 1] == "(" and text[i - 1:i] == ")" and _LITERAL_ARRAY.fullmatch(text, start + 2, i - 1):
+                        state["word"][-1] = _ARRAY_HEAD + text[start + 2:i]    # 1.36.2 다른 눈 검토 R2-6: 글자 배열(여전히 모르는 값의 표시)
                     state["started"] = True
                     continue
             if bash and c == "{" and state["started"] and (i + 1 >= n or text[i + 1] in " \t\n;&|)<>"):
@@ -1590,7 +1645,7 @@ class _ShellText:
                 continue
             if ps and c == ",":
                 end_word()
-                state["words"].append(_COMMA)
+                state["words"].append(_COMMA_GAP if i + 1 < n and text[i + 1] in " \t\r\n" else _COMMA)
                 i += 1
                 continue
             put(c)
@@ -2009,6 +2064,12 @@ def _ps_param(cmd, option):
     raise _Unmodeled                                       # 없는 이름(`Remove-Item -rf`) — PowerShell 은 오류로 멈춘다
 
 
+# 1.36.2 다른 눈 검토 R2-7: GNU cp · mv · install · ln 의 `--target-directory` 는 하나로 정해지는 만큼 줄여 써도 된다(getopt — 이 넷에는
+# `--t` 로 시작하는 선택지가 그것 하나다 · `--target=폴더` · `--t 폴더`). ④ 의 링크 선택지(_cp_links)와 같은 이치
+_TARGET_COMMANDS = frozenset({"copy-item", "move-item", "install", "ln"})
+_TARGET_PREFIXES = frozenset("--target-directory"[:size] for size in range(3, len("--target-directory") + 1))
+
+
 def _write_arguments(words, cmd, mode="ps", unix=False):
     """12-02: 옵션의 값과 위치 인자를 나눠 내용(-Value 등)을 쓰기 경로로 읽지 않는다.
     12-03 전수 조사 G8: 값을 받는 선택지는 명령마다 본다 · bash 의 `-abc` 는 낱자 선택지로 푼다(`-mt 시각` · `-uo 파일`).
@@ -2018,7 +2079,8 @@ def _write_arguments(words, cmd, mode="ps", unix=False):
     `mv -tdir`) · G4-3: cmd 의 `/q` · `/s` · `/y` 같은 스위치는 경로가 아니다."""
     positional, named = [], {}
     index, options = 0, True
-    unix_values = {"-t", "--target-directory"} | _UNIX_VALUES.get(cmd, set())
+    targets = unix and cmd in _TARGET_COMMANDS
+    unix_values = {"-t", "--target-directory"} | _UNIX_VALUES.get(cmd, set()) | (_TARGET_PREFIXES if targets else set())
     ps_values = _PS_VALUE_OPTIONS | (set(_NEW_ITEM_NAMES) if cmd == "new-item" else set())
     while index < len(words):
         word = words[index]
@@ -2030,10 +2092,11 @@ def _write_arguments(words, cmd, mode="ps", unix=False):
             named.setdefault(word.lower(), [])             # cmd 의 스위치(/q · /s · /y · /a:h)
             continue
         # 선택지 이름에는 빈칸이 없다 — 따옴표로 싼 `'-Command Set-Content …'` 는 값이다
-        if options and word.startswith("-") and len(word) > 1 and word != _COMMA and not re.search(r"\s", re.split(r"[:=]", word, maxsplit=1)[0]):
+        if options and word.startswith("-") and len(word) > 1 and word not in _COMMAS and not re.search(r"\s", re.split(r"[:=]", word, maxsplit=1)[0]):
             if unix:
                 found, index = _option_word(words, index - 1, unix_values)
                 for key, value in found:
+                    key = "--target-directory" if targets and key in _TARGET_PREFIXES else key     # 다른 눈 검토 R2-7
                     named.setdefault(key, []).extend([] if value is None else [value])
                 continue
             option, mark, value = re.match(r"([^:=]+)([:=]?)(.*)", word, re.DOTALL).groups()
@@ -2048,19 +2111,19 @@ def _write_arguments(words, cmd, mode="ps", unix=False):
             takes_value = not resolved[1] if resolved else key in ps_values or option in unix_values
             if mark:
                 named.setdefault(key, []).append(value)
-                while index + 1 < len(words) and words[index] == _COMMA:
+                while index + 1 < len(words) and words[index] in _COMMAS:
                     named[key].append(words[index + 1])
                     index += 2
             elif takes_value and index < len(words):
                 values = [words[index]]
                 index += 1
-                while index + 1 < len(words) and words[index] == _COMMA:
+                while index + 1 < len(words) and words[index] in _COMMAS:
                     values.append(words[index + 1])
                     index += 2
                 named.setdefault(key, []).extend(values)
             else:
                 named.setdefault(key, [])
-        elif word == _COMMA:
+        elif word in _COMMAS:
             if positional and index < len(words):
                 positional[-1].append(words[index])
                 index += 1
@@ -2214,6 +2277,17 @@ def _fsutil_targets(words):
     return []
 
 
+def _cp_links(named) -> str | None:
+    """1.36.2 ④: GNU cp 가 링크를 만드는가 → "symbolic" · "hard" · None. 묶은 낱자(-al · -rs)는 _write_arguments 가 낱낱이 푼다 · 긴 선택지는
+    줄여 써도 된다(getopt — 하나로 정해질 때만: --l… 은 --link 뿐 · --sy… 는 --symbolic-link 뿐이고 --s 는 여럿이라 cp 가 오류로 멈춘다).
+    -L(따라가 복사) · -S <꼬리> · --reflink 는 링크가 아니다. -l 과 -s 를 같이 주면 cp 가 오류로 멈추지만 심볼릭으로 본다."""
+    if "-s" in named or any(len(key) >= 4 and "--symbolic-link".startswith(key) for key in named):
+        return "symbolic"
+    if "-l" in named or any(len(key) >= 3 and "--link".startswith(key) for key in named):
+        return "hard"
+    return None
+
+
 def _makes_parents(words, mode) -> bool:
     """1.36.1 다른 눈의 검토 D2: 폴더를 만들며 윗 폴더까지 만드는 명령인가 — bash 의 `mkdir -p` · `--parents`, PowerShell 의 mkdir ·
     md · `New-Item -ItemType Directory`, cmd 의 mkdir · md. bash 의 `-p` 없는 mkdir 과 보통 쓰기(`echo x > a/b/c.txt`)는 아니다."""
@@ -2310,6 +2384,12 @@ def _write_targets(words, mode="ps", ps5=False, ends=None):
             sources = positions if dest else [value for group in args[:-1] for value in group]
         symbolic = any(key in named for key in ("-s", "--symbolic")) and not any(key in named for key in ("-r", "--relative"))
         return "write", links + _link_ends(links, sources, symbolic, here=not symbolic, ends=ends, slash_folder=True)
+    if cmd == "copy-item" and mode == "bash" and name == "cp" and _cp_links(named):
+        # 1.36.2 ④: GNU cp 의 -l(--link) · -s(--symbolic-link)는 링크를 만든다 — ln 과 같이 원본(가리키는 곳)도 쓰기다
+        links = dest or (args[-1] if args else [])
+        sources = positions if dest else [value for group in args[:-1] for value in group]
+        symbolic = _cp_links(named) == "symbolic"
+        return "write", links + _link_ends(links, sources, symbolic, here=not symbolic, ends=ends)
     if cmd in ("copy-item", "move-item", "expand-archive", "compress-archive", "install"):
         target = dest or (args[-1] if args else [])
         if cmd == "move-item":
@@ -2681,6 +2761,40 @@ def _shell_text(name, args):
     return None
 
 
+def _win_argv(line: str) -> list[str]:
+    """1.36.2 ⑥: Windows 프로그램이 인자 줄을 낱말로 나누는 꼴(CommandLineToArgvW) — 빈칸 · 탭 밖에서 나누고 큰따옴표로 묶는다. 역슬래시는
+    큰따옴표 앞에서만 이스케이프다(2n 개 + `"` → n 개와 따옴표 열고 닫기 · 2n+1 개 + `"` → n 개와 글자 `"` · 그 밖은 글자 그대로)."""
+    slash = chr(92)
+    words, word, quoted, started, index = [], [], False, False, 0
+    while index < len(line):
+        char = line[index]
+        if char == slash:
+            count = len(line) - index - len(line[index:].lstrip(slash))
+            index += count
+            if line[index:index + 1] == '"':
+                word.append(slash * (count // 2))
+                if count % 2:
+                    word.append('"')
+                    index += 1
+            else:
+                word.append(slash * count)
+            started = True
+            continue
+        if char == '"':
+            quoted, started = not quoted, True
+        elif char in " \t" and not quoted:
+            if started:
+                words.append("".join(word))
+                word, started = [], False
+        else:
+            word.append(char)
+            started = True
+        index += 1
+    if started:
+        words.append("".join(word))
+    return words
+
+
 def _cd_prefix(folder: str, mode: str) -> str:
     return {"bash": f'cd "{folder}" && ', "cmd": f'cd /d "{folder}" & '}.get(mode, f'Set-Location "{folder}"; ')
 
@@ -2708,10 +2822,28 @@ def _cmd_if_rest(words):
     raise _Unmodeled
 
 
+# 1.36.2 다른 눈 검토 R2-1: Start-Process 로 띄운 글 · 인자(_unwrap 의 「이 셸에서 도는가」 자리) — 따로 도는 프로세스다(-Wait 가 없으면
+# 바로 돌아온다). 그 안에서 쓴 자리는 「있는 자리」로 치지 않는다(_Writes.apart)
+_APART = "따로 도는 프로세스"
+# 1.36.2 다른 눈 검토 R2-6: `-ArgumentList @( … )` 의 안이 글자 값(따옴표 친 글 · 맨 낱말)과 쉼표뿐이면 맨 배열과 같이 읽는다 — 그 밖의 식은
+# 지금처럼 모르는 값이다
+_ARRAY_HEAD = _UNKNOWN + "@("
+_ARRAY_ITEM = r"""(?:'[^']*'|"[^"$`]*"|[^\s'"$`(),;{}@|&<>]+)"""
+_LITERAL_ARRAY = re.compile(r"\s*%s(?:\s*,\s*%s)*\s*" % (_ARRAY_ITEM, _ARRAY_ITEM))
+
+
+def _array_items(word: str) -> list[str] | None:
+    """_ARRAY_HEAD 로 표시한 `@( … )` 낱말 → 값들(따옴표를 벗긴 것) · 그 꼴이 아니면 None."""
+    if not word.startswith(_ARRAY_HEAD) or not word.endswith(")"):
+        return None
+    return [item[1:-1] if item[:1] in "'\"" else item for item in re.findall(_ARRAY_ITEM, word[len(_ARRAY_HEAD):-1])]
+
+
 def _unwrap(words, mode):
     """조각 머리의 문법 낱말(`then` · `do` · `!` …) · `이름=값` · 감싸는 명령(env · time · nohup · xargs · sudo · `gaf lock run … --` …)
     을 벗긴다. 셸 · 식에 넘기는 글(bash -c · eval · iex · cmd /c · powershell -Command · 셸을 띄우는 Start-Process)은 다시 볼 글로
-    꺼낸다 → (남은 낱말, [(글, 셸, 이 셸에서 도는가 — eval · iex)], 옮겨 가는 폴더 | None, 더 볼 쓰기 대상(옮기기 전 폴더 기준))."""
+    꺼낸다 → (남은 낱말, [(글, 셸, 이 셸에서 도는가 — True 는 eval · iex · False 는 하위 프로세스 · None 은 trap · _APART 는 Start-Process,
+    5.1 인가)], 옮겨 가는 폴더 | None, 더 볼 쓰기 대상(옮기기 전 폴더 기준))."""
     rest, nested, chdir, targets = list(words), [], None, []
     while rest:
         word = rest[0]
@@ -2834,12 +2966,25 @@ def _unwrap(words, mode):
                 targets += named.get(key, [])
             program = named.get("-filepath") or (args.pop(0) if args else [])
             listed = named.get("-argumentlist") or named.get("-args") or (args[0] if args else [])
+            if len(listed) == 1 and _array_items(listed[0]) is not None:
+                listed = _array_items(listed[0])               # 다른 눈 검토 R2-6: `-ArgumentList @('vite','build',…)`
             shell = _SHELL_MODES.get(_command_name(program[0])) if program else None
+            where = named.get("-workingdirectory")
             if shell:
-                where = named.get("-workingdirectory")
                 text = (_cd_prefix(where[0], shell) if where else "") + f'"{program[0]}" ' + " ".join(listed)
-                nested.append((text.translate(_UNMARK), shell, False,
+                nested.append((text.translate(_UNMARK), shell, _APART,
                                _command_name(program[0]) == "powershell" if shell == "ps" else None))
+            elif program:
+                # 1.36.2 ⑥: 셸이 아닌 프로그램 — 인자 줄(배열이면 빈칸으로 이은 것 · 5.1 의 Start-Process 가 그렇게 넘긴다)을 Windows 가
+                # 나누는 꼴로 풀어 같은 검사에 태운다(따로 도는 프로세스 · -WorkingDirectory 가 있으면 거기서). 셸이 아니니 PowerShell 의
+                # 별칭(curl · cp …)으로 읽지 않는다 — cmd 의 꼴(역슬래시는 경로 · 펼침 없음)로 본다
+                line = " ".join(listed)
+                nested.append((("argv", [program[0], *_win_argv(line)], None, False), "cmd", _APART, None))
+                # 다른 눈 검토 R2-5: 띄울 것이 .cmd · .bat 이면 cmd.exe 가 인자 줄의 `>` · `&` 를 푼다(npx · npm 이 그렇다) — 이름만으로는
+                # .exe 인지 모르니 늘 cmd 글로도 한 번 더 읽는다(같은 바탕 폴더에서)
+                nested.append(((f'"{program[0]}" ' + line).translate(_UNMARK), "cmd", _APART, None))
+                if where:
+                    chdir = _joined(chdir, where[0]) if chdir else where[0]
             return [], nested, chdir, targets
         break
     return rest, nested, chdir, targets
@@ -3269,7 +3414,7 @@ class _Tree:
     def redirects(self):
         """닫는 표시 뒤에 붙은 리다이렉트(`{ …; } > 파일`) — 바깥 셸이 묶음 앞의 폴더에서 연다."""
         item = self.peek()
-        if isinstance(item, list) and item and item[0].startswith(_OP) and item[0] != _COMMA:
+        if isinstance(item, list) and item and item[0].startswith(_OP) and item[0] not in _COMMAS:
             self.at += 1
             return item
         return []
@@ -3391,6 +3536,9 @@ class _Writes:
         self.base, self.anchor = base, (Path(base.anchor).as_posix() if base.anchor else None)
         self.seen, self.resolved, self.counted, self.active = set(), {}, {}, set()
         self.made, self.ends, self.stay = set(), set(), stay     # 1.36.1 다른 눈의 검토 D2 · ④
+        self.sure, self.gone = set(), set()                      # 1.36.2 ③: 확실히 있는 자리 · 지운 자리(_case · 끝 `/` 없이)
+        self.apart = 0                                           # 다른 눈 검토 R2-1: 따로 도는 프로세스 안을 도는 겹
+        self.stayed_gone = False                                 # 다른 눈 검토 R2-4: 지운 자리로 옮겨 제자리에서도 봤다
         self.segments = self.targets = self.work = self.calls = self.loops = self.inside = self.nest = 0
         self.look, self.ps5, self.jumped, self.frames = look, ps5, False, []
 
@@ -3638,7 +3786,7 @@ class _Writes:
         while index < len(segment):
             word = segment[index]
             index += 1
-            if not word.startswith(_OP) or word == _COMMA:
+            if not word.startswith(_OP) or word in _COMMAS:
                 words.append(word)
                 continue
             operator = word[len(_OP):]
@@ -3668,33 +3816,51 @@ class _Writes:
         outer += more
         flow = None
         for text, inner_mode, same, ps5 in nested:
-            if isinstance(text, tuple):                    # find -exec · xargs 의 안쪽 명령 — 낱말 그대로 그 셸 규칙으로(③)
-                yield from self.inner_argv(text, inner_mode, inner, depth)
-                continue
-            if same:                                       # eval · iex — 이 셸에서 돈다(그 cd 가 남는다)
-                flow = yield from self.text(text, inner_mode, state if chdir is None else {**state, "bases": inner}, depth + 1, ps5)
-                state = _then(flow) or state
-            else:
-                self.inside += 1
-                try:                                       # same=None(trap 의 글)은 나중에 모르는 자리에서 돈다
-                    yield from self.text(text, inner_mode, _fresh(inner if same is not None else [_LOST]), depth + 1, ps5)
-                finally:
-                    self.inside -= 1
+            # 1.36.2 다른 눈 검토 R2-1: Start-Process 로 띄운 것(_APART)은 따로 돈다 — 그 안에서 쓴 자리 · 만든 윗 폴더는 있는 자리로 치지 않는다
+            self.apart += same is _APART
+            try:
+                if isinstance(text, tuple):                # find -exec · xargs 의 안쪽 명령 — 낱말 그대로 그 셸 규칙으로(③)
+                    yield from self.inner_argv(text, inner_mode, inner, depth)
+                    continue
+                if same is True:                           # eval · iex — 이 셸에서 돈다(그 cd 가 남는다)
+                    flow = yield from self.text(text, inner_mode, state if chdir is None else {**state, "bases": inner}, depth + 1, ps5)
+                    state = _then(flow) or state
+                else:
+                    self.inside += 1
+                    try:                                   # same=None(trap 의 글)은 나중에 모르는 자리에서 돈다
+                        yield from self.text(text, inner_mode, _fresh(inner if same is not None else [_LOST]), depth + 1, ps5)
+                    finally:
+                        self.inside -= 1
+            finally:
+                self.apart -= same is _APART
         ends = []                                          # 1.36.1 다른 눈의 검토 ④: 링크가 가리키는 곳(거절 글에 쓴다)
         action, arguments = _write_targets(words, mode, self.ps5, ends) if words else ("write", [])
-        parented = list(arguments) if action == "write" and words and _makes_parents(words, mode) else []
-        if words and action == "write" and _WRITE_ALIASES.get(_command_name(words[0]), _command_name(words[0])) not in _OWN_OUTPUT:
+        parented = list(arguments) if action == "write" and words and not self.apart and _makes_parents(words, mode) else []
+        name = _WRITE_ALIASES.get(_command_name(words[0]), _command_name(words[0])) if words else ""
+        removed = len(arguments) if action == "write" and name == "remove-item" else 0   # 1.36.2 ③: 지우는 명령의 대상(rm · Remove-Item · rd …)
+        if words and action == "write" and name not in _OWN_OUTPUT:
             arguments = list(arguments) + _output_targets(words)     # 1.36.1: 빌드 도구의 결과 자리(_OUTPUT_OPTIONS)
-        pairs = [(target, before) for target in outer] + [(target, inner) for target in (arguments if action == "write" else [])]
+        pairs = ([(target, before, False) for target in outer]
+                 + [(target, inner, index < removed) for index, target in enumerate(arguments if action == "write" else [])])
         if mode == "bash":
-            pairs = [(branch, bases) for target, bases in pairs for branch in _brace_all(target)]    # 12-03 교차 검토 G12
+            pairs = [(branch, bases, gone) for target, bases, gone in pairs for branch in _brace_all(target)]    # 12-03 교차 검토 G12
         if id(segment) not in self.counted:                # 되풀이 · 함수로 다시 볼 때는 세지 않는다
             self.counted[id(segment)] = segment
             self.targets += len(pairs) + (len(arguments) if action != "write" else 0)
             if self.targets > _WRITE_TARGETS:
                 raise _ShellWriteLimit
-        for target, bases in pairs:
+        for target, bases, gone in pairs:
+            # 1.36.2 ③: 갈래가 확실할 때(지금 폴더 후보가 하나) 쓴 자리와 절대 경로로 쓴 자리만 「있는 자리」로 친다 — 실패할 수 있는 cd 뒤의
+            # 두 후보에서 푼 자리는 하나만 실제다. 지운 자리는 그 아래까지 있는 자리에서 뺀다.
+            # 다른 눈 검토 R2-1 · R2-3: 따로 도는 프로세스(Start-Process)가 쓴 자리와 링크가 가리키는 곳(없는 원본이면 cp · ln 이 실패한다)도
+            # 있는 자리로 치지 않는다
+            certain = ((_rooted(target.translate(_UNMARK)) or len(bases) == 1 and bases[0] != _LOST)
+                       and not self.apart and target not in ends)
             for full in self.places(target, bases, mode):
+                if gone:
+                    self.forget(full)
+                elif certain:
+                    self.sure.add(full)
                 if full not in self.seen:
                     self.seen.add(full)
                     if target in ends:
@@ -3712,7 +3878,7 @@ class _Writes:
                         self.made.update(_ancestors(full))
                     continue
                 for base in inner:
-                    if base == _LOST or not (base in self.seen or base in self.made or os.path.isdir(base)):
+                    if base == _LOST or not self.known(base):
                         continue
                     above = {base.rstrip("/"), *_ancestors(base)}
                     for full in self.places(branch, [base], mode):
@@ -3784,12 +3950,35 @@ class _Writes:
             self.inside -= 1
 
     def may_stay(self, action, arguments, moved) -> bool:
-        """옮기는 명령이 못 옮길 수 있는가 — 대상이 있는 폴더(또는 이 글이 앞에서 쓰기 대상으로 낸 자리 · 윗 폴더까지 만드는 명령이 만든
-        윗 폴더)면 아니다. 앞에서 쓰기 대상으로 나온 자리는 무엇이든(지운 것 · 파일 · 돌지 않는 갈래) 있는 폴더로 친다."""
+        """옮기는 명령이 못 옮길 수 있는가 — 대상이 있다고 아는 자리(known)면 아니다. 다른 눈 검토 R2-4: 그 까닭이 이 글이 앞에서 지운
+        자리면 적어 둔다(거절 글을 GONE_HINT 로)."""
         if not self.stay or action not in ("set-location", "push-location") or not arguments or arguments[0] == "-":
             return False
-        return any(place != _LOST and place not in self.seen and place not in self.made and not os.path.isdir(place)
-                   for place in moved["bases"])
+        unknown = [place for place in moved["bases"] if place != _LOST and not self.known(place)]
+        self.stayed_gone = self.stayed_gone or any(self.removed(place) for place in unknown)
+        return bool(unknown)
+
+    def removed(self, place) -> bool:
+        """1.36.2 ③: 이 글이 지운 자리이거나 그 아래인가."""
+        key = _case(place).rstrip("/")
+        return any(key == gone or key.startswith(gone + "/") for gone in self.gone)
+
+    def known(self, place) -> bool:
+        """있다고 아는 자리 — 1.36.2 ③: 갈래가 확실할 때 쓴 자리 · 절대 경로로 쓴 자리(sure) · 윗 폴더까지 만드는 명령이 만든 윗 폴더(made) ·
+        훅 때 있는 폴더(이 글이 지운 자리와 그 아래는 빼고). 조건부로 도는 갈래(`a || mkdir d`)와 파일 자리도 갈래가 확실하면 있는 자리다
+        (1.36.1 과 같다). 1.36.1 은 앞에서 쓰기 대상으로 나온 자리를 무엇이든(실패할 수 있는 cd 뒤의 두 후보 · 지운 것) 있는 폴더로 쳤다."""
+        if place in self.sure or place in self.made:
+            return True
+        return not self.removed(place) and os.path.isdir(place)
+
+    def forget(self, full):
+        """1.36.2 ③: 지운 자리 — 그 자리와 그 아래를 있는 자리에서 뺀다(뒤에 다시 만든 자리는 sure 로 다시 든다 · 그 아래는 여전히 없다).
+        글롭(`rm -rf dist/*`)은 글자 그대로의 자리라 어느 폴더와도 맞지 않는다 — 무엇을 지웠는지 모르니 그대로 둔다."""
+        key = _case(full).rstrip("/")
+        self.gone.add(key)
+        for bag in (self.sure, self.made):
+            bag.difference_update([place for place in bag
+                                   if _case(place).rstrip("/") == key or _case(place).startswith(key + "/")])
 
     def move(self, action, arguments, words, mode, state):
         """폴더 이동 → 옮긴 뒤의 새 상태(옮기는 명령이 아니면 None). 12-03 교차 검토 G2: 상태를 고치지 않는다(갈래마다 따로 본다)."""
@@ -3845,7 +4034,9 @@ def _write_hint(command, root, bash, cwd, ps5, full, writes) -> str | None:
         moved = set(_shell_writes(command, root, bash, cwd, ps5, _Writes(_root(root), ps5=ps5, stay=False)))
     except _ShellWriteLimit:
         return None
-    return STAY_HINT if full not in moved else None
+    if full in moved:
+        return None
+    return GONE_HINT if writes.stayed_gone else STAY_HINT
 
 
 def _external_write(command, root, bash=False, cwd=None, ps5=False):
@@ -3872,11 +4063,30 @@ def _shorten(text: str, limit: int) -> str:
     return text[:limit - 1 - tail] + "…" + text[-tail:]
 
 
-STAY_HINT = "옮길 폴더가 아직 없어 제자리에서도 봤다 — 폴더를 만든 뒤 따로 부르거나 온전한 경로로 쓴다"
+STAY_HINT = "옮길 폴더가 아직 없어 제자리에서도 봤다 — 폴더는 먼저 따로 만들고, 옮기기와 쓰기는 한 부름에 두거나 온전한 경로로 쓴다"
+# 1.36.2 다른 눈 검토 R2-4(총괄이 정함): 앞에서 지운 폴더로 옮긴 꼴 — 폴더가 눈앞에 있어 「아직 없어」가 헷갈렸다. 지나는 것은 온전한 경로와
+# 다음 부름으로 나누기(그때는 훅 때 있는 폴더다)
+GONE_HINT = "앞에서 지운 폴더로 옮긴다 — 다시 만들어지는지 알 수 없어 제자리에서도 봤다 — 옮기기와 쓰기는 다음 부름에 같이 두거나 온전한 경로로 쓴다"
 LINK_HINT = "링크는 가리키는 곳도 쓰기로 본다 — 읽기만 하려면 링크 없이 그 경로를 읽는다"
 
 
-def _shell_reason(reason: str, shown: str, hint: str | None = None) -> str:
+def _cwd_note(cwd, base: Path, root) -> str:
+    """1.36.2 ⑧: 셸의 지금 폴더가 프로젝트 뿌리가 아니면 범위 밖 거절 글에 한 마디로 적는다 — 상대 경로가 왜 그 자리로 풀렸는지 역할이 바로
+    알게(12-10 그날 꼴: 셸이 game 에 있었다). 뿌리 아래면 뿌리 기준 · 밖이면 전체 경로 · 길면 가운데를 줄인다(60자). 경로를 적지 않는 늘 막는
+    곳(접근 값 폴더 · 받아 둔 도구 자리 …)이면 적지 않는다 — 거절 글이 그 자리의 경로를 적는 규칙(_shell_reason)과 같은 선."""
+    if not cwd:
+        return ""
+    full = _canon(cwd, base)
+    inside, shown = _under(full, base)
+    if inside and shown == ".":
+        return ""
+    allowed, why = can_write(full, (full,), root)
+    if not (allowed or why.startswith("쓰기 범위 밖이다") or why.endswith(shown)):
+        return ""
+    return " (셸의 지금 폴더: " + _shorten(shown, 60) + ")"
+
+
+def _shell_reason(reason: str, shown: str, hint: str | None = None, where: str = "") -> str:
     # 12-02: 총괄 자신도 이 글을 받는다 — 「총괄에게 알린다」만으로는 총괄에게 틀린 말이었다.
     # 12-03 전수 조사 G15: 늘 막는 곳은 범위를 넓혀도 못 쓴다 — can_write 의 까닭(Write 도구가 받는 글)을 그대로 쓴다.
     head = "늘 막는 곳이다: "
@@ -3887,7 +4097,7 @@ def _shell_reason(reason: str, shown: str, hint: str | None = None) -> str:
     prefix, suffix = "셸로 쓰기 범위 밖에 쓰려 한다: ", " — 범위 안에 쓰거나, 모자라면 범위를 넓혀 달라고 한다(역할은 총괄에게 · 총괄은 사람에게)"
     if hint:                                       # 1.36.1 다른 눈의 검토 ④: 범위를 넓혀 달라고 청할 일이 아닌 것
         suffix = " — " + hint
-    return prefix + _shorten(shown, 150 - len(prefix) - len(suffix)) + suffix
+    return prefix + _shorten(shown, 150 - len(prefix) - len(suffix)) + where + suffix
 
 
 def _shell_write_check(command, write, root, bash=False, cwd=None, ps5=False):
@@ -3908,7 +4118,7 @@ def _shell_write_check(command, write, root, bash=False, cwd=None, ps5=False):
         allowed, reason = can_write(full, write, root)
         if not allowed:
             hint = _write_hint(command, root, bash, cwd, ps5, found, writes) if reason.startswith("쓰기 범위 밖이다") else None
-            return False, _shell_reason(reason, shown, hint)
+            return False, _shell_reason(reason, shown, hint, _cwd_note(cwd, base, root))
     return True, ""
 
 
@@ -4175,7 +4385,7 @@ def reads_secret(tool_name, tool_input, root, rea: str | None = None, cwd=None) 
         # REA 의 임시 자리를 이름으로 가리킨 명령(1.17.1 — 이름만 본다): REA 를 쥔 역할이 `gaf-rea/<제 지문>` 으로 적은 것만 지난다 — 윗자리 ·
         # 남의 지문 · 지문 없이 가리킨 것은 닫힌다(읽기 도구 · 글롭과 같은 선).
         mine = _rea_own_place(_root(root), rea) if rea and _rea_temp_place() is not None else None
-        return bool(_gaf_in_command(rea or None).search(_without_external_paths(command, root)) or _names_run_folder(command, root, cwd)
+        return bool(_gaf_in_command(rea or None).search(_without_external_paths(command, root)) or _names_run_folder(command, root, cwd, shell=True)
                     or (_SECRET_IN_COMMAND.search(command) and ".gaf" in command.casefold())
                     or _API_KEY_IN_COMMAND.search(command)
                     or (_rea_temp_place() is not None

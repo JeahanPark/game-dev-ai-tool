@@ -105,6 +105,14 @@ class _Raw:
         return value
 
 
+def _error_kind(error: dict) -> str:
+    """TurnError.codexErrorInfo → 갈래 이름. 글자(「usageLimitExceeded」)거나 {갈래: 자세한 것}(「httpConnectionFailed」) 꼴이다."""
+    info = error.get("codexErrorInfo")
+    if isinstance(info, dict):
+        info = next(iter(info), "")
+    return info[:60] if isinstance(info, str) else ""
+
+
 @dataclass
 class _Turn:
     """턴 하나를 도는 동안 모으는 것."""
@@ -117,6 +125,7 @@ class _Turn:
     denials: int = 0
     status: str | None = None
     error: str = ""
+    error_kind: str = ""                   # 1.36.2 ⑨: TurnError.codexErrorInfo 의 갈래(앞 일 막힘 줄의 까닭)
     duration_ms: int | None = None
     gate_broken: str = ""
     interrupt_sent: bool = False
@@ -1015,6 +1024,7 @@ class CodexSession(EngineSession):
             error = payload.get("error") if isinstance(payload.get("error"), dict) else {}
             if not payload.get("willRetry"):
                 turn.error = str(error.get("message") or turn.error)
+                turn.error_kind = _error_kind(error) or turn.error_kind
         elif method == "thread/compacted":
             if not turn.compacted:
                 turn.compacted = True
@@ -1025,6 +1035,7 @@ class CodexSession(EngineSession):
             turn.duration_ms = done.get("durationMs")
             error = done.get("error") if isinstance(done.get("error"), dict) else {}
             turn.error = str(error.get("message") or turn.error)
+            turn.error_kind = _error_kind(error) or turn.error_kind
         return out
 
     @staticmethod
@@ -1103,6 +1114,7 @@ class CodexSession(EngineSession):
                 "stop": turn.status,
                 "denials": turn.denials,
                 "wall_ms": int((time.monotonic() - started) * 1000),
+                **({"error_kind": turn.error_kind} if turn.error_kind and turn.status != "completed" else {}),
             })
 
     async def send(self, text: str, images: Sequence[Path] = ()) -> None:

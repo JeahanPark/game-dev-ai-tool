@@ -147,6 +147,15 @@ class FakeSession(EngineSession):
                     self._lines = None
                     yield EngineEvent("error", {"message": argument or "가짜 엔진 오류"})
                     return
+                if command in ("!errkind", "!kindok"):
+                    # 1.36.2 ⑨: 엔진이 오류 갈래를 알리며 실패한 턴(Claude 의 AssistantMessage.error · Codex 의 codexErrorInfo) —
+                    # `!errkind <갈래> [답]`. `!kindok` 은 갈래가 붙은 채 성공한 결과(지휘자가 그 갈래를 쥐지 않는지 보는 시험)
+                    self._lines = None
+                    kind, _, said = argument.partition(" ")
+                    yield EngineEvent("result", {"ok": command == "!kindok", "text": said.strip(), "turns": 1, "cost_usd": 0.0,
+                                                 "usage": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0},
+                                                 "duration_ms": 0, "stop": "error", "denials": 0, "error_kind": kind})
+                    return
                 if command == "!say":
                     answer = argument
                 elif command == "!text":                  # 턴 중간에 하는 말(진짜 엔진의 text 이벤트)

@@ -880,12 +880,27 @@ function current() { return state && state.roles.find(r => r.name === selected) 
 function switchedText(role) { return role.switched ? ({codex:'GPT',claude:'Claude'}[role.engine] || role.engine) + ' 로 바꿈 — ' + role.switched.reason : ''; }
 function pendingNames() { return new Set(state.decisions.map(d => d.from)); }
 function statusOf(role, pending) { return pending.has(role.name) ? 'need' : statusWords[role.status] ? role.status : 'idle'; }
+// 1.36.2 ⑨: 「앞 일 막힘」 줄의 끝난 때 — 오늘은 「14:25」 · 어제는 「어제 09:20」 · 그 앞은 「12-09 14:25」(해가 다르면 해도)
+function endedAt(ts, now = new Date()) {
+  const moment = new Date(ts); if (!ts || isNaN(moment)) return '';
+  const two = n => String(n).padStart(2, '0'), clock = two(moment.getHours()) + ':' + two(moment.getMinutes());
+  const yesterday = new Date(now); yesterday.setDate(now.getDate() - 1);
+  if (moment.toDateString() === now.toDateString()) return clock;
+  if (moment.toDateString() === yesterday.toDateString()) return '어제 ' + clock;
+  return (moment.getFullYear() === now.getFullYear() ? '' : moment.getFullYear() + '-') + two(moment.getMonth() + 1) + '-' + two(moment.getDate()) + ' ' + clock;
+}
+// 막힌 역할의 줄 — 「때 · 까닭 — 일 제목」(까닭 · 제목이 없으면 그 마디와 이음표를 뺀다). 끝난 때를 모르는 옛 값이면 빈 글(지금 모습)
+function blockedLine(last) {
+  const at = last && endedAt(last.at); if (!at) return '';
+  return at + (last.why ? ' · ' + last.why : '') + (last.title ? ' — ' + last.title : '');
+}
 function rowLine(role, status) {
   if (status === 'need') { const asked = state.decisions.find(d => d.from === role.name); return asked && asked.questions[0] ? asked.questions[0].question : '내 답을 기다려요'; }
   if (role.status === 'off') return '꺼 둔 역할';
   if (role.status === 'waiting') return role.reason || '';
   if (role.status === 'working') return (role.task && role.task.title) || role.now || '';
   if (role.reason) return role.reason;
+  if (role.status === 'blocked' && blockedLine(role.last)) return blockedLine(role.last);
   return role.last && role.last.title ? role.last.title : role.lead ? '맡길 일을 기다려요' : '맡은 일 없어요';
 }
 function makeRow(role) {
@@ -935,7 +950,8 @@ function updateRoles() {
   for (const role of state.roles) {
     const view = roleNodes.get(role.name) || makeRow(role), status = statusOf(role, pending), line = rowLine(role, status);
     view.row.hidden = false; view.dot.className = 'dot ' + status; view.line.textContent = line;
-    view.line.hidden = status !== 'working' && status !== 'waiting'; view.age.hidden = status !== 'working';
+    view.line.hidden = status !== 'working' && status !== 'waiting' && !(status === 'blocked' && !role.reason && blockedLine(role.last));
+    view.age.hidden = status !== 'working';
     view.status.hidden = status === 'working'; view.status.textContent = statusWords[status]; view.status.className = 'row-status ' + status;
     const count = (state.jobs || []).filter(job => job.role === role.name && job.status === 'running').length;
     view.background.hidden = count === 0; view.background.textContent = count ? '배경 일 ' + count : '';
@@ -1032,6 +1048,9 @@ function updateAges() {
     const status = statusOf(role, pending), decision = state.decisions.find(d => d.from === role.name);
     const seconds = status === 'need' ? sinceSeconds(decision.since) : status === 'working' && role.turn_seconds != null ? role.turn_seconds + elapsedSeconds() : status === 'waiting' || status === 'working' ? sinceSeconds(role.status_since) : 0;
     put(roleNodes.get(role.name), seconds);
+    // 1.36.2 ⑨ R4-10: 막힘 줄의 때는 자정을 넘기면 「어제 …」 — 도는 시계의 틈에 다시 그린다(이 시계가 쉬면 다음 상태 때까지 그대로)
+    const view = roleNodes.get(role.name), line = status === 'blocked' && view ? rowLine(role, status) : null;
+    if (line !== null && view.line.textContent !== line) { view.line.textContent = line; if (role.name === selected) updateBar(); }
   }
   for (const decision of state.decisions) put(decisionNodes.get(decision.id), sinceSeconds(decision.since));
 }
