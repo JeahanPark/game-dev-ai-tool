@@ -99,11 +99,14 @@ PARTS_REASON = "부품을 깔고 맞추는 것(gaf parts sync)은 사람이 한�
 # 한도 모드(끝까지 쓰기 · 아껴 쓰기 — 1.18.0)도 사람이 바꾼다 — 끝까지 쓰기는 계정에 사용 크레딧이 켜져 있으면 돈이 들 수 있다. REA 와 같은 꼴로
 # 이름만 본다(명령줄 · 함수를 바로 부르는 꼴 · 따옴표로 싼 꼴). 하는 쪽(gaf/limits.py 의 set_mode)도 세션이 띄운 프로세스면 거절한다 —
 # 이 문은 세션의 표를 지운 프로세스(`env -i` 등)로 사람의 명령인 척하는 꼴 가운데 알아볼 수 있는 것을 더 막는다. 보기(`gaf limits`)는 지난다
-# (명령줄이 세션이면 「사람만」으로 거절한다).
-_LIMITS_SWITCH = re.compile(r"\bgaf\b[\s\S]{0,40}\blimits\b[\s\S]{0,60}\bset_mode\b"
-                            r"|\bgaf\b[\s\S]{0,20}\blimits\b[\"']?\s+[\"']?mode\b"
-                            r"|\b_limits\s*\(", re.IGNORECASE)
-LIMITS_REASON = "한도 모드(끝까지 쓰기 · 아껴 쓰기)는 사람이 바꾼다(PC 화면의 설정 · 사람의 터미널) — 세션은 바꾸지 않는다"
+# (명령줄이 세션이면 「사람만」으로 거절한다). 1.37.0 R3(다른 눈 검토 M1): 크레딧으로 넘어가는 때(`limits switch` · set_switch — 1.34.0 부터
+# 이 문을 지났다)와 한도 다시 확인(`limits recheck` · recheck · mark_fresh · _limits_recheck)도 같이 막는다. R4: 앞말 없이 부르는
+# `mark_fresh(` · `forget_future_fresh(`(예 `conductor.limits_mod.mark_fresh(…)` — `limits_mod` 의 밑줄로 「limits」 낱말에 안 걸렸다)도 막는다.
+_LIMITS_SWITCH = re.compile(r"\bgaf\b[\s\S]{0,40}\blimits\b[\s\S]{0,60}\b(?:set_mode|set_switch|mark_fresh|forget_future_fresh|recheck)\b"
+                            r"|\bgaf\b[\s\S]{0,20}\blimits\b[\"']?\s+[\"']?(?:mode|switch|recheck)\b"
+                            r"|\b_limits\s*\(|\b_limits_recheck\b|\b(?:mark_fresh|forget_future_fresh)\s*\(", re.IGNORECASE)
+LIMITS_REASON = ("한도 모드 · 크레딧으로 넘어가는 때 · 한도 다시 확인은 사람이 한다(PC 화면의 설정 · 사람의 터미널) — "
+                 "세션은 바꾸지 않는다")
 # 서랍 원문을 받고 올리고 되돌리는 것(1.34.0 C1)도 사람이 한다 — 이 PC 의 모든 프로젝트가 읽는 역할 글이 바뀐다. 한도 모드와 같은 꼴로
 # 이름만 본다(12-09 다른 눈 검토 2). 하는 쪽(gaf/originals.py 의 _refuse_session · gaf/cli.py 의 origin)도 세션이 띄운 프로세스면 거절한다.
 _ORIGINALS_SWITCH = re.compile(r"\bgaf\b[\s\S]{0,20}\blibrary\b[\"']?\s+[\"']?origin\b"

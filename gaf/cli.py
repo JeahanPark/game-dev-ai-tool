@@ -393,10 +393,16 @@ def _parser():
                     "`limits mode <claude|codex> <save|full|credits>` 로 모드를 바꾼다 — save 는 아껴 쓰기(보류 기준에서 새 일을 보류) · "
                     "full 은 끝까지 쓰기(한도가 찰 때까지) · credits 는 크레딧까지 쓰기(구독 뒤 크레딧으로 이어 간다 — 프로그램은 크레딧을 "
                     "사지 않는다) · `limits switch <claude|codex> <95|100>` 로 크레딧까지 쓰기가 넘어가는 때를 고른다 — 95 는 보류 기준 · "
-                    "100 은 멈춤 기준(계정에 유료 추가 사용이 켜져 있거나 모르면 95) — 사람만")
-    usage.add_argument("action", nargs="?", default="status", choices=["status", "mode", "switch"], metavar="mode|switch")
+                    "100 은 멈춤 기준(계정에 유료 추가 사용이 켜져 있거나 모르면 95) · `limits recheck <claude|codex>` 는 계정 한도를 "
+                    "일찍 초기화한 뒤 그 엔진의 보류 · 멈춤 관찰을 모름으로 돌려 다음 호출이 새 값을 읽게 한다(계정이 한도 뒤 돈으로 이어 가거나 "
+                    "그것을 모르면 무엇이 걸리는지 알리고 풀지 않는다 — 알고 정했으면 --paid-ok) — 사람만")
+    usage.add_argument("action", nargs="?", default="status", choices=["status", "mode", "switch", "recheck"],
+                       metavar="mode|switch|recheck")
     usage.add_argument("engine", nargs="?", choices=["claude", "codex"], metavar="엔진")
     usage.add_argument("value", nargs="?", choices=["save", "full", "credits", *SWITCH_WORDS], metavar="모드|95|100")
+    usage.add_argument("--paid-ok", action="store_true",
+                       help="recheck 에만: 계정이 한도 뒤 돈으로 이어 가거나 그것을 모를 때도 푼다(한도가 실제로 안 풀려 있었다면 첫 호출에 돈이 들 수 "
+                            "있다는 것을 알고 정했다 — 사람만)")
     return parser
 
 
@@ -669,6 +675,8 @@ def _limits(paths, args):
         return (float(marks.get(f"{engine}_hold_pct", marks["claude_hold_pct"])),
                 float(marks.get(f"{engine}_stop_pct", marks["claude_stop_pct"])))
 
+    if args.action == "recheck":
+        return _limits_recheck(paths, args.engine, marks_of, paid_ok=args.paid_ok)
     if args.action == "switch":
         value = SWITCH_WORDS[args.value]
         limits_mod.set_switch(args.engine, value)
@@ -739,6 +747,85 @@ def _limits(paths, args):
                 line += " · 한도는 아직 못 읽음"
         print(line)
     print("바꾸기: python -m gaf limits mode <claude|codex> <save|full|credits> — 이 PC 의 모든 프로젝트에 걸린다(사람만)")
+    return 0
+
+
+# 1.37.0 `limits recheck` — 계정이 한도 뒤 돈으로 이어 가거나 그것을 모를 때 무엇이 걸리는지(conductor.paid_kind_of → (지금 상태, 드는 것)).
+# R2(총괄): 사람이 알고 정하게 한다 — 동의(--paid-ok) 없이는 풀지 않고, 동의하면 풀고 같은 글을 한 줄로 다시 말한다.
+RECHECK_PAID = {
+    "claude": {"lift": ("계정의 유료 추가 사용이 지금은 꺼져 있지만 다시 켜질 수 있다(잔액 충전 · 월 상한 리셋 등)",
+                        "지금은 돈이 들지 않는다 · 그 뒤 충전해 두었는데 한도가 실제로 안 풀려 있었다면 첫 호출 값이 든다"),
+               "none": ("계정의 유료 추가 사용이 지금 켜져 있는지 모른다(신호를 못 봤거나 본 신호의 리셋이 지났다)",
+                        "켜져 있고 한도가 실제로 안 풀려 있었다면 첫 호출부터 돈이 든다"),
+               "on": ("계정에 유료 추가 사용이 켜져 있다", "한도가 실제로 안 풀려 있었다면 첫 호출부터 돈이 든다")},
+    "codex": {"lift": ("GPT 계정 크레딧이 지금은 떨어졌지만 다시 생길 수 있다(충전 · 지출 상한 바꾸기 등)",
+                       "지금은 돈이 들지 않는다 · 그 뒤 충전해 두었는데 한도가 실제로 안 풀려 있었다면 첫 호출이 크레딧을 쓴다"),
+              "none": ("GPT 계정에 크레딧이 있는지 아직 모른다(신호를 못 봤다)",
+                       "있고 한도가 실제로 안 풀려 있었다면 첫 호출부터 크레딧을 쓴다"),
+              "on": ("GPT 계정에 크레딧이 있다", "한도가 실제로 안 풀려 있었다면 첫 호출부터 크레딧을 쓴다")}}
+
+
+def _limits_recheck(paths, engine, marks_of, *, paid_ok: bool = False) -> int:
+    """`gaf limits recheck <엔진>`(1.37.0 · 사람만): 계정 한도를 리셋 시각 전에 일찍 초기화한 뒤, 그 엔진의 지금까지 본 관찰(보류 · 멈춤을 지키던
+    것)을 모름으로 돌린다 — 접근 값 폴더의 limits.json 에 믿는 때를 적고, 이 PC 의 떠 있는 지휘자는 다음 점검에 따른다(limits mode 와 같은 길).
+    보류 · 멈춤 기준을 넘은 관찰이 없으면 쓰지 않는다. 계정이 한도 뒤 돈으로 이어 가거나 그것을 모르면 무엇이 걸리는지 쉬운 말로 알리고
+    풀지 않는다(12-08 사용자 「결제는 막아주고」 — 풀면 첫 호출이 유료 추가 사용 · 계정 크레딧으로 갈 수 있다) — 1.37.0 R2: 사람이 알고
+    정했으면(--paid-ok) 풀고 같은 글을 한 줄로 다시 말한다. 사람만은 그대로다(세션이 띄운 프로세스면 --paid-ok 가 있어도 거절).
+    관찰은 공용 관찰 파일과 그 프로젝트의 상태에서 읽는다."""
+    from . import limits as limits_mod
+    from .conductor import LIMITS_SEEN_FILE, WINDOW_WORDS, Conductor, paid_kind_of, read_saved_limit
+    from .paths import user_dir
+
+    limits_mod._human_only("한도를 다시 확인하게 하는 것")
+    now = time.time()
+    seen: dict[str, limits_mod.Limit] = {}
+    sources = [_read_json(user_dir() / LIMITS_SEEN_FILE)]
+    if paths is not None:
+        state = _read_json(paths.state)
+        sources.append(state.get("limit_seen") if isinstance(state, dict) else None)
+    floor = limits_mod.fresh_after(engine, now)                  # R3 M2: 앞날 값은 없는 것으로 본다
+    signals: dict[str, limits_mod.Limit] = {}                    # R3 M3 b: 돈 신호는 리셋이 지난 줄에서도 읽는다(지휘자의 기억과 같다)
+    for saved in sources:
+        windows = saved.get(engine) if isinstance(saved, dict) else None
+        for window, row in (windows.items() if isinstance(windows, dict) else ()):
+            limit = read_saved_limit(engine, window, row, now, keep_passed=True)
+            if limit is None or limit.observed_at < floor:
+                continue
+            if window not in signals or limit.observed_at > signals[window].observed_at:
+                signals[window] = limit
+            if read_saved_limit(engine, window, row, now) is None:
+                continue
+            if window not in seen or limit.observed_at > seen[window].observed_at:
+                seen[window] = limit
+    hold, stop = marks_of(engine)
+    held = [limit for limit in seen.values()
+            if limit.raw_status == "rejected" or (limit.pct is not None and limit.pct >= hold)]
+    if not held:
+        print(f"{engine}: 풀 것이 없다 — 보류 · 멈춤 기준을 넘은 관찰이 없다")
+        return 0
+    kind = paid_kind_of(engine, signals.values(), now)
+    money = None if kind == "off" else " · ".join(RECHECK_PAID[engine][kind])
+    if money is not None and not paid_ok:
+        resets = [at for limit in held if (at := Conductor._reset_time(limit.resets_at)) is not None]
+        when = "창의 길이가 지날 때"
+        if resets:
+            try:
+                when = time.strftime("%m-%d %H:%M", time.localtime(max(resets)))
+            except (OverflowError, OSError, ValueError):          # R3 G4: 3000년 뒤 같은 값(Windows 는 못 바꾼다)
+                when = "시각을 읽지 못함"
+        print(f"{engine}: 풀지 않았다 — {money}")
+        print(f"그래도 다시 확인하려면: python -m gaf limits recheck {engine} --paid-ok · 아니면 리셋({when})에 저절로 풀린다")
+        return 1
+    limits_mod.recheck(engine, now)
+    words = " · ".join(
+        f"{WINDOW_WORDS.get(limit.window, limit.window)} "
+        + (f"{limit.pct:g}%" if limit.pct is not None else "")
+        + ("(멈춤)" if limit.raw_status == "rejected" or (limit.pct is not None and limit.pct >= stop) else "(보류)")
+        for limit in sorted(held, key=lambda limit: limit.window))
+    print(f"{engine}: {words}을 모름으로 돌렸다 — 다음 호출이 새 값을 읽는다(계정이 아직 막으면 다시 멈춘다)")
+    if money is not None:
+        print(f"돈: {money} — --paid-ok 로 알고 풀었다")
+    print("이 PC 의 모든 프로젝트에 걸린다 — 떠 있는 지휘자는 다음 점검(1분 안)에 따른다")
     return 0
 
 
@@ -2501,9 +2588,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "limits" and (
                 args.engine is None or args.value not in LIMIT_MODE_WORDS if args.action == "mode"
                 else args.engine is None or args.value not in SWITCH_WORDS if args.action == "switch"
-                else args.engine is not None or args.value is not None):
+                else args.engine is None or args.value is not None if args.action == "recheck"
+                else args.engine is not None or args.value is not None) or (
+                args.command == "limits" and args.paid_ok and args.action != "recheck"):
             parser.usage_error("모드를 바꾸려면 `limits mode <claude|codex> <save|full|credits>` · 크레딧으로 넘어가는 때는 "
-                               "`limits switch <claude|codex> <95|100>` · 보기는 `limits` 만 친다")
+                               "`limits switch <claude|codex> <95|100>` · 일찍 초기화한 한도를 다시 읽게 하려면 "
+                               "`limits recheck <claude|codex> [--paid-ok]`(--paid-ok 는 recheck 에만) · 보기는 `limits` 만 친다")
         if ((args.command == "projects" and args.action == "forget" and args.folder is None)
                 or (args.command == "remote" and args.action == "forget" and not args.device)):
             parser.usage_error("무엇을 뺄지 적는다")

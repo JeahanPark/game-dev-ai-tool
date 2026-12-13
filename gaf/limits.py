@@ -5,6 +5,7 @@ import datetime
 import math
 import os
 import sys
+import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 
@@ -197,7 +198,13 @@ MODE_FILE = "limits.json"
 # 쓰기는 이 값을 보지 않는다. stop 이어도 계정이 100% 뒤 돈으로 이어 가거나 그것을 모르면 지휘자가 hold 로 본다(gaf/conductor.py 의
 # _credits_full — 12-08 사용자 「결제는 막아주고」). 옛 판 프로그램이 모드를 쓰면 이 칸이 지워져 hold 로 돌아간다(안전한 쪽).
 SWITCHES = ("hold", "stop")
-_mode_seen: tuple | None = None          # (파일 경로, 파일의 표, 읽은 모드, 읽은 고름) — 표가 그대로면 다시 읽지 않는다
+# 1.37.0 믿는 때(같은 파일의 「fresh」 칸 — {엔진: 유닉스 초}): 그 엔진의 한도 관찰 가운데 이보다 먼저 본 것은 더 믿지 않는다(모름). 계정이 리셋
+# 시각 전에 일찍 초기화됐을 때(사람이 초기화권을 썼다 — 12-13 겪은 일) 지휘자가 같은 창의 사용률이 뚜렷이 내려간 것을 보고 적거나, 사람이
+# `gaf limits recheck <엔진>` 으로 적는다. 접근 값 폴더라 세션은 읽지도 쓰지도 못하고, 이 PC 의 모든 프로젝트의 지휘자가 다음 점검에 같이
+# 따른다(기억 · 상태 · 공용 관찰 파일의 옛 줄을 받지 않는다). 내리지 않는다. 옛 판 프로그램은 이 칸을 읽지 않아 옛 멈춤을 지킨다(안전한 쪽) —
+# 모드 · 고름을 쓸 때도 이 칸은 그대로 둔다(_write).
+FRESH_KEY = "fresh"
+_mode_seen: tuple | None = None          # (파일 경로, 파일의 표, 읽은 모드, 읽은 고름, 믿는 때) — 표가 그대로면 다시 읽지 않는다
 
 
 def _mode_stamp(target: Path) -> tuple | None:
@@ -223,19 +230,30 @@ def _switch_rows(data) -> dict[str, str]:
     return _rows(data, "switch", SWITCHES)
 
 
-def _seen() -> tuple[dict[str, str], dict[str, str]]:
-    """(모드들, 고름들) — 지휘자가 판정마다 부른다. 파일의 표(번호 · 시각 · 크기)가 그대로면 다시 읽지 않는다. 다른 프로세스(다른 프로젝트의
+def _fresh_rows(data) -> dict[str, float]:
+    """믿는 때 칸 → {엔진: 초}. 꼴이 틀린 줄(수가 아님 · 0 이하 · 무한)은 없는 것으로 본다."""
+    written = data.get(FRESH_KEY) if isinstance(data, dict) else None
+    out: dict[str, float] = {}
+    if isinstance(written, dict):
+        for engine, value in written.items():
+            if isinstance(engine, str) and engine and type(value) in (int, float) and math.isfinite(value) and value > 0:
+                out[engine] = float(value)
+    return out
+
+
+def _seen() -> tuple[dict[str, str], dict[str, str], dict[str, float]]:
+    """(모드들, 고름들, 믿는 때들) — 지휘자가 판정마다 부른다. 파일의 표(번호 · 시각 · 크기)가 그대로면 다시 읽지 않는다. 다른 프로세스(다른 프로젝트의
     지휘자 · 사람의 터미널)가 바꾸면 표가 바뀌어 다음 부름에 바로 따른다. 있는데 못 읽은 것(쥐고 있는 순간 · 깨짐)은 쥐어 두지 않는다."""
     global _mode_seen
     target = run_dir() / MODE_FILE
     stamp = _mode_stamp(target)
     seen = _mode_seen
     if seen is not None and seen[0] == target and seen[1] == stamp:
-        return dict(seen[2]), dict(seen[3])
+        return dict(seen[2]), dict(seen[3]), dict(seen[4])
     data = _read_json(target) if stamp is not None else None
-    found, picked = _mode_rows(data), _switch_rows(data)
-    _mode_seen = (target, stamp, found, picked) if stamp is None or data is not None else None
-    return dict(found), dict(picked)
+    found, picked, fresh = _mode_rows(data), _switch_rows(data), _fresh_rows(data)
+    _mode_seen = (target, stamp, found, picked, fresh) if stamp is None or data is not None else None
+    return dict(found), dict(picked), dict(fresh)
 
 
 def modes() -> dict[str, str]:
@@ -256,6 +274,77 @@ def switches() -> dict[str, str]:
 def switch(engine: str) -> str:
     """그 엔진의 넘어가는 때 — 모르는 엔진은 hold."""
     return switches().get(engine, "hold")
+
+
+# 1.37.0 R3(다른 눈 검토 M2): 믿는 때가 지금보다 이만큼 넘게 앞서면 없는 것으로 본다 — 공용 관찰 파일의 앞날 줄(conductor.LIMITS_SEEN_SKEW)과
+# 같은 값. 시계가 뒤로 고쳐졌거나 · 시험 시계로 돈 스크립트가 적었거나 · 손으로 고친 값이면 그 앞의 진짜 거절까지 버려 문을 여는 쪽으로 실패한다
+FRESH_SKEW = 300.0
+
+
+def fresh_written(engine: str) -> float:
+    """파일에 적힌 그 엔진의 믿는 때 그대로(앞날 값도) — 없으면 0. 판정에는 fresh_after 를 쓴다."""
+    return _seen()[2].get(engine, 0.0)
+
+
+def fresh_after(engine: str, now: float | None = None) -> float:
+    """그 엔진의 믿는 때(1.37.0) — 이보다 먼저 본 한도 관찰은 믿지 않는다. 없거나 지금(now · 없으면 이 PC 의 시계)보다 FRESH_SKEW 넘게
+    앞서면 0(R3 M2)."""
+    value = fresh_written(engine)
+    return value if value <= (time.time() if now is None else now) + FRESH_SKEW else 0.0
+
+
+def mark_fresh(engine: str, at: float, *, now: float | None = None, wait: float = 3.0, patient: bool = True) -> float:
+    """그 엔진의 믿는 때를 at 으로 올린다(내리지 않는다 · 같거나 낮으면 쓰지 않는다) → 적힌 값. 다른 칸(모드 · 고름 · 뒤 판의 칸)은 그대로 둔다.
+    지휘자가 일찍 초기화를 알아챘을 때(wait=0 · patient=False — 한도 사건 · 보내는 문 안에서 잠금을 기다리지 않는다 · R3 G6)와 사람의
+    recheck 가 부른다. R3 M1: 세션이 띄운 프로세스면 거절한다(지휘자는 세션이 아니다). R3 M2: 앞날 값(now + FRESH_SKEW 넘음)은 받지 않고,
+    파일에 있던 앞날 값은 못 쓸 값이라 새 값으로 갈음한다(내리는 것이 된다)."""
+    global _mode_seen
+    _human_only("한도를 다시 확인하게 하는 것")
+    if not isinstance(engine, str) or not engine or type(at) not in (int, float) or not math.isfinite(at) or at <= 0:
+        raise ValueError("믿는 때는 엔진 이름과 0 보다 큰 유한한 초여야 해요")
+    limit = (time.time() if now is None else now) + FRESH_SKEW
+    if at > limit:
+        raise ValueError("믿는 때가 지금보다 앞서요 — 이 PC 의 시계를 확인해 주세요")
+    target = run_dir() / MODE_FILE
+    with file_lock(target, wait=wait):
+        data = _read_json(target)
+        data = dict(data) if isinstance(data, dict) else {}
+        rows = _fresh_rows(data)
+        if limit >= rows.get(engine, 0.0) >= at:
+            return rows[engine]
+        rows[engine] = float(at)
+        data[FRESH_KEY] = rows
+        _atomic_json(target, data, patient=patient)
+    _mode_seen = None
+    return rows[engine]
+
+
+def forget_future_fresh(engine: str, now: float, *, wait: float = 0.0) -> bool:
+    """파일에 적힌 그 엔진의 믿는 때가 앞날 값이면 지운다 → 지웠나(R3 M2). 두면 시계가 그 값에 닿는 순간 그 앞에 본 진짜 거절을 모두 버린다 —
+    지휘자가 점검에서 부른다(잠금을 기다리지 않는다). 지우면 옛 관찰이 공용 파일에서 돌아올 수 있다(막는 쪽)."""
+    global _mode_seen
+    _human_only("한도를 다시 확인하게 하는 것")
+    target = run_dir() / MODE_FILE
+    with file_lock(target, wait=wait):
+        data = _read_json(target)
+        if not isinstance(data, dict):
+            return False
+        rows = _fresh_rows(data)
+        if rows.get(engine, 0.0) <= now + FRESH_SKEW:
+            return False
+        rows.pop(engine)
+        data = {**data, FRESH_KEY: rows}
+        _atomic_json(target, data, patient=False)
+    _mode_seen = None
+    return True
+
+
+def recheck(engine: str, at: float) -> float:
+    """사람이 「다시 확인」한다(1.37.0 · `gaf limits recheck` — 사람만): 그 엔진의 at 앞 관찰을 모름으로 돌리게 믿는 때를 적는다."""
+    _human_only("한도를 다시 확인하게 하는 것")
+    if engine not in MODE_ENGINES:
+        raise ValueError(f"모르는 엔진이에요: {engine!r}(쓸 수 있는 것: {' · '.join(MODE_ENGINES)})")
+    return mark_fresh(engine, at, now=at)
 
 
 def _human_only(what: str) -> None:

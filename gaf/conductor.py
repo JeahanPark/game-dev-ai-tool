@@ -121,6 +121,19 @@ RESULT_HEAD = 1500                      # 총괄에게 돌려주는 결과 글�
 STALE_SECONDS = 900.0                   # 한도 관찰이 이보다 낡으면 「모름」으로 친다(보류까지 — 멈춤은 아래)
 # 리셋 시각을 모르는 멈춤을 쥐고 있는 길이 — 그 창의 길이가 지나면 리셋이 났다(12-03 전수 조사 D2 · 그 밖의 창은 7일)
 STOP_HOLD_SECONDS = {"five_hour": 5 * 3600}
+# 1.37.0 일찍 초기화(12-13 겪은 일 — 사람이 계정에서 초기화권을 써 주간이 76% → 26% 로 내려갔는데 Fable 주간 101% 를 리셋 시각까지 지켰다): 같은
+# 엔진 · 같은 창의 새 관찰이 앞 관찰보다 이만큼(사용률 점) 이상 낮은데 앞 관찰의 리셋 시각이 아직 안 지났으면 계정이 일찍 초기화된 것으로 본다.
+# 10 점의 근거: 한 창의 사용률은 한 출처(엔진의 한도 사건)에서만 온다 — Claude 는 0.1 점(utilization × 100 을 소수 한 자리로) · GPT 는 1 점
+# (usedPercent 정수)으로 적혀 반올림 흔들림이 1 점 안이다. 그 열 배를 두어 서버 쪽 작은 고침에 속지 않는다. 잘못 알아채도 드는 것은 그 모델의
+# 첫 호출 하나다(계정이 아직 막으면 거절로 다시 멈춘다 · 돈으로 이어 가거나 모르면 풀지 않는다 — Conductor._reset_seen). 10 점 안의 초기화는
+# 사람의 `gaf limits recheck` 가 푼다.
+RESET_DROP_PCT = 10.0
+# 1.37.0 R2: 알아챘지만 돈 때문에 풀지 않았을 때(_reset_seen) 사람에게 세우는 알림의 열쇠 앞머리 + 엔진 이름 · 풀지 않은 까닭(paid_kind_of)
+RESET_NOTICE = "limit-reset:"
+RESET_PAID_WORDS = {"claude": {"lift": "유료 추가 사용이 지금은 꺼져 있지만 다시 켜질 수 있어서(잔액 충전 등)",
+                               "none": "유료 추가 사용이 지금 켜져 있는지 몰라서", "on": "유료 추가 사용이 켜져 있어서"},
+                    "codex": {"lift": "GPT 크레딧이 지금은 떨어졌지만 다시 생길 수 있어서(충전 등)",
+                              "none": "GPT 크레딧이 있는지 아직 몰라서", "on": "GPT 크레딧이 있어서"}}
 # 끝까지 쓰기(한도 모드 full)가 켜져 있는 동안 서는 알림(Conductor._mode_notice — 1.18.0 다른 눈의 검수 H1 · H2)
 MODE_NOTICE = "limit-mode:"             # 알림의 열쇠 앞머리 + 엔진 이름
 ENGINE_RESTART_NOTICE = "engines:restart"  # 12-03 전수 조사 새-2: 켤 때 쓴 엔진 값과 지금이 다르다 — 다시 켤 때까지 선다
@@ -864,6 +877,100 @@ def _file_sig(path: Path) -> tuple[int, int] | None:
     return stat.st_mtime_ns, stat.st_size
 
 
+def read_saved_limit(engine: str, window, row, now: float, *, keep_passed: bool = False) -> limits_mod.Limit | None:
+    """기록 · 공유 파일의 창 한 줄 → 관찰. 꼴이 틀리거나 · 리셋 시각이 지났거나 · 리셋 시각 없이 7일이 지난 줄은 None.
+    1.37.0: 지휘자 밖(명령줄 `gaf limits recheck`)도 같은 읽기를 쓰게 Conductor._saved_limit 에서 꺼냈다 — 믿는 때는 그쪽이 본다.
+    keep_passed(R3 M3 b): 리셋이 지났거나 오래된 줄도 꼴만 맞으면 돌려준다 — 돈 신호는 그 줄에서도 읽는다(지휘자의 기억이 그렇다)."""
+    def number(value):
+        try:
+            return type(value) in (int, float) and math.isfinite(value)
+        except OverflowError:
+            return False
+
+    if not isinstance(window, str) or not window or not isinstance(row, dict):
+        return None
+    if row.get("window") != window or row.get("engine", engine) != engine:
+        return None
+    try:
+        credits = row.get("credits") if row.get("credits") in limits_mod.CREDIT_STATES else None    # 1.31.0 계정 크레딧(GPT)
+        limit = limits_mod.Limit(engine=engine, **{key: row[key] for key in
+            ("window", "pct", "status", "resets_at", "observed_at", "source")},
+            raw_status=row.get("raw_status"), credits=credits,
+            credit_balance=row.get("credit_balance") if credits and isinstance(row.get("credit_balance"), str) else None,
+            credit_reason=row.get("credit_reason") if credits == "out" and isinstance(row.get("credit_reason"), str) else None,
+            overage=row.get("overage") if row.get("overage") in limits_mod.OVERAGE_STATES else None,     # 1.34.0
+            # 12-09 다른 눈 검토 A1: 꺼진 까닭 · 그 창의 리셋
+            overage_reason=(row.get("overage_reason") if row.get("overage") == "rejected"
+                            and isinstance(row.get("overage_reason"), str) and 0 < len(row["overage_reason"]) <= 80 else None),
+            overage_resets_at=(row.get("overage_resets_at") if row.get("overage") in limits_mod.OVERAGE_STATES
+                               and type(row.get("overage_resets_at")) is int and row["overage_resets_at"] > 0 else None))
+    except (KeyError, TypeError):
+        return None
+    if (limit.status not in ("ok", "unknown", "hold", "stop")
+            or not isinstance(limit.source, str)
+            or (limit.raw_status is not None and not isinstance(limit.raw_status, str))
+            or (limit.pct is not None and (not number(limit.pct) or limit.pct < 0))
+            or not number(limit.observed_at) or not 0 <= limit.observed_at <= now
+            or (limit.resets_at is not None and (not number(limit.resets_at) or limit.resets_at <= 0))):
+        return None
+    if keep_passed:
+        return limit
+    resets = Conductor._reset_time(limit.resets_at)
+    if resets is not None:
+        if resets <= now:
+            return None
+    elif now - limit.observed_at >= 7 * 86400:
+        return None
+    return limit
+
+
+def paid_closed(limit: limits_mod.Limit, now: float) -> bool:
+    """받지 않는다는 관찰이 지금도 믿을 만한가(12-09 다른 눈 검토 A1) — 풀리지 않는 까닭이고 · (Claude 는) 그 창의 리셋 전이다."""
+    if limit.engine == "codex":
+        return limits_mod.credit_fixed(limit.credit_reason)
+    if not limits_mod.overage_fixed(limit.overage_reason):
+        return False
+    resets = Conductor._reset_time(limit.overage_resets_at)
+    return resets is None or now < resets
+
+
+def paid_after_of(engine: str, observed, now: float) -> str:
+    """그 엔진의 관찰들 → 구독 100% 뒤 계정이 돈으로 이어 가나: on · off · unknown(Conductor._paid_after 의 셈 — 명령줄도 같은 셈을 쓴다)."""
+    field, paid, free = PAID_SIGNALS.get(engine, ("", (), ()))
+    seen = [limit for limit in observed
+            if field and getattr(limit, field) is not None and type(limit.observed_at) in (int, float)]
+    if not seen:
+        return "unknown"
+    latest = max(limit.observed_at for limit in seen)
+    rows = [limit for limit in seen if limit.observed_at == latest]
+    if {getattr(limit, field) for limit in rows} & set(paid):
+        return "on"                                   # 같은 때 본 것이 엇갈리면 돈이 드는 쪽으로 본다(닫힌 쪽)
+    if all(getattr(limit, field) in free and paid_closed(limit, now) for limit in rows):
+        return "off"
+    return "unknown"
+
+
+def paid_kind_of(engine: str, observed, now: float) -> str:
+    """paid_after_of 에 unknown 의 까닭을 더한다(1.37.0 R2 — 사람에게 무엇이 걸리는지 알린다): off · on · lift(마지막 신호는 받지 않는다지만
+    풀릴 수 있는 까닭 — 잔액 없음 · 월 상한 · 지출 상한 …) · none(그 칸이 실린 관찰이 없다)."""
+    observed = list(observed)
+    paid = paid_after_of(engine, observed, now)
+    if paid != "unknown":
+        return paid
+    field = PAID_SIGNALS.get(engine, ("",))[0]
+    seen = [limit for limit in observed
+            if field and getattr(limit, field) is not None and type(limit.observed_at) in (int, float)]
+    if not seen:
+        return "none"
+    latest = max(limit.observed_at for limit in seen)
+    for limit in seen:
+        # R3 G5: 유료 추가 사용 창의 리셋이 이미 지났으면(월 상한이 리셋돼 지금 켜져 있을 수 있다) 「지금은 꺼져 있다」고 말하지 않는다
+        resets = Conductor._reset_time(limit.overage_resets_at) if limit.observed_at == latest else None
+        if resets is not None and resets <= now:
+            return "none"
+    return "lift"
+
+
 _git_why = threading.local()       # 12-03 전수 조사 K8: 이 스레드의 마지막 git_status 가 None 인 까닭(저장소가 아니면 빈 글)
 
 
@@ -1562,6 +1669,12 @@ class Conductor(rea_host.ReaHost):
         self._decisions: dict[str, dict[str, Any]] = {}
         self._decision_n = 0
         self._limits: dict[str, dict[str, limits_mod.Limit]] = {}      # 엔진 → 창 → 관찰
+        # 1.37.0 믿는 때(엔진 → 초)를 이 지휘자도 쥔다 — 접근 값 폴더의 limits.json 에 못 써도 이 지휘자가 옛 관찰을 다시 받지 않게(그 파일의 값과 큰 쪽)
+        self._fresh_at: dict[str, float] = {}
+        self._fresh_unsaved: set[str] = set()      # R3 G6: 접근 값 폴더에 아직 못 적은 믿는 때의 엔진 — 점검에서 다시 적는다
+        # 1.37.0 R2: 알아챘지만 풀지 않은 일찍 초기화의 알림 — 엔진 → {held: {창: 본 때}, head: (창, 앞, 뒤), why} · 알린 (창, 본 때)(되풀이 막기)
+        self._reset_notices: dict[str, dict[str, Any]] = {}
+        self._reset_told: dict[str, set[tuple[str, float]]] = {}
         self._limit_shown: dict[str, tuple] = {}
         self._limit_gates: dict[str, tuple] = {}       # 엔진 → 창마다의 판정(모델마다의 창이 풀리면 보기가 그대로여도 깨운다)
         # 1.31.0 크레딧까지 쓰기: 엔진마다 API 로 못 넘어가는 까닭(API_WORDS[엔진] 의 열쇠 — 잔액 부족 · 키가 틀림 · 키로 안 열림 · 키를
@@ -13403,44 +13516,10 @@ class Conductor(rea_host.ReaHost):
                 self._limit_changed(engine)
 
     def _saved_limit(self, engine: str, window, row, now: float) -> limits_mod.Limit | None:
-        """기록 · 공유 파일의 창 한 줄 → 관찰. 꼴이 틀리거나 · 리셋 시각이 지났거나 · 리셋 시각 없이 7일이 지난 줄은 None."""
-        def number(value):
-            try:
-                return type(value) in (int, float) and math.isfinite(value)
-            except OverflowError:
-                return False
-
-        if not isinstance(window, str) or not window or not isinstance(row, dict):
-            return None
-        if row.get("window") != window or row.get("engine", engine) != engine:
-            return None
-        try:
-            credits = row.get("credits") if row.get("credits") in limits_mod.CREDIT_STATES else None    # 1.31.0 계정 크레딧(GPT)
-            limit = limits_mod.Limit(engine=engine, **{key: row[key] for key in
-                ("window", "pct", "status", "resets_at", "observed_at", "source")},
-                raw_status=row.get("raw_status"), credits=credits,
-                credit_balance=row.get("credit_balance") if credits and isinstance(row.get("credit_balance"), str) else None,
-                credit_reason=row.get("credit_reason") if credits == "out" and isinstance(row.get("credit_reason"), str) else None,
-                overage=row.get("overage") if row.get("overage") in limits_mod.OVERAGE_STATES else None,     # 1.34.0
-                # 12-09 다른 눈 검토 A1: 꺼진 까닭 · 그 창의 리셋
-                overage_reason=(row.get("overage_reason") if row.get("overage") == "rejected"
-                                and isinstance(row.get("overage_reason"), str) and 0 < len(row["overage_reason"]) <= 80 else None),
-                overage_resets_at=(row.get("overage_resets_at") if row.get("overage") in limits_mod.OVERAGE_STATES
-                                   and type(row.get("overage_resets_at")) is int and row["overage_resets_at"] > 0 else None))
-        except (KeyError, TypeError):
-            return None
-        if (limit.status not in ("ok", "unknown", "hold", "stop")
-                or not isinstance(limit.source, str)
-                or (limit.raw_status is not None and not isinstance(limit.raw_status, str))
-                or (limit.pct is not None and (not number(limit.pct) or limit.pct < 0))
-                or not number(limit.observed_at) or not 0 <= limit.observed_at <= now
-                or (limit.resets_at is not None and (not number(limit.resets_at) or limit.resets_at <= 0))):
-            return None
-        resets = self._reset_time(limit.resets_at)
-        if resets is not None:
-            if resets <= now:
-                return None
-        elif now - limit.observed_at >= 7 * 86400:
+        """기록 · 공유 파일의 창 한 줄 → 관찰(read_saved_limit). 1.37.0: 그 엔진의 믿는 때보다 먼저 본 줄도 None — 다시 켜기 · 공유 파일 ·
+        옛 판이 다시 적은 줄로 일찍 초기화 전의 보류 · 멈춤이 되살아나지 않게."""
+        limit = read_saved_limit(engine, window, row, now)
+        if limit is None or limit.observed_at < self._fresh_after(engine):
             return None
         return limit
 
@@ -13469,6 +13548,7 @@ class Conductor(rea_host.ReaHost):
         """12-03 전수 조사 D3(GPT 확인 L6): 같은 PC 의 다른 프로젝트가 공유 관찰 파일(limits-seen.json)에 적은 것 가운데 지금 관찰보다 새것을
         받는다 — 파일의 (수정 시각 · 크기)가 바뀌었을 때만 다시 읽는 가벼운 캐시다. 켤 때 · 점검 · 글의 문 · 보내는 자리의 문(send_gate)이
         부른다(그 앞에는 다음 점검까지 다른 프로젝트가 적은 멈춤을 모른 채 보냈다 · 다시 켜도 제 기록만 되살렸다)."""
+        self._apply_fresh()                              # 1.37.0: 믿는 때(limits.json)는 공유 파일이 그대로여도 따른다
         path = user_dir() / LIMITS_SEEN_FILE
         signature = _file_sig(path)
         if signature is None or signature == self._shared_sig:
@@ -13482,12 +13562,162 @@ class Conductor(rea_host.ReaHost):
         self._restore_limits(saved, newer_only=True)
 
     def _observe(self, limit: limits_mod.Limit) -> bool:
+        if type(limit.observed_at) in (int, float) and limit.observed_at < self._fresh_after(limit.engine):
+            return False                                  # 1.37.0: 그 엔진의 믿는 때보다 먼저 본 것(일찍 초기화 전)
         windows = self._limits.setdefault(limit.engine, {})
-        if not self._supersedes(limit, windows.get(limit.window), tie=True):
+        before = windows.get(limit.window)
+        if not self._supersedes(limit, before, tie=True):
             return False                                  # 더 낡은 관찰 · 근거 있는 관찰을 덮으려는 숫자 없는 관찰은 버린다(F2)
         windows[limit.window] = limit
         self._share_limit(limit)
         return True
+
+    @classmethod
+    def _early_reset(cls, before: limits_mod.Limit | None, after: limits_mod.Limit) -> bool:
+        """1.37.0: 「사용률은 리셋 전에는 내려가지 않는다」가 깨졌나 — 같은 창의 새 관찰이 앞 관찰보다 RESET_DROP_PCT 이상 낮은데 앞 관찰의
+        리셋 시각이 새 관찰을 본 때에 아직 안 지났다 = 계정이 일찍 초기화됐다(사람이 초기화권을 썼다)."""
+        if before is None or before.pct is None or after.pct is None:
+            return False
+        if type(before.observed_at) not in (int, float) or type(after.observed_at) not in (int, float):
+            return False
+        resets = cls._reset_time(before.resets_at)
+        return (after.observed_at > before.observed_at and resets is not None and after.observed_at < resets
+                and before.pct - after.pct >= RESET_DROP_PCT)
+
+    def _reset_seen(self, before: limits_mod.Limit, after: limits_mod.Limit, carried: limits_mod.Limit) -> None:
+        """일찍 초기화를 알아챘다 — 그 엔진의 다른 창 가운데 그보다 먼저 본 관찰(초기화 전의 보류 · 멈춤)을 모름으로 돌리고, 믿는 때를 접근 값
+        폴더에 적어 다시 켜기 · 공유 파일 · 같은 PC 의 다른 프로젝트에서도 되살아나지 않게 한다. 같은 사건에 실린 창(같은 때)은 그대로다.
+        1.37.0 ③(12-08 사용자 「결제는 막아주고」): 계정이 한도 뒤 돈으로 이어 가거나 그것을 모르면(_paid_after 가 on · unknown) 풀지 않는다 —
+        풀면 그 모델의 첫 호출이 계정의 유료 추가 사용(GPT 는 계정 크레딧)으로 갈 수 있다. 그때는 리셋 시각까지 지금처럼 지키고 사건에 까닭을 남긴다.
+        1.37.0 R4(다른 눈 검토 2차 · 총괄 결정): 스스로 푸는 것은 그 사건이 실어 온 돈 신호(carried — 주 창의 줄 · 그 줄을 받았든 아니든)가
+        「꺼짐 · 풀리지 않는 까닭 · 그 리셋 전」이고 기억(공용 파일을 새로 받은 뒤)도 꺼짐일 때만 한다. 기억은 리셋이 지난 창의 줄(그 줄의
+        「켜짐」)을 다시 켜거나 점검에서 버리므로 기억만으로는 옛 「꺼짐」에 속는다 — 사건에 돈 칸이 없으면 풀지 않고 「모른다」로 알린다."""
+        engine, at, now = after.engine, after.observed_at, self.clock()
+        earlier = [name for name, item in self._limits.get(engine, {}).items()
+                   if type(item.observed_at) not in (int, float) or item.observed_at < at]
+        paid = self._paid_after(engine)
+        event_paid = paid_after_of(engine, [carried], now)
+        released = event_paid == "off" and paid == "off"
+        if released:
+            self._fresh(engine, at)
+        self.store.emit("limit.reset", data={"engine": engine, "window": after.window, "before": before.pct, "after": after.pct,
+                                             "paid": paid, "event_paid": event_paid, "released": released, "windows": earlier})
+        if not released:
+            carried_kind = paid_kind_of(engine, [carried], now)
+            held_kind = paid_kind_of(engine, self._limits.get(engine, {}).values(), now)
+            # 어느 한쪽이 켜짐이면 켜짐 · 사건이 꺼짐이면 기억 쪽 까닭(풀릴 수 있음 · 모름) · 아니면 사건 쪽 까닭(돈 칸 없음 = 모름)
+            kind = "on" if "on" in (carried_kind, held_kind) else held_kind if carried_kind == "off" else carried_kind
+            self._reset_notice_raise(before, after, earlier, kind)
+
+    def _reset_notice_raise(self, before: limits_mod.Limit, after: limits_mod.Limit, earlier: list[str], kind: str) -> None:
+        """1.37.0 R2: 알아챘지만 돈 때문에 풀지 않았다 — 그보다 먼저 본 창 가운데 지금 보류 · 멈춤인 것이 있으면 알림 하나로 사람에게 알린다
+        (일찍 초기화된 것 같다 · 왜 스스로 다시 확인하지 않았는지 · 사람이 다시 확인하는 명령). 같은 멈춤(창 · 본 때)은 한 번만 알린다 —
+        사람이 지운 뒤 또 알아채도 다시 세우지 않는다. 거두기는 _reset_notice_sync."""
+        engine, now = after.engine, self.clock()
+        windows = self._limits.get(engine, {})
+        held = {name: windows[name].observed_at for name in earlier
+                if name in windows and self._judge(windows[name], now) in ("hold", "stop")}
+        told = self._reset_told.setdefault(engine, set())
+        if not held or set(held.items()) <= told:
+            return
+        words = RESET_PAID_WORDS.get(engine, RESET_PAID_WORDS["claude"])
+        self._reset_notices[engine] = {"held": held, "head": (after.window, before.pct, after.pct), "why": words.get(kind, words["none"])}
+        self._notice(f"{RESET_NOTICE}{engine}", "info", self._reset_notice_text(engine))
+        told.update(held.items())
+
+    def _reset_notice_text(self, engine: str) -> str:
+        told = self._reset_notices[engine]
+        window, before, after = told["head"]
+        windows = self._limits.get(engine, {})
+        stuck = []
+        for name in sorted(told["held"]):
+            item = windows[name]
+            moment = self._reset_time(item.resets_at)
+            when = ""
+            if moment is not None:
+                with contextlib.suppress(OverflowError, OSError, ValueError):     # R3 G4: 3000년 뒤 같은 값은 글로 못 바꾼다(Windows)
+                    when = f"(리셋 {datetime.fromtimestamp(moment).strftime('%m-%d %H:%M')})"
+            stuck.append(WINDOW_WORDS.get(name, name) + (f" {item.pct:g}%" if item.pct is not None else "") + when)
+        return (f"{engine} {WINDOW_WORDS.get(window, window)} 한도가 리셋 전에 {before:g}% → {after:g}% 로 내려가 일찍 초기화된 것 같아요 · "
+                f"{' · '.join(stuck)}는 리셋까지 그대로 둬요 — {told['why']} 스스로 다시 확인하면 첫 호출에 돈이 들 수 있어요 · "
+                f"다시 확인하려면 내 터미널에서 python -m gaf limits recheck {engine}")
+
+    def _reset_notice_sync(self, engine: str) -> None:
+        """알린 창이 더는 옛 관찰에 묶여 있지 않으면(새 관찰 · 리셋 · 사람의 recheck 로 빠짐 · 보류 · 멈춤이 아님) 글에서 빼고, 다 빠지면 거둔다.
+        사람이 지운 알림은 다시 세우지 않는다(남은 것만 고친다)."""
+        told = self._reset_notices.get(engine)
+        if told is None:
+            return
+        key, now = f"{RESET_NOTICE}{engine}", self.clock()
+        windows = self._limits.get(engine, {})
+        told["held"] = {name: at for name, at in told["held"].items()
+                        if (item := windows.get(name)) is not None and item.observed_at == at
+                        and self._judge(item, now) in ("hold", "stop")}
+        if not told["held"]:
+            self._reset_notices.pop(engine)
+            self._clear_notice(key)
+        elif any(item["key"] == key for item in self._notices):
+            self._notice(key, "info", self._reset_notice_text(engine))
+
+    def _fresh_after(self, engine: str) -> float:
+        """그 엔진의 믿는 때 — 이 지휘자가 쥔 것과 접근 값 폴더의 limits.json(사람의 recheck · 다른 프로젝트의 지휘자) 가운데 큰 쪽.
+        R3 M2: 지금보다 FRESH_SKEW 넘게 앞선 값은 없는 것으로 본다(기억에 쥔 것은 버린다 — 시계가 뒤로 고쳐졌다)."""
+        now = self.clock()
+        held = self._fresh_at.get(engine, 0.0)
+        if held > now + limits_mod.FRESH_SKEW:
+            self._fresh_at.pop(engine, None)
+            self._fresh_unsaved.discard(engine)
+            held = 0.0
+        return max(held, limits_mod.fresh_after(engine, now))
+
+    def _fresh(self, engine: str, at: float) -> list[str]:
+        """믿는 때를 at 으로 올리고(파일에 못 써도 이 지휘자는 쥔다) 그보다 먼저 본 관찰을 기억에서 뺀다 → 뺀 창들."""
+        self._fresh_at[engine] = max(self._fresh_at.get(engine, 0.0), at)
+        self._save_fresh(engine)
+        return self._drop_before(engine, self._fresh_after(engine))
+
+    def _save_fresh(self, engine: str) -> None:
+        """쥔 믿는 때를 접근 값 폴더에 적는다 — R3 G6: 한도 사건 · 보내는 문 안에서 잠금을 기다리지 않는다(_share_limit 와 같은 꼴). 못 쓰면
+        쥐고 있다가 다음 점검(_apply_fresh)에서 다시 적는다."""
+        at = self._fresh_at.get(engine)
+        if not at:
+            self._fresh_unsaved.discard(engine)
+            return
+        try:
+            limits_mod.mark_fresh(engine, at, now=self.clock(), wait=0, patient=False)
+        except (OSError, ValueError, TypeError):
+            self._fresh_unsaved.add(engine)
+        else:
+            self._fresh_unsaved.discard(engine)
+
+    def _drop_before(self, engine: str, at: float) -> list[str]:
+        windows = self._limits.get(engine, {})
+        gone = [name for name, item in windows.items() if type(item.observed_at) not in (int, float) or item.observed_at < at]
+        for name in gone:
+            windows.pop(name)
+        return gone
+
+    def _apply_fresh(self) -> None:
+        """사람의 `gaf limits recheck` · 같은 PC 의 다른 프로젝트 지휘자가 적은 믿는 때를 따른다(다시 켜지 않아도 — 점검 · 문이 부른다).
+        R3: 못 적은 믿는 때를 다시 적고(G6) · 파일의 앞날 값은 지운다(M2 — 두면 시계가 그 값에 닿는 순간 그 앞의 진짜 거절을 모두 버린다)."""
+        for engine in sorted(self._fresh_unsaved):
+            self._save_fresh(engine)
+        now = self.clock()
+        for engine in sorted(set(limits_mod.MODE_ENGINES) | set(self._limits)):
+            future = limits_mod.fresh_written(engine)
+            if future > now + limits_mod.FRESH_SKEW:
+                with contextlib.suppress(OSError, ValueError, TypeError):
+                    if limits_mod.forget_future_fresh(engine, now):
+                        # R4-3: 시계가 뒤로 고쳐져 옛 멈춤이 돌아온 까닭을 기록에서 알 수 있게(알림은 세우지 않는다)
+                        self.store.emit("limit.fresh_future", data={"engine": engine, "at": future, "now": now})
+        for engine in list(self._limits):
+            at = self._fresh_after(engine)
+            if not at:
+                continue
+            gone = self._drop_before(engine, at)
+            if gone:
+                self.store.emit("limit.fresh", data={"engine": engine, "windows": gone})
+                self._limit_changed(engine)
 
     def _share_limit(self, limit: limits_mod.Limit) -> None:
         """받아들인 창만 합친다. 잠금 · 쓰기 실패는 이 프로젝트의 관찰을 막지 않는다."""
@@ -13521,16 +13751,30 @@ class Conductor(rea_host.ReaHost):
     def _on_limit(self, engine: str, data: dict[str, Any]) -> None:
         now = self.clock()
         main = limits_mod.from_event(data, now, engine)
-        self._observe(main)
+        drops: list[tuple[limits_mod.Limit, limits_mod.Limit]] = []
+        self._observe_event(main, drops)
         windows = data.get("windows")
         if isinstance(windows, dict):
             for name, detail in windows.items():
                 if name == main.window or not isinstance(detail, dict):
                     continue
-                self._observe(limits_mod.from_event({"window": str(name), "pct": detail.get("pct"),
-                                                     "status": detail.get("status"),
-                                                     "resets_at": detail.get("resets_at"), "windows": {}}, now, engine))
+                self._observe_event(limits_mod.from_event({"window": str(name), "pct": detail.get("pct"),
+                                                           "status": detail.get("status"),
+                                                           "resets_at": detail.get("resets_at"), "windows": {}}, now, engine), drops)
+        if drops:
+            # 1.37.0 R3(다른 눈 검토 M3 · 총괄 결정): 일찍 초기화는 엔진의 진짜 한도 사건에서만 알아챈다(다시 켜기 · 공용 파일의 줄로는 알아채지
+            # 않는다 — 다른 프로젝트는 믿는 때를 따르고, 풀지 않은 것은 사람의 recheck 가 푼다). 판정은 이 사건의 창을 다 받고 공용 파일의 더 새
+            # 줄(다른 프로젝트가 방금 본 돈 신호)도 받은 뒤 한 번 한다 — 가장 크게 내려간 창으로 말한다.
+            self._refresh_shared_limits()
+            before, after = max(drops, key=lambda pair: pair[0].pct - pair[1].pct)
+            self._reset_seen(before, after, main)
         self._limit_changed(engine)
+
+    def _observe_event(self, limit: limits_mod.Limit, drops: list) -> None:
+        """엔진의 한도 사건에서 온 관찰 하나 — 받았고 같은 창이 리셋 전에 뚜렷이 내려갔으면 drops 에 (앞, 뒤)를 더한다."""
+        before = self._limits.get(limit.engine, {}).get(limit.window)
+        if self._observe(limit) and self._early_reset(before, limit):
+            drops.append((before, limit))
 
     @staticmethod
     def _reset_time(value) -> float | None:
@@ -13564,7 +13808,8 @@ class Conductor(rea_host.ReaHost):
         base = limits_mod.judge(limit, stop if full else hold, stop)
         if resets is not None and (base in ("hold", "stop")
                                    or (full and base == "ok" and limit.pct is not None and limit.pct >= hold)):
-            # 사용률은 리셋 전에는 내려가지 않는다 — 낡아도 유지한다. 끝까지 쓰기로 보류 기준을 넘은 것도 같다
+            # 사용률은 리셋 전에는 내려가지 않는다 — 낡아도 유지한다(1.37.0: 계정이 일찍 초기화되면 _early_reset · 사람의 recheck 가 관찰을
+            # 지운다). 끝까지 쓰기로 보류 기준을 넘은 것도 같다
             # (12-03 전수 조사 L11: 그 띠가 15분마다 꺼졌다 켜졌다)
             return base
         if (base == "stop" and limit.observed_at is not None
@@ -13675,28 +13920,11 @@ class Conductor(rea_host.ReaHost):
         때만 off 다 — 사람이 정한 월 상한 · 크레딧 떨어짐 · 지출 상한 · 못 읽음은 풀리면 100% 뒤 돈이 든다(unknown → 95%).
         낡음으로 버리지 않는다 — 쉬는 사이 사건이 없으면 매번 95% 로 돌아 100% 고름이 뜻을 잃는다. 사람이 그사이 켜면 다음 사건에 따른다
         (도는 구독 턴에 온 그 사건은 턴을 끊는다 — _paid_signal)."""
-        field, paid, free = PAID_SIGNALS.get(engine, ("", (), ()))
-        seen = [limit for limit in self._limits.get(engine, {}).values()
-                if field and getattr(limit, field) is not None and type(limit.observed_at) in (int, float)]
-        if not seen:
-            return "unknown"
-        latest = max(limit.observed_at for limit in seen)
-        rows = [limit for limit in seen if limit.observed_at == latest]
-        if {getattr(limit, field) for limit in rows} & set(paid):
-            return "on"                                   # 같은 때 본 것이 엇갈리면 돈이 드는 쪽으로 본다(닫힌 쪽)
-        now = self.clock()
-        if all(getattr(limit, field) in free and self._paid_closed(limit, now) for limit in rows):
-            return "off"
-        return "unknown"
+        return paid_after_of(engine, self._limits.get(engine, {}).values(), self.clock())
 
     def _paid_closed(self, limit: limits_mod.Limit, now: float) -> bool:
-        """받지 않는다는 관찰이 지금도 믿을 만한가(12-09 다른 눈 검토 A1) — 풀리지 않는 까닭이고 · (Claude 는) 그 창의 리셋 전이다."""
-        if limit.engine == "codex":
-            return limits_mod.credit_fixed(limit.credit_reason)
-        if not limits_mod.overage_fixed(limit.overage_reason):
-            return False
-        resets = self._reset_time(limit.overage_resets_at)
-        return resets is None or now < resets
+        """받지 않는다는 관찰이 지금도 믿을 만한가(paid_closed — 1.37.0 에 모듈 함수로 꺼냈다)."""
+        return paid_closed(limit, now)
 
     def _paid_signal(self, w: _Worker, data: dict) -> bool:
         """크레딧까지 쓰기에서 구독으로 도는 턴에 온 한도 사건이 「100% 뒤 돈으로 잇는다」이고, 그 세션의 문이 보류 기준 이상인가(12-09 다른 눈
@@ -13991,6 +14219,7 @@ class Conductor(rea_host.ReaHost):
                  tuple(sorted((name, self._judge(item, now, stale=False)) for name, item in self._limits.get(engine, {}).items())))
         notice_view = self._limit_view(engine, for_notice=True)
         self._mode_notice(engine, notice_view)        # 끝까지 쓰기의 한 줄은 판정이 그대로여도 모드 · 사용률을 따라 고친다
+        self._reset_notice_sync(engine)               # 1.37.0 R2: 일찍 초기화 알림 — 그 창이 풀리거나 리셋되면 거둔다
         # 12-02: 한도 값이 같아도 역할을 켜거나 모델을 바꾸면 알림을 다시 맞춘다.
         if notice_view["status"] in ("hold", "stop") and not notice_view.get("api"):
             self._notice(f"limit:{engine}", "warn", self._limit_text(engine, notice_view))
