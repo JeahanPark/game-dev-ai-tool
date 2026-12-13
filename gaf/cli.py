@@ -29,7 +29,7 @@ from .envclean import clean_env
 from .paths import Paths, Unknown, _atomic_json, _atomic_text, _read_json, file_lock, find_root, run_dir
 from .roles import RoleError, _role_folders, create_role, has_roles, load_role
 from .server import IMAGE_LIMIT, IMAGE_TYPES, Server
-from .wiki_setup import WIKI_IGNORE, ignore_lines, init_wiki
+from .wiki_setup import WIKI_IGNORE, ignore_lines, ignore_work, init_wiki
 
 # 사람이 보는 표의 말(화면의 상태 알약과 같다). 총괄이 읽는 말은 lead_tools.STATUS_WORDS 다 — 더 길게 풀어 쓴 것.
 STATUS_WORDS = {"idle": "쉼", "working": "일하는 중", "waiting": "기다림", "blocked": "막힘", "off": "꺼짐"}
@@ -903,6 +903,8 @@ def _init(paths, *, engine=None, lead_model=None, lead_effort=None):
         print("team/공통.md 만듦")
     try:
         _ignore_lines(paths, (".gaf/", "team/*/세션.json"))
+        for message in ignore_work(paths):   # 1.38.0: 역할의 임시물 자리 — 사람이 team/*/work 줄을 두었으면 그대로
+            print(message)
     except (OSError, ValueError) as exc:     # 12-03 전수 조사 W10 · W12: .gitignore 때문에 프로젝트 준비를 멈추지 않는다
         print(f"경고: .gitignore 에 줄을 더하지 못했다 — {exc}", file=sys.stderr)
     return _wiki_init(paths, fill=False)

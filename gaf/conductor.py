@@ -63,6 +63,7 @@ from .research.evidence import STATUS_WORDS as RESEARCH_STATUS_WORDS
 from .rea import host as rea_host
 from .roles import Role, RoleError
 from .store import Store
+from .wiki_setup import WORK_IGNORE
 
 HUMAN = "사용자"                        # 사람이 보낸 글의 보낸 이
 WAIT_SLOT = "자리가 나기를 기다림 — 동시 자리가 다 찼다"
@@ -105,6 +106,14 @@ SHELL_NOTE = ("셸 명령은 Bash · PowerShell 모두 부를 때마다 이 폴�
               "(도구 설명에 「Working directory persists」 라고 적혀 있어도 여기서는 이어지지 않는다). 다른 폴더에서 돌릴 것은 전체 경로로 "
               "쓰거나 한 부름 안에서 옮긴다 — Bash 는 `cd <폴더> && …`, PowerShell 은 `Set-Location <폴더>; if ($?) { … }`"
               "(`;` 로만 이으면 옮기기가 실패해도 뒤 명령이 이 폴더에서 돈다).")
+# 1.38.0(12-13 사용자 「이거 문제가 있는것같은데? 구조상?」): 역할의 임시물 자리 — 모든 역할의 지시문 머리말(프레임워크 몫)에 싣는다.
+# 지휘자가 켤 때 뿌리 .gitignore 에 team/*/work/ 를 더한다(_ignore_work). 찾기 도구(ripgrep · Claude Code 의 Grep)는 뿌리에서 찾으면 가린
+# 폴더를 건너뛰고 그 폴더를 가리키면 찾는다(12-13 총괄 실측). R2-6(다른 눈 검토): Glob 은 가린 폴더도 찾고 · 파일 도구로 쓴 work 파일은
+# 지휘자가 「도구로 쓴 파일」로 세고 · git 이 아니거나 사람이 뺀 프로젝트도 있어 「나오지 않는다 · 세지 않는다 · 올라가지 않는다」로 쓰지 않는다.
+WORK_NOTE = ("[임시물 자리]\n"
+             "- 임시물(캡처 그림 · 영상 · 기록 · 중간 산출)은 team/{role}/work/ 에 둔다 — git 에 올리지 않는 자리다.\n"
+             "- 남길 결과물(보고 · 코드 · 표)은 work 밖에 둔다.\n"
+             "- work 안의 것을 찾을 때는 그 폴더를 가리켜 찾는다 — 전체에서 내용을 찾으면 건너뛴다.")
 BLOCKED_OPTIONS = ("같은 역할에 다시 맡긴다", "총괄에게 넘긴다", "그대로 둔다")
 SPLIT_IGNORED = ('총괄에게 「{name}」의 압축이 잦다고 두 번 알려도 나누지 않았어요. '
                  '나누려면 총괄에게 「{name} 를 팀으로 나눠」라고 하고, 아니면 알림을 지우세요')
@@ -197,6 +206,16 @@ LIMITS_SEEN_SKEW = 300.0
 # 만한 곳에서 알린다.
 UNTRACKED_NOTICE = 20_000
 UNTRACKED_KEY = "git:untracked"
+# 1.38.0: 알림이 사람 손(.gitignore)만 가리키지 않게 — 역할의 임시물은 제 work 로(지휘자가 켤 때 .gitignore 에 team/*/work/ 를 더한다).
+# 총괄에게 가는 글에는 할 수 있는 것 · 하지 않는 것을 붙인다(1.28.4 의 판 알림 — 파일을 지우거나 역할에게 .gitignore 를 고치게 하지 않는다)
+# R2-3: work 가 실제로 가려져 있을 때만(켤 때 git check-ignore 로 한 번 정한다 — _work_hidden) 이 글을 쓴다. 아니면(줄을 넣지 못함 ·
+# 사람이 뺌) 1.37.0 의 글(UNTRACKED_PLAIN · SLOW_PLAIN) — 그때 work 로 옮기게 하면 수가 줄지 않는다.
+UNTRACKED_PLAIN = "일의 결과물 · 임시 파일 폴더를 .gitignore 에 넣으세요"
+SLOW_PLAIN = ". 산출물 폴더가 크면 .gitignore 에 넣으면 빨라져요"
+UNTRACKED_HOW = ("역할의 임시물은 제 폴더의 work(team/<역할>/work — git 에 올라가지 않는다)에 두게 하고, "
+                 "그 밖의 결과물 폴더는 .gitignore 에 넣으세요")
+UNTRACKED_LEAD = ("역할에게 제 임시물을 제 work 로 옮기게 할 수 있다(옮기기만 — 지우지 않는다) · "
+                  ".gitignore 는 역할이 고치지 않는다(사람에게 알린다)")
 ENGINE_NAMES = {"claude": "Claude", "codex": "GPT", "codex-api": "GPT API"}
 COMMON_FILE = "공통.md"                 # team/공통.md — 모든 역할의 지시문에 싣는 프로젝트 규칙(엔진 전용 CLAUDE.md · AGENTS.md 대신)
 INSTRUCTIONS_MAX = 60000                # 넘으면 기본 글만 「파일을 읽어라」로 줄인다. Custom 은 그대로 싣는다.
@@ -279,6 +298,7 @@ TEAM_CHECK_KEYS = ("check", "check_shell", "check_timeout_min", "review", "revie
 TEAM_CHECK_ERROR = "팀장은 검사 명령 · 검토 역할을 붙이지 못한다 — 프로젝트의 기본 검사 · 기본 검토는 그대로 돈다"
 _UNSET = object()
 NOTICE = "지휘자"                       # 지휘자가 스스로 보내는 알림 글의 보낸 이
+NOTICE_HEAD = "[지휘자 알림 — 사람의 말이 아니다] "   # _lead_notice · _work_tell 의 알림 머리(R5-2 — 두 길이 같은 글을 쓴다)
 JOBS_MAX = 8
 JOB_LOG_LIMIT = 64 * 1024 * 1024
 JOB_TAIL_LINES = 20
@@ -877,6 +897,35 @@ def _file_sig(path: Path) -> tuple[int, int] | None:
     return stat.st_mtime_ns, stat.st_size
 
 
+def _expect_sigs(root: Path, expect) -> dict[str, list[int] | None]:
+    """1.38.0: 일 시작 때 약속한 결과물마다의 파일 지문([수정 시각 ns, 크기] · 없으면 None) — 일 기록의 expect_sigs 칸(다시 켜져도 남고,
+    다시 시작한 일은 다시 적는다). git 이 가린 자리(.gitignore — 역할의 team/<역할>/work/ 등)에 셸로 쓴 파일은 도구 · git 어느 쪽으로도
+    보이지 않아 수정 시각으로만 판정됐다 — 시각을 남기는 복사 · 옮기기 · 풀기가 「이번 일에서 바뀌지 않았다」로 떨어졌다."""
+    found: dict[str, list[int] | None] = {}
+    for relative in expect or ():
+        if isinstance(relative, str):
+            sig = _file_sig(Path(root) / relative)
+            found[relative] = None if sig is None else list(sig)
+    return found
+
+
+def _changed_in_task(record: dict, relative: str, full: Path, changed) -> bool:
+    """약속한 결과물이 이번 일에서 바뀌었는가 — 결과물 확인(_expect_failure)과 보고 형식 확인(_finish_task)이 같이 쓴다.
+    ① 이 일에서 도구로 쓰거나 git 상태로 바뀐 것을 본 파일(12-03 전수 조사 K7) ② 1.38.0: 일 시작 때의 지문(expect_sigs)과 다르다 —
+    시작 때 없던 파일이 지금 있거나 (수정 시각 · 크기)가 다르다. 그 칸이 없는 옛 기록 · 칸에 없는 경로는 보지 않는다(전과 같다)
+    ③ 마지막 수단은 수정 시각. 넓히기만 한다(① · ③ 은 전과 같다). 수정 시각을 읽지 못하면 OSError 를 올린다(부르는 쪽이 받는다)."""
+    if _expect_key(relative) in changed:
+        return True
+    marks = record.get("expect_sigs")
+    start = marks.get(relative, False) if isinstance(marks, dict) else False
+    # R2-5: 두 칸이 모두 int(bool 은 아니다)일 때만 지문이다 — [None, None] · ["x", "y"] · [True, 2] 는 칸이 없는 것과 같다
+    if start is None or (isinstance(start, list) and len(start) == 2 and all(type(value) is int for value in start)):
+        now = _file_sig(full)
+        if now is not None and (start is None or list(now) != start):
+            return True
+    return full.stat().st_mtime + EXPECT_MTIME_SLACK >= record.get("started_epoch", 0)
+
+
 def read_saved_limit(engine: str, window, row, now: float, *, keep_passed: bool = False) -> limits_mod.Limit | None:
     """기록 · 공유 파일의 창 한 줄 → 관찰. 꼴이 틀리거나 · 리셋 시각이 지났거나 · 리셋 시각 없이 7일이 지난 줄은 None.
     1.37.0: 지휘자 밖(명령줄 `gaf limits recheck`)도 같은 읽기를 쓰게 Conductor._saved_limit 에서 꺼냈다 — 믿는 때는 그쪽이 본다.
@@ -1130,13 +1179,16 @@ class GitState:
     폴더마다 한 번만 쥐고 이름마다 (두 글자 · 수정 시각 · 크기)를 정수 하나로 묶는다 — 미추적 파일 17만 개(폴더 863개 · 한글 경로라
     글자마다 2바이트)의 사본 하나가 81MB → 22MB(같은 입력 실측). 쥐는 값 · 판정은 그대로다(stat 을 빼지 않는다)."""
 
-    __slots__ = ("_dirs", "_len", "_signed", "_odd", "failed", "seq", "known", "untracked", "untracked_top", "__weakref__")
+    __slots__ = ("_dirs", "_len", "_signed", "_odd", "failed", "seq", "known", "untracked", "untracked_top", "work_denied",
+                 "work_why", "__weakref__")
 
     def __init__(self, status=None):
         self._dirs: dict[str, dict[str, int]] = {}
         self._odd: dict[str, tuple[int, int]] = {}  # 정수 하나로 묶지 못한 (시각 · 크기) — 버리지 않고 그대로(1.28.4 검수 ①)
         self._len = self._signed = 0
         self.failed, self.seq, self.known = "", None, {}
+        self.work_denied = None                  # 1.38.0 R2-1: 일 앞 team/*/work/ 의 늘 막는 곳(_work_denied) — 일 앞 상태에만
+        self.work_why = ""                       # 1.38.0 R3-1: 일 앞에 그것을 git 에게 못 물은 까닭
         self.untracked = 0                       # 미추적(??) 줄의 수 — 많으면 화면에 알린다(1.28.4)
         self.untracked_top: list[tuple[str, int]] = []      # 미추적 줄이 많은 곳(경로 앞 세 마디 · 수) — 알릴 때만 센다
         for path, code in (status or {}).items():
@@ -1256,6 +1308,105 @@ def _known_states(root: Path) -> dict:
     return found
 
 
+# 1.38.0 R2-1 → R3-1(다른 눈 검토 두 번 — 막아야 함): work 를 git 에서 빼면 역할이 work 안에 셸로 쓴 「늘 막는 곳」(`.claude/…` 훅 · 스킬 ·
+# 설정 · `.env*`)이 「범위 밖」에 안 잡힌다(1.37.0 은 git 상태로 잡았다). R2 는 work 를 손으로 훑었는데 git 이 나열하는 것과 볼 때마다
+# 어긋났다(worktree · 정션 · 무시 규칙 · 꼴이 틀린 .git · 대소문자 · 못 읽은 team). 그래서 같은 git 에게, 우리가 넣은 줄 하나만 풀어
+# 묻는다 — `-x "!team/*/work/"` 는 순위가 가장 높아 뿌리 .gitignore 의 그 줄을 이기고(폴더만 푼다), 그 밖의 무시 규칙 · 다른 저장소 ·
+# worktree · 정션 · 대소문자는 git 이 git 상태와 같게 정한다(12-14 총괄 탐침 18경우 · 개발 견주기 — CHANGELOG).
+# 길 꼴은 scope.ALWAYS_DENY 의 「**/…」 꼴에서 만든다(튜플이 바뀌어도 어긋나지 않게) — 나온 경로는 그 튜플로 다시 맞춰 본다. 푸는 줄과 길 꼴의
+# 앞머리는 넣는 줄(wiki_setup.WORK_IGNORE) 하나에서 만든다(R4-3 — 같은 줄을 두 곳에 적지 않는다). 「/**」 로 끝나지 않는 꼴(**/.env*)은 끝에
+# 「/」 를 붙인 꼴을 하나 더 준다 — 그 이름의 폴더 자체가 다른 저장소면 git 은 「…/.env.d/」 한 줄로 내는데(1.37.0 은 뗀 철자를 올렸다) 끝이
+# 「/」 인 그 줄은 「**/.env*」 가 내지 않는다. 「/」 꼴은 그 폴더 줄만 내고 보통 폴더 아래 파일은 내지 않는다(R5-1 · 12-14 총괄 탐침).
+# 넣은 줄의 「*」(역할 자리)는 늘 막는 이름도 가린다 — 역할 자리를 통째로 덮는 꼴(「**/X/**」 · 와일드카드 없는 「team/X」 — glob_match 는 그
+# 아래를 다 막는다)마다 그 자리에 X 를 넣은 길 꼴(team/X/work/**)을 하나 더 준다. 1.37.0 은 team/.claude/work/… · team/CUSTOM.md/work/… 를
+# 올렸다(R6-1 · 12-14 네 번째 다른 눈 검토 · 개발 탐침). 「**/.env*」 는 마지막 이름만 보니 역할 자리를 덮지 않는다(1.37.0 도 그 자리를 막지
+# 않았다). team/.git/work/** 는 git 이 .git 이라는 폴더를 어디서든 나열하지 않아 아무것도 내지 않는다(1.37.0 과 같다 — 꼴만 같게 둔다).
+WORK_LIFT = "!" + WORK_IGNORE
+
+
+def _role_spot(glob: str) -> str | None:
+    """늘 막는 꼴이 역할 자리(WORK_IGNORE 의 「*」)를 통째로 덮으면 그 이름 — 아니면 None(R6-1)."""
+    head = WORK_IGNORE.split("*", 1)[0]
+    if glob.startswith("**/") and glob.endswith("/**"):
+        name = glob[3:-3]
+    elif glob.startswith(head) and not any(char in glob for char in "*?["):
+        name = glob[len(head):]
+    else:
+        return None
+    return name if name and not any(char in name for char in "/*?[\\") else None
+
+
+WORK_DENY_SPECS = (tuple(":(glob,icase)" + WORK_IGNORE + spec for glob in scope.ALWAYS_DENY if glob.startswith("**/")
+                         for spec in ((glob,) if glob.endswith("/**") else (glob, glob + "/")))
+                   + tuple(":(glob,icase)" + WORK_IGNORE.replace("*", name, 1) + "**"
+                           for name in map(_role_spot, scope.ALWAYS_DENY) if name))
+_work_why = threading.local()       # 이 스레드의 마지막 _work_denied_changes 가 견주지 못한 까닭(R3-1 — 지휘자가 사건 · 알림으로 남긴다)
+
+
+def _work_denied(root: Path) -> tuple[dict[str, tuple[int, int] | None] | None, str]:
+    """team/*/work/ 아래 git 이 모르는 늘 막는 곳(scope.ALWAYS_DENY)의 파일 → ({뿌리 기준 경로: (수정 시각 ns · 크기) · 못 읽으면 None}, "")
+    · 못 물으면 (None, 까닭). git 을 부르는 꼴은 git 상태(_git_status_raw)와 같다(읽기만 · 창 없음 · 20초). 지문은 git 상태가 미추적
+    파일에 쓰는 것과 같은 길(os.stat — 정션 · 링크 아래도 같게)로 잰다. 경로는 끝의 「/」 를 뗀다 — git 은 다른 저장소 폴더를 「…/nest/」로
+    내는데 1.37.0 의 「범위 밖」 은 뗀 철자(_outside_changes 의 rstrip)였다(R4-1). 다른 스레드에서 돈다(_git_before · _outside_changes)."""
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        done = subprocess.run(["git", "--no-optional-locks", "-c", "core.quotepath=off", "-c", "core.fsmonitor=false",
+                               "ls-files", "--others", "--exclude-standard", "-x", WORK_LIFT, "-z", "--", *WORK_DENY_SPECS],
+                              cwd=str(root), capture_output=True, timeout=20, creationflags=flags)
+    except subprocess.TimeoutExpired:
+        return None, "20초 안에 끝나지 않았다"
+    except FileNotFoundError:
+        return None, "git 을 찾지 못했다"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, type(exc).__name__
+    if done.returncode != 0:
+        said = (done.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+        return None, f"종료 코드 {done.returncode}" + (f" — {_brief(said[0], 160)}" if said else "")
+    found: dict[str, tuple[int, int] | None] = {}
+    base = os.fspath(root)
+    for item in (done.stdout or b"").split(b"\0"):
+        path = item.decode("utf-8", "replace").rstrip("/")
+        if not path or not any(scope.glob_match(path, glob) for glob in scope.ALWAYS_DENY):
+            continue
+        try:
+            info = os.stat(os.path.join(base, path))
+        except (OSError, ValueError):
+            found[path] = None
+            continue
+        found[path] = (info.st_mtime_ns, info.st_size)
+    return found, ""
+
+
+def _work_denied_changes(root: Path, before, seen: set[str]) -> list[str]:
+    """일 동안 team/*/work/ 아래 늘 막는 곳에서 새로 생기거나 지문이 바뀌거나 사라진 경로(R2-1 · R3-1). git 이 이미 다룬 경로(일 앞 git
+    상태에 있었거나 이 일의 git 바뀜에 든 것 — work 를 가리지 않는 프로젝트)는 두 번 올리지 않는다(git 상태의 철자는 폴더면 끝에 「/」 가
+    붙으니 두 꼴로 본다 — R4-1) · 지휘자의 쓰기는 전처럼 뺀다 · git 이 더는 나열하지 않는 경로는 지금 파일의 지문이 일 앞과 다를 때만
+    센다(_moved_paths 의 「앞에만 있던 경로」와 같다) · 일 앞이든 뒤든 git 에게 못 물었으면 견주지 않는다(거짓 「범위 밖」을 만들지 않는다 ·
+    일을 막지 않는다) — 까닭은 _work_why 에 둔다. 이 일의 git 상태를 못 읽었으면 부르지 않는다(_outside_changes 의 ask_work — R4-2)."""
+    _work_why.text = ""
+    start = getattr(before, "work_denied", None)
+    if start is None:
+        _work_why.text = ("일 앞에 " + before.work_why) if getattr(before, "work_why", "") else ""
+        return []
+    now, why = _work_denied(root)
+    if now is None:
+        _work_why.text = why
+        return []
+    found = []
+    for path in sorted(set(start) | set(now)):
+        old, new = start.get(path, False), now.get(path, False)
+        if old == new:
+            continue
+        if path in seen or path in before or path + "/" in before:
+            continue
+        if new is False and _file_sig(Path(root) / path) == old:
+            continue
+        code = None if new is False else "??" if old is False else " M"
+        if not _own_write(root, before, code, path):
+            found.append(path)
+    return found
+
+
 def _git_before(root: Path) -> GitState | None:
     """일 앞 상태 — git 상태에 지휘자 쓰기 차례와 지휘자가 고쳐 쓰는 파일의 상태(내용 지문)를 곁들인다(K2). 다른 스레드에서 돈다.
     일 뒤 상태(_read_after)는 이것을 읽지 않는다(견주는 데 쓰지 않는다 — 셈마다 역할 파일을 다시 읽지 않게)."""
@@ -1264,7 +1415,10 @@ def _git_before(root: Path) -> GitState | None:
     known = _known_states(root) if repo else {}
     state = git_state(root)
     if isinstance(state, GitState) and not state.failed:
-        state.seq, state.known = seq, known
+        # 1.38.0 R3-1: git 이 가린 work 안의 늘 막는 곳(일 뒤 _outside_changes 가 견준다) — 못 물으면 None 과 까닭. R4-2: git 상태를 읽은
+        # 뒤에만 묻는다 — 못 읽은 일은 어차피 「못 봄」이고, git 이 느릴 때 20초를 두 번 기다리지 않는다
+        denied, denied_why = _work_denied(root)
+        state.seq, state.known, state.work_denied, state.work_why = seq, known, denied, denied_why
         if state.untracked >= UNTRACKED_NOTICE:
             state.untracked_top = state.count_untracked_top()      # 알릴 때만 센다(루프 밖에서)
     return state
@@ -1395,13 +1549,15 @@ def _scope_changes(root: Path, before, after, write, made) -> set[str]:
     return found
 
 
-def _outside_changes(root: Path, before, after, write, others, made) -> tuple[list[str], list[str]]:
+def _outside_changes(root: Path, before, after, write, others, made, *, ask_work: bool = True) -> tuple[list[str], list[str]]:
     """(범위 밖에서 바뀐 경로, 새로 생긴 결과물 후보 — 쉰 개까지). 다른 스레드에서 돈다(12-03 전수 조사 K3).
 
-    made: 같은 때 다른 역할이 올린 결과물(casefold)."""
+    made: 같은 때 다른 역할이 올린 결과물(casefold). ask_work: work 안의 늘 막는 곳을 git 에게 물을지 — 이 일의 git 상태를 못 읽어 앞서
+    읽은 것으로 견줄 때는 묻지 않는다(R4-2 — 12-03 전수 조사 K8 의 「일 안에서 다시 부르지 않는다」와 같게)."""
     outside: list[str] = []
     fresh: list[tuple[bool, str, str]] = []
-    for path, kind, code in _moved_paths(root, after):       # after: _read_after 가 돌려준 _GitDiff(1.28.4)
+    moved = _moved_paths(root, after)                         # after: _read_after 가 돌려준 _GitDiff(1.28.4)
+    for path, kind, code in moved:
         relative = path.rstrip("/")
         if relative == ".gaf" or relative.startswith(".gaf/"):
             continue
@@ -1419,6 +1575,10 @@ def _outside_changes(root: Path, before, after, write, others, made) -> tuple[li
         if any(scope.glob_match(relative, glob) for glob in others):
             continue
         outside.append(relative)
+    # 1.38.0 R2-1: git 이 가린 team/*/work/ 안의 늘 막는 곳 — 누구의 범위든 범위 밖이다(1.37.0 이 git 상태로 잡던 것과 같게)
+    seen = {path.rstrip("/") for path, _, _ in moved}
+    if ask_work:
+        outside += _work_denied_changes(root, before, seen)
     # 내 쓰기 범위 안에 새로 생긴 결과물만 — 화면의 결과물은 쉰 개까지라 마지막 쉰 개만 올려도 같다(그림 수만 장이 알림 수만 줄이 됐다).
     # 1.28.4 검수 ②: 사본은 폴더마다 묶어 돌므로 git 출력 차례(추적 줄 먼저 · 그 안은 경로 차례 → 미추적 줄)로 다시 세운 뒤 자른다
     created = [relative for _, _, relative in sorted(fresh)]
@@ -1702,6 +1862,9 @@ class Conductor(rea_host.ReaHost):
         self._followthrough_pending: dict[str, str] = {}  # 알림 글 id → 문장. 아래 기록은 이 프로세스에만 둔다.
         self._followthrough_seen: deque[str] = deque(maxlen=20)
         self._untracked_told = False                 # 미추적 파일이 많다고 이 실행에서 총괄에게 알렸나(1.28.4 — 일마다 다시 보내지 않는다)
+        self._work_hidden = False                    # 1.38.0 R2-3: git 이 역할의 work 를 가리는가(켤 때 한 번 정한다 — 알림 글을 고른다)
+        self._work_ignore_failed: str | None = None  # 1.38.0 R2-3: .gitignore 에 work 줄을 넣지 못해 알린 까닭(같은 까닭은 다시 알리지 않는다)
+        self._work_ask_told: set[str] = set()       # 1.38.0 R3-1: work 안의 늘 막는 곳을 git 에게 못 물어 사건으로 남긴 까닭(실행마다 한 번)
         self._followthrough_at: float | None = None
         self._followthrough_n = 0
         self._update: dict | None = None             # 올림 대기는 이 프로세스에만 있다.
@@ -1907,6 +2070,10 @@ class Conductor(rea_host.ReaHost):
         self.store.emit("conductor.started", pid=os.getpid(), run=self._run_id, version=__version__,
                         argv=[str(arg)[:300] for arg in sys.argv[:16]], parent=_parent_process(),
                         previous=_previous_run(previous.get("run")))
+        failed = previous.get("gitignore_failed")
+        self._work_ignore_failed = failed if isinstance(failed, str) and failed else None
+        self._ignore_work()                      # 1.38.0: 첫 일의 git 읽기(_handle 의 _git_before)보다 먼저 — 일은 _recover 부터 줄에 든다
+        self._work_hidden = await asyncio.to_thread(self._work_hidden_now)
         self._check_engines()
         self._recover()
         self._recover_blocked()
@@ -9113,6 +9280,11 @@ class Conductor(rea_host.ReaHost):
                 self._give_up(w, letter, record, "멈췄다")
                 return
             handoff, w.handoff_touched = _file_sig(w.role.handoff_path), False
+            # 1.38.0: 약속한 결과물의 시작 지문(_changed_in_task) — 다시 시작한 일은 다시 적는다(20개까지라 루프에서 stat 한다)
+            if record.get("expect"):
+                record["expect_sigs"] = _expect_sigs(self.paths.root, record["expect"])
+            else:
+                record.pop("expect_sigs", None)
             record.update(status="running", started_at=self._iso(), started_epoch=self.clock(), session=(w.session_id or "")[:8])
             self.store.write_task(record)
             self.store.emit("task.started", role=w.name, task=record["id"])
@@ -9214,6 +9386,7 @@ class Conductor(rea_host.ReaHost):
             if record is not None:
                 record.update(status="queued", started_at=None, session=None)
                 record.pop("started_epoch", None)
+                record.pop("expect_sigs", None)
                 self.store.write_task(record)
             return
         if w.acked != letter.id:                 # 턴이 시작도 못 했다 — 다시 켤 때 또 넣지 않게 닫아 둔다
@@ -9322,6 +9495,7 @@ class Conductor(rea_host.ReaHost):
         if record is not None:
             record.update(status="queued", started_at=None, session=None)
             record.pop("started_epoch", None)
+            record.pop("expect_sigs", None)
             self.store.write_task(record)
         self.store.emit("post.refused", role=w.name, task=w.task_id, data={"ids": [item.id for item in taken]})
         text = "한도에 거절돼 시작하지 못한 글을 줄 앞에 되돌렸어요. 다른 엔진으로 잇거나 한도가 풀리면 이어 가요"
@@ -9680,8 +9854,9 @@ class Conductor(rea_host.ReaHost):
                 self._untracked_told = False
             return
         where = " · ".join(f"{folder} {hits:,}" for folder, hits in before.untracked_top)
+        # 1.38.0: 사람 손(.gitignore)만 가리키지 않는다 — 역할의 임시물은 제 work(지휘자가 켤 때 .gitignore 에 더한다)로
         text = (f"작업 폴더에 git 이 모르는 파일이 {count:,}개라 지휘자가 일마다 앞뒤로 모두 훑어 셈이 느리고 메모리를 써요. "
-                "일의 결과물 · 임시 파일 폴더를 .gitignore 에 넣으세요" + (f"(많은 곳: {where})" if where else ""))
+                f"{UNTRACKED_HOW if self._work_hidden else UNTRACKED_PLAIN}" + (f"(많은 곳: {where})" if where else ""))
         self._notice(UNTRACKED_KEY, "warn", text)
         if not self._untracked_told:
             # 1.28.4 검수 ③: 총괄이 꺼져 있으면 글이 가지 않는다(_lead_notice 가 아무것도 하지 않는다) — 알렸다고 적지 않고 켜진 뒤의
@@ -9690,10 +9865,71 @@ class Conductor(rea_host.ReaHost):
             if lead is not None and lead.role.off:
                 return
             self._untracked_told = True
-            self._lead_notice(text, ref=UNTRACKED_KEY)
+            self._lead_notice(text + (". " + UNTRACKED_LEAD if self._work_hidden else ""), ref=UNTRACKED_KEY)
+
+    def _ignore_work(self) -> bool:
+        """1.38.0: 뿌리 .gitignore 의 맨 앞에 역할의 임시물 자리(team/*/work/)를 넣는다 → 넣었는가. 켤 때 한 번 · git 저장소일 때만(.git 이
+        있을 때 — _git_before 와 같은 판정) · 사람이 정한 줄(wiki_setup.human_work_line — 주석 · ! 줄 포함)이 있으면 그대로.
+        넣었을 때만 사건 · 화면 줄 · 총괄에게 한 번(_work_tell). 넣지 못하면(밖을 가리키는 링크 · 읽기 · 쓰기 실패) 켜기를 막지 않고 사건 ·
+        화면 줄 · 총괄에게 한 번 알린다 — 같은 까닭이면 다시 켜도 되풀이하지 않는다(state.json 의 gitignore_failed · R2-3). 지휘자의
+        쓰기(note_written)라 같은 때 돌던 일의 「범위 밖」에 잡히지 않는다(12-03 전수 조사 K2). work 폴더를 만들거나 파일을 옮기 · 지우지 않는다."""
+        from .wiki_setup import ignore_work
+
+        if not (self.paths.root / ".git").exists():
+            return False
+        try:
+            added = ignore_work(self.paths)
+        except (OSError, ValueError, RuntimeError) as exc:     # RuntimeError: 링크가 돌고 도는 .gitignore(resolve)
+            # 임시 파일 이름의 프로세스 번호는 떼어 낸다 — 다시 켤 때마다 까닭이 달라 보여 알림이 되풀이되지 않게
+            reason = re.sub(r"\.gitignore\.gaf-\d+\.tmp", ".gitignore.gaf-<번호>.tmp", str(exc))[:300] or type(exc).__name__
+            self.store.emit("gitignore.failed", line=WORK_IGNORE, reason=reason)
+            if self._work_ignore_failed != reason:
+                self._work_ignore_failed = reason
+                self._work_tell(f"뿌리 .gitignore 에 {WORK_IGNORE} 줄을 넣지 못했어요({reason}). 역할의 임시물 자리(team/<역할>/work/)가 "
+                                "git 에 그대로 보여 지휘자가 일마다 앞뒤로 함께 훑어요. 사람이 .gitignore 를 고쳐 그 줄을 넣어야 해요"
+                                "(역할은 .gitignore 를 고치지 않아요)")
+            return False
+        self._work_ignore_failed = None
+        if not added:
+            return False
+        self.store.emit("gitignore.added", line=WORK_IGNORE)
+        self._work_tell(f"뿌리 .gitignore 의 맨 앞에 {WORK_IGNORE} 줄을 넣었어요 — 역할의 임시물 자리(team/<역할>/work/)를 git 이 세지 않게 "
+                        "해서 일마다 앞뒤로 하는 git 읽기를 가볍게 하려는 거예요. 이 .gitignore 고침은 다음 커밋에 같이 넣어요"
+                        "(뒤에 둔 사람의 줄은 폴더를 푸는 줄(!team/<역할>/work/)만 이기고, work 안의 파일 하나를 푸는 ! 줄은 듣지 "
+                        "않아요 — 남길 파일은 work 밖에 둬요. 사람이 그 줄을 지우고 주석이나 ! 줄로 남기면 다시 넣지 않아요)")
+        return True
+
+    def _work_tell(self, text: str, *, ref: str = "gitignore:work") -> None:
+        """_ignore_work 의 알림 · work 안의 늘 막는 곳을 git 에게 못 물었다는 알림(R4-2 — ref 를 달리한다) — 화면 줄 + 총괄에게 한 번. 총괄이 프로젝트 안이면 다음 턴 머리(_lead_memo — state.json 에 남아 꺼져 있던
+        총괄에게도 한 번 닿는다), 밖이면 _lead_notice 의 우편함 길(R2-4 — 총괄 역할이 없으면 _lead_memo 는 전해지지도 남지도 않는다)."""
+        self._system_chat("지휘자: " + text)
+        if self._lead() is None:
+            # _lead_notice 의 우편함 길과 같은 머리(NOTICE_HEAD) · 같은 꼴이되 ref 를 남긴다(그 길은 우편함 줄에 ref 를 적지 않는다 — 두 알림을 가른다)
+            self._inbox(NOTICE, NOTICE_HEAD + text, kind="message", ref=ref)
+        else:
+            self._lead_memo.append(text)
+
+    def _work_hidden_now(self) -> bool:
+        """git 이 역할의 work 를 실제로 가리는가 — 켤 때 한 번(R2-3). 지금 역할(없으면 총괄 이름)마다 team/<이름>/work/ 아래 가상의 파일을
+        git check-ignore 로 묻는다. 모두 가려져 있어야 참 · git 이 아니거나 못 부르면 거짓. 다른 스레드에서 돈다."""
+        if not (self.paths.root / ".git").exists():
+            return False
+        names = sorted(self.roles) or [self.config.lead_role]
+        probes = [f"team/{name}/work/gaf-probe" for name in names]
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            done = subprocess.run(["git", "--no-optional-locks", "-c", "core.quotepath=off", "check-ignore", "-z", "--stdin"],
+                                  input="".join(probe + "\0" for probe in probes).encode("utf-8"),
+                                  cwd=str(self.paths.root), capture_output=True, timeout=20, creationflags=flags)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        if done.returncode != 0:
+            return False
+        told = {item.decode("utf-8", "replace") for item in done.stdout.split(b"\0") if item}
+        return told >= set(probes)
 
     def _lead_notice(self, text: str, *, ref: str, to: str | None = None):
-        body = "[지휘자 알림 — 사람의 말이 아니다] " + text
+        body = NOTICE_HEAD + text
         lead = self._workers.get(to) if to is not None else self._lead()
         if lead is None:
             self._inbox(NOTICE, body, kind="message")
@@ -10576,6 +10812,7 @@ class Conductor(rea_host.ReaHost):
                       f"패치(apply_patch)의 경로는 전체 경로({root}/…)로 적는다 — 뿌리부터의 경로로 적으면 문이 막는다.")
         if claude:
             intro += "\n" + DISK_NOTE
+        intro += "\n\n" + WORK_NOTE.format(role=role.name)
         named = self._name_lines(role.name)
         if named:                                     # 역할 글 · 쓰기 범위의 `@이름` 이 이 PC 의 어느 폴더인지(1.14.0) — 짝이 바뀌면 이 글이 바뀌어 새 대화가 된다
             intro += ("\n\n[프로젝트 밖 폴더] 쓰기 범위 · 역할 글의 `@이름` 은 이 PC 의 아래 폴더다. 경로는 PC 마다 다르니 글과 스크립트에 박지 않고 "
@@ -11347,8 +11584,7 @@ class Conductor(rea_host.ReaHost):
                         nonempty = nonempty or bool(decoder.decode(b"", final=True).strip())
                     if not nonempty:
                         reason = "비어 있다"
-                    elif (relative not in unchanged and _expect_key(relative) not in changed
-                          and path.stat().st_mtime + EXPECT_MTIME_SLACK < record.get("started_epoch", 0)):
+                    elif relative not in unchanged and not _changed_in_task(record, relative, path, changed):
                         reason = "이번 일에서 바뀌지 않았다"
             except (OSError, ValueError, RuntimeError):
                 reason = "없다(파일을 읽지 못했다)"
@@ -12763,15 +12999,15 @@ class Conductor(rea_host.ReaHost):
                        for path in source if str(path).lower().endswith(".md")})
         # 1.36.0: 약속한 결과물(expect)의 .md 가 이 일에서 바뀌었으면 그것도 본다 — git 이 없는 프로젝트에서 셸로 쓴 보고(`cat > 보고.md
         # <<'EOF'`)는 바뀐 파일로 보이지 않아 형식 확인 줄이 아예 붙지 않았다(12-10 probes/rea_live.py · Sonnet 5.5). 바뀐 것은
-        # 약속한 결과물 확인(_expect_failure)과 같은 셈이다(이 일의 열쇠 · 수정 시각).
+        # 약속한 결과물 확인(_expect_failure)과 같은 셈이다(_changed_in_task — 이 일의 열쇠 · 1.38.0 일 시작 때의 지문 · 수정 시각).
         promised = [path for path in record.get("expect") or () if str(path).lower().endswith(".md")]
         if promised:
-            changed, started, base = state.get("changed") or frozenset(), record.get("started_epoch", 0), self.paths.root
+            changed, base = state.get("changed") or frozenset(), self.paths.root
 
             def fresh(path) -> bool:
                 try:
                     full = base / path
-                    return full.is_file() and (_expect_key(path) in changed or full.stat().st_mtime + EXPECT_MTIME_SLACK >= started)
+                    return full.is_file() and _changed_in_task(record, path, full, changed)
                 except (OSError, ValueError):
                     return False
             promised = await asyncio.to_thread(lambda: [path for path in promised if fresh(path)])
@@ -12857,7 +13093,7 @@ class Conductor(rea_host.ReaHost):
                          + ("범위 밖 · 셸로 바뀐 파일은 앞서 읽은 상태까지만 봤다" if state.get("stale")
                             else "범위 밖 · 셸로 바뀐 파일을 보지 못했다"))
             self._notice("git-status", "warn", f"git 상태를 읽지 못했어요({state['why']}). 일 {record['id']}({w.name})의 범위 밖 확인과 "
-                         "셸로 바뀐 파일 수집을 못 했어요" + (". 산출물 폴더가 크면 .gitignore 에 넣으면 빨라져요"
+                         "셸로 바뀐 파일 수집을 못 했어요" + ((". 빨라지게 하려면 " + UNTRACKED_HOW if self._work_hidden else SLOW_PLAIN)
                                                        if "20초" in state["why"] else ""))
         checked = check_line({**record, "status": status, "turns": out.turns})
         if adopted_check(record):
@@ -13031,14 +13267,27 @@ class Conductor(rea_host.ReaHost):
         root, write, made, why, cached = self.paths.root, tuple(self._scope_of(w)), self._made_by_others(w), state["why"], state["after"]
 
         def compare():
+            _work_why.text = ""
             used, fresh, reason = _read_after(root, before, why, cached)
-            found = _outside_changes(root, before, used, write, others, made) if used is not None else ([], [])
-            return fresh, reason, found
+            # R4-2: 이 일의 git 상태를 지금 읽지 못해 앞서 읽은 것(cached)으로 견주면 work 안도 묻지 않는다 — 그 일은 이미 「못 봄」이다
+            found = (_outside_changes(root, before, used, write, others, made, ask_work=fresh is not None)
+                     if used is not None else ([], []))
+            return fresh, reason, found, _work_why.text
 
         started = time.monotonic()
-        fresh, reason, (outside, created) = await asyncio.to_thread(compare)
+        fresh, reason, (outside, created), work_why = await asyncio.to_thread(compare)
         state["seconds"] += time.monotonic() - started
         self._keep_after(state, fresh, reason)
+        if work_why and work_why not in self._work_ask_told:
+            # 1.38.0 R3-1: work 안의 늘 막는 곳을 git 에게 못 물었다 — 그 일은 견주지 않았다. 같은 까닭은 이 실행에서 한 번만 남긴다
+            self._work_ask_told.add(work_why)
+            self.store.emit("work_deny.unread", task=w.task_id, role=w.name, reason=work_why)
+            if len(self._work_ask_told) == 1:
+                # R4-2: 확인 하나가 꺼졌는데 사건 기록에만 남으면 아무도 모른다 — 화면 줄 + 총괄에게, 이 실행에서 한 번(까닭이 달라도 ·
+                # state.json 에 적지 않는다 — 다시 켜면 다시 알린다). 파일을 지우거나 옮기라고 하지 않는다
+                self._work_tell(f"일 {w.task_id}({w.name})에서 역할의 work 안 .claude · .env 에 새로 쓰거나 고친 것이 있는지 확인하지 못했어요 — "
+                                f"git 에게 물었는데 답을 받지 못했어요({work_why}). 범위 밖 · 약속한 결과물 같은 다른 확인은 그대로 했어요. "
+                                "이 실행에서는 다시 알리지 않아요", ref="work_deny:unread")
         return sorted(outside)[:50], created
 
     def _reply(self, w: _Worker, letter: Letter, title: str, text: str, *, ref: str | None,
@@ -14527,6 +14776,7 @@ class Conductor(rea_host.ReaHost):
             state["jobs"] = self._job_views(full=True)       # 화면은 300자, 복구 기록은 명령 전문이다.
             # 총괄 역할이 없으면 받는 이가 없다 — 남기지 않는다(나중에 만든 총괄의 첫 턴에 옛 알림이 붙지 않게).
             state["lead_memo"] = self._lead_memo[-KEPT_TEXTS:] if self.config.lead_role in self.roles else []
+            state["gitignore_failed"] = self._work_ignore_failed      # 1.38.0 R2-3: 같은 까닭이면 다시 켜도 알리지 않는다
             # 12-03 전수 조사 L3 · N2(GPT 검토): 압축마다의 (종류 · 일 번호 · 밀린 일)과 나눠 맡기라고 한 때도 남긴다 — 다시 켜도 같은
             # 판정이 나게(표시는 시각과 같은 길이일 때만 · 아니면 다음에 켤 때 모름)
             state["compactions"] = {"compact_above_pct": self._compaction_threshold,
