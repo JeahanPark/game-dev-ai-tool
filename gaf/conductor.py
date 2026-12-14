@@ -289,13 +289,46 @@ WINDOW_WORDS = {"seven_day": "주간", "five_hour": "5시간", "overage": "사�
 # 모델마다의 창(gaf/limits.py 의 MODEL_WINDOWS)이 누구의 새 일을 막는지 — 보류 · 알림 글에 밝힌다(2026-11-30: Fable 주간 96% 가
 # Sonnet 역할까지 보류했던 결함을 고치며 — 엔진 전체의 보기에 그 창이 보여도 다른 모델의 역할은 일한다).
 WINDOW_WHO = {"seven_day_opus": "Opus 를", "seven_day_sonnet": "Sonnet 을", "seven_day_overage_included": "Fable 을"}
-# 12-03 전수 조사 L8: 인계는 덧붙이지 않고 지금 상태로 갈아 쓰게 한다(총괄 인계가 746KB 까지 자라 Read 가 실패했다)
-NUDGE = ("team/{role}/인계.md 를 고쳐라({handoff_items}) — 지금 상태로 갈아 쓰고 끝난 것은 지운다. "
-         "고친 뒤 '인계 고침'이라고만 답해라.").replace("{handoff_items}", " · ".join(roles_mod.HANDOFF_ITEMS))
+# 12-03 전수 조사 L8: 인계는 덧붙이지 않는다(총괄 인계가 746KB 까지 자라 Read 가 실패했다). 1.39.0 인계 누수: 통째로 갈아 쓰지 않고
+# 바뀐 것만 고친다(12-14 한 프로젝트의 하루 — 인계를 건드린 도구 사건 1,144 · 총괄 쓰기 366 · 인계가 상한에 붙어 적을 때마다 줄였다).
+HANDOFF_CHANGED = "바뀐 것만 고친다 — 이미 적힌 것은 다시 쓰지 않고 끝난 것은 지운다 · 바뀐 것이 없으면 그대로 둔다"
+# 1.39.0: 일이 끝날 때마다 인계를 고치라던 재촉(NUDGE)은 지웠다 — 끝 보고는 지휘자가 적어 두고 새 대화 · 압축 뒤 첫 글에 붙인다
+# (_recent_reports). 다른 눈 검토 S11: 보내는 곳이 0 이라 상수도 남기지 않는다.
+# 1.39.0: 「맡겨 둔 일 번호 포함」을 뺐다 — 맡긴 일의 상태는 지휘자가 압축 뒤 첫 글에 붙인다(총괄 인계의 48% 가 다른 역할 이야기였다)
 ROLL_NOTE = ("[지휘자 알림 — 사람의 말이 아니다] 문맥이 커져서 곧 이 대화를 압축한다. team/{role}/인계.md 에 "
-             "{handoff_items}(맡겨 둔 일 번호 포함)과, 압축 뒤에도 꼭 알아야 할 것(이름 · 숫자 · 경로)을 "
-             "적어라 — 지금 상태로 갈아 쓰고 끝난 것은 지운다. 적은 뒤 '인계 고침'이라고만 답해라."
-             ).replace("{handoff_items}", " · ".join(roles_mod.HANDOFF_ITEMS))
+             "{handoff_items}과, 압축 뒤에도 꼭 알아야 할 것(이름 · 숫자 · 경로)을 둔다 — " + HANDOFF_CHANGED + ". "
+             "끝난 일의 보고와 (총괄 · 팀장이면) 팀 상태는 지휘자가 압축 뒤 첫 글에 붙인다 — 인계에 옮겨 적지 않는다. "
+             "그 뒤 '인계 고침'이라고만 답해라.").replace("{handoff_items}", " · ".join(roles_mod.HANDOFF_ITEMS))
+# 1.39.0 인계 누수: 새 대화 · 압축 뒤 첫 글에 지휘자가 붙이는 것(_recent_reports · _fresh_note). 끝 보고 하나는 「짧게 1) ~ 4)」라 대개
+# 한두 문단이다 — 셋이면 지금 일과 바로 앞의 둘(검사 · 검토로 이어진 일)이 들어간다. 한 일은 앞에, 남은 일 · 다음에 알아야 할 것은 끝에
+# 오니 앞 · 끝을 남긴다. 합 3,000자는 역할 인계 크기의 가운데값(12-14 · 6.6KB ≈ 한글 2,200자)과 비슷하다 — 새 대화 · 압축 뒤에만 붙어
+# 이어지는 대화의 문맥은 키우지 않는다. 총괄에게는 줄인 팀 상태(lead_tools.team_brief — 그 안에서 2,000자)를 한 번 더 4,000자로 자른다.
+REPORTS_KEEP = 3
+# 다른 눈 검토 S6: 끝 보고를 고를 때 일 파일을 훑지 않는다 — 역할마다 끝난 일 번호를 FINISHED_KEEP 개 기억해 두고(켤 때 복구가 이미 읽는
+# 일 기록으로 한 번 만든다 · 일이 끝날 때 더한다) 붙일 것만 읽는다. 10 은 붙이는 3 개에 지금 일 · 「새로 시작」 앞의 것을 빼고도 남는 수다.
+FINISHED_KEEP = 10
+REPORT_HEAD, REPORT_TAIL = 300, 500
+REPORTS_MAX = 3000
+REPORTS_HEAD = "[지휘자가 적어 둔 이 역할의 최근 끝 보고 — 참고만 한다 · 인계에 옮겨 적지 않는다]"
+TEAM_BRIEF_MAX = 4000
+# 1.39.0 총괄 결정 a: 일이 아닌 글(send · 사람 글)로 일하는 역할(팀장 등)은 일 기록이 없어 끝 보고가 비었다 — 그 역할의 대화 기록에서 일이
+# 아닌 글과 그 턴의 마지막 답을 붙인다(총괄의 대화 끝과 같은 꼴 · 일의 턴은 끝 보고가 덮어 싣지 않는다). 최근 4턴(물음과 답 네 번이면 맡은
+# 흐름이 보인다) · 줄마다 200자 · 합 1,200자 — 끝 보고와 같이 쓰는 3,000자의 40% 다. 남는 1,800자에 가장 새 끝 보고 둘(하나 최대 앞
+# 300 + 끝 500 + 머리)이 들어간다. 대화 끝은 짧아 먼저 자리를 잡고, 끝 보고가 남은 자리를 쓴다(넘치면 오래된 보고부터 뺀다).
+TALK_TAIL_TURNS = 4
+TALK_TAIL_CHARS = 200
+TALK_TAIL_MAX = 1200
+TALK_TAIL_READ = 300                    # 대화 기록 끝에서 읽는 줄 수(도구 줄도 센다 — 파일 전체를 읽지 않게)
+TALK_TAIL_HEAD = "[이 역할의 최근 대화 끝 — 일이 아닌 글과 그 턴의 마지막 답 · 참고만 한다]"
+TALK_TAIL_LETTERS = 2                   # 다른 눈 검토 S2: 한 턴에 받은 글이 여럿이면 새것 둘만 — 그 턴의 마지막 답이 늘 남게
+# 다른 눈 검토 S9: 붙인 지난 글은 줄마다 이 머리로 시작하고, 글 안의 지휘자 머리 꼴(_LIVE_HEAD — 2차 R2)만 둥근 괄호로 바꾼다 — 옮겨
+# 실린 「[지휘자 알림 …]」 머리가 새 알림 · 새 지시로 읽히지 않게(역할의 대화 끝 · 총괄의 대화 끝 · 끝 보고의 결과 줄)
+PAST_LINE = "(지난 글) "
+# 1.39.0 총괄 결정 a-2: 팀장(아래에 켜진 역할이 있는 역할)의 새 대화 · 압축 뒤 첫 글에도 그 팀만의 줄인 상태(lead_tools.team_brief(team=)
+# — 그 안에서 2,000자 · 여기서 TEAM_BRIEF_MAX 로 한 번 더 자른다)를 붙인다. 총괄과 같은 까닭 — 맡긴 일의 상태를 인계에 옮겨 적지 않게.
+TEAM_STATE_HEAD = "[지휘자가 붙인 이 팀의 줄인 상태 — 팀원에게 맡긴 일의 상태는 이것과 team 으로 보고, 인계에 옮겨 적지 않아도 된다]"
+LEAD_STATE_NOTE = ("[지휘자가 팀 상태와 대화 끝을 아래에 붙였다 — 맡긴 일의 상태는 이것과 team 으로 보고, "
+                   "인계에 다시 옮겨 적지 않아도 된다]")
 HANDOFF_MAX = 30 * 1024                 # 인계가 이보다 크면 인계를 청하는 글에 줄이라는 한 줄을 붙인다(12-03 전수 조사 L8 — 엔진의 읽기 한도가 아니라 이 틀의 기준)
 COMPACT_KEEP = ("team/{role}/인계.md 에 적은 것({handoff_items}) · "
                 "지켜야 할 규칙 · 아직 끝나지 않은 일의 번호는 꼭 남긴다.").replace("{handoff_items}", " · ".join(roles_mod.HANDOFF_ITEMS))
@@ -534,6 +567,24 @@ def _kept_texts(saved: Any, current: list[str]) -> list[str]:
 def _brief(text: Any, limit: int) -> str:
     text = " ".join(str(text or "").split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+# 1.39.0 다른 눈 검토 2차 R2: 붙인 지난 글 안에서 바꾸는 것은 지휘자가 세션에게 보내는 글의 머리 꼴뿐이다(코드에서 찾은 것 — 지휘자 알림 ·
+# 확인 · 검사 · 검토 줄, 새 세션 머리, 글 머리(post.py), 정할 것의 답, 붙임 · 규칙 · 위키 머리). 경로([id].tsx) · 링크([글](a.md)) ·
+# 코드(items[0] · [SerializeField])의 대괄호는 그대로 둔다 — 「(지난 글)」 머리가 이미 지난 글임을 밝힌다.
+_LIVE_HEAD = re.compile(
+    r"\[((?:지휘자|새 세션이다|글 m-|정할 것 |지난 대화의 끝부분|줄인 팀 상태|이 역할의 최근 대화 끝|늘 지킬 규칙|위키 쓰는 법|위키 쓰기|"
+    r"위키 목록|역할 글 —|프로젝트 공통 규칙|기본 검토|임시물 자리)[^\[\]\n]{0,200}|업데이트|파일)\]")
+
+
+def _unhead(text: str) -> str:
+    """지휘자가 쓰는 머리 꼴의 대괄호만 둥근 괄호로 — 옮겨 실린 머리가 새 알림 · 새 지시로 읽히지 않게(2차 R2)."""
+    return _LIVE_HEAD.sub(r"(\1)", text)
+
+
+def _past_line(who: Any, text: Any, limit: int) -> str:
+    """붙이는 지난 글 한 줄(1.39.0 다른 눈 검토 S9 · 2차 R2) — 「(지난 글) 누구: 글」 · 글은 한 줄로 limit 자 · 지휘자 머리 꼴만 바꾼다."""
+    return f"{PAST_LINE}{who}: {_brief(_unhead(str(text or '')), limit)}"      # 자르기 전에 바꾼다 — 잘린 머리가 남지 않게
 
 
 def _cut(text: Any, limit: int, where: str = "") -> str:
@@ -1718,13 +1769,13 @@ class _Worker:
     outside_open: bool = False      # 열린 세션이 외부 도구의 샌드박스 밖 실행 승인 청을 받는가
     session_dirs: tuple = ()        # 열린 세션에 OS 가 쓰기를 허락한 폴더들(비면 프로젝트 전체) — 문이 도구 명령의 꼴을 미리 볼 때 쓴다
     token: str = ""                 # 이 세션의 표(GAF_SESSION) — 명령을 친 세션이 누구인지 가린다 · 어디에도 적지 않는다
-    handoff_touched: bool = False   # 이 일에서 인계 파일에 쓰기 도구가 성공했다
     resumed: bool = False
     proven: bool = False            # 이 세션으로 턴이 한 번은 끝까지 갔다
     refused_sessions: set[str] = field(default_factory=set)   # 1.38.2: 거절된(OWNER_REFUSALS) 대화 — 다시 잇지 않고 새 대화로 연다
     first_turn: bool = True
     compacted: bool = False         # 압축 뒤 첫 글에 인계를 읽으라는 알림을 붙인다(쉬어서 닫혀도 남는다 · 새 대화를 열면 지운다)
     compact_auto: bool = False      # 그 압축은 엔진이 스스로 했다(인계를 새로 적지 못했다 — 알림에 한 줄을 더한다 · 1.35.0 C1)
+    restore_note: str = ""          # 다른 눈 검토 S5: 검토로 되돌린 것 — 다음 글 머리에 한 번 싣는다(그 글이 닿으면 지운다)
     compact_base: float | None = None   # 마지막 압축 바로 뒤의 문맥 토큰 — 그 대화가 이어지는 동안 든다
     compact_base_rough: bool = False    # 그 값이 엔진이 준 「줄인 대화」의 크기다(압축 뒤의 문맥을 못 물었다) — 문맥을 처음 알 때 고쳐 잡는다
     announced: str | None = None    # session.opened 를 이미 적은 세션 id
@@ -1906,6 +1957,11 @@ class Conductor(rea_host.ReaHost):
         self._install_kind = newversion.install_kind(self._install)
         self._compactions: dict[str, dict] = {}      # 역할마다 성공한 압축 시각과 마지막 알림 시각이다
         self._role_hints: dict[str, float] = {}       # 역할 틀 id → 마지막 배정 알림 시각(다시 켜도 잇는다)
+        # 1.39.0 인계 누수: 역할 이름 → {"task": 일 번호, "talk": 대화 줄 번호} — 그 번호까지는 새 대화의 붙임(끝 보고 · 대화 끝)에서 뺀다
+        # (「새로 시작」 — state.json 에 남아 다시 켜도 잇는다)
+        self._reports_after: dict[str, dict[str, int]] = {}
+        # 다른 눈 검토 S6: 역할의 지금 이름 → 끝난 일 번호(오래된 것부터 FINISHED_KEEP 개 · 켤 때 _recover 가 만든다)
+        self._finished: dict[str, list[int]] = {}
         self._compaction_threshold = self.config.session["compact_above_pct"]
         self._lost_actions: list[str] = []           # 다시 뜨며 버린 승인 대기 청(「d-0009 커밋」) — 사람이 알림을 지울 때까지 남긴다
         self._memo_loaded = False                    # 알림과 압축 기록을 state.json 에서 이었나(처음 켤 때 한 번만 잇는다)
@@ -2053,6 +2109,13 @@ class Conductor(rea_host.ReaHost):
             self._lost_actions = _kept_texts(previous.get("lost_actions"), self._lost_actions)
             self._restore_compactions(previous.get("compactions"))
             self._restore_role_hints(previous.get("role_hints"))
+            saved = previous.get("reports_after")
+            self._reports_after = {}
+            for name, mark in (saved.items() if isinstance(saved, dict) else ()):
+                row = ({key: mark[key] for key in ("task", "talk", "chat") if type(mark.get(key)) is int and mark[key] > 0}
+                       if isinstance(name, str) and isinstance(mark, dict) else {})
+                if row:
+                    self._reports_after[name] = row
             self._restore_split_pending(previous.get("split_pending"), previous.get("notices"))
             self._restore_blocked_pending(previous.get("blocked_pending"))
             self._restore_renames(previous.get("renames"))
@@ -2067,9 +2130,19 @@ class Conductor(rea_host.ReaHost):
         self._refresh_shared_limits()            # 12-03 전수 조사 D3: 같은 PC 의 다른 프로젝트가 적은 관찰도 첫 점검 · 되살린 글보다 먼저
         # 12-02(1.27.1): 위키가 없어도 만든다 — 그때는 대화에 줄을 남기지 않는다(「위키가 있어」가 틀린 말이고, 새 프로젝트마다 한 줄이 끼어든다).
         # 같은 날 고침: 위키가 없으면 총괄의 첫 맡김까지 역할 생성을 미룬다.
+        # 1.39.0: 세션을 열기 전에 옛 역할 글의 틀 줄을 한 번 새 줄로(다시 켜도 또 하지 않는다 — state 의 handoff_lines_updated)
+        self._handoff_lines_done = previous.get("handoff_lines_updated") is True
+        if not self._handoff_lines_done:
+            self._update_handoff_lines()
         if roles_mod.ensure_wiki_role(self.paths, self.config):
             self._system_chat("지휘자: 위키가 있어서 위키관리자 역할을 만들었어요")
+            self._mark_made_role(WIKI_ROLE)
         self._reload_roles(announce=False)
+        # 다른 눈 검토 2차 S5: 닿기 전에 꺼졌던 되돌림 알림을 그 역할의 다음 글에 다시 싣는다
+        notes = previous.get("restore_notes")
+        for name, note in (notes.items() if isinstance(notes, dict) else ()):
+            if isinstance(note, str) and note and name in self._workers:
+                self._workers[name].restore_note = note
         # 로그인 확인은 뜨는 것을 오래 붙잡지 않는다 — 보통 1초 안에 끝난다(이 PC 실측 0.07 · 0.25초). 확인 명령이 멈추면
         # (한 번의 기다림이 30초다) 뜨기를 기다리는 쪽이 「뜨지 않았다」고 끝내므로, 상한까지만 기다리고 나머지는 뒤에서 끝낸다.
         # 그때까지는 「모름」이라 보내는 것을 막지 않고, 끝나면 login.changed 로 화면에 알린다.
@@ -2469,6 +2542,39 @@ class Conductor(rea_host.ReaHost):
             if target > self.parallel_count:
                 self._parallel["restore_to"] = target
 
+    def _update_handoff_lines(self) -> None:
+        """1.39.0(12-14 사용자 「CTC지금 멈춰있으니까 한번에 적용해줘」): 이미 만든 역할 글(총괄 포함)에서 이 틀이 예전에 넣은 줄과
+        글자까지 같은 줄만 새 인계 쓰는 법으로 바꾼다(roles.update_handoff_lines). 말없이 하지 않는다 — 사건 · 화면의 알림 · 총괄의
+        다음 글 머리에 한 번 싣는다. 바꿀 것이 없으면 아무 말도 하지 않는다. 바뀐 역할은 지시문 지문이 바뀌어 다음 글부터 새 대화로 연다."""
+        # S4: 이름을 바꾼 역할은 몸의 줄에 옛 이름이 남는다 — 이름 바꾸기 기록을 거슬러 그 역할이 가졌던 이름들로도 견준다
+        aliases: dict[str, list[str]] = {}
+        for row in self._renames:
+            aliases.setdefault(row["new"], [])
+            for name in [row["old"], *aliases.get(row["old"], [])]:
+                if name not in aliases[row["new"]]:
+                    aliases[row["new"]].append(name)
+        failed: list[str] = []
+        changed = roles_mod.update_handoff_lines(self.paths, aliases=aliases, failed=failed)
+        # S3: 못 쓴 역할이 있으면 표시를 세우지 않는다(다음에 켤 때 다시 한다) — 사건에는 늘 남긴다. 총괄 글에는 바꾼 것이 있을
+        # 때만 싣고, 못 쓴 것만 남았으면 그 켜기에 화면 알림만 한 번 띄운다(다른 눈 검토 2차 — 사건만 쌓이면 사람도 총괄도 모른다)
+        self._handoff_lines_done = not failed
+        if not changed and not failed:
+            return
+        lines = sum(count for _, count in changed)
+        self.store.emit("roles.handoff_lines", data={"roles": [{"role": name, "lines": count} for name, count in changed],
+                                                     "lines": lines, "failed": failed})
+        if not changed:
+            self._notice("handoff_lines", "info", f"지휘자: 이 판에서 인계 쓰는 법이 바뀌었는데 역할 글 {len(failed)}개의 옛 문구를 "
+                         f"바꾸지 못했다({' · '.join(failed)}) — 파일을 쓸 수 없다 · 다음에 켤 때 다시 한다.")
+            return
+        names = " · ".join(f"{name}({count}줄)" for name, count in changed)
+        miss = f" 못 바꾼 {len(failed)}개({' · '.join(failed)}) — 파일을 쓸 수 없었다 · 다음에 켤 때 다시 한다." if failed else ""
+        text = (f"이 판에서 인계 쓰는 법이 바뀌어 역할 글 {len(changed)}개의 옛 틀 문구 {lines}줄을 새 문구로 바꿨다 — {names}.{miss} "
+                "인계는 새 대화 · 압축 뒤에만 읽고, 일이 끝났다고 고쳐 쓰지 않으며, 맡긴 일의 상태는 team 으로 본다. "
+                "사람이 손댄 줄은 그대로 두었다. 바뀐 역할은 다음 글부터 새 대화로 연다.")
+        self._notice("handoff_lines", "info", "지휘자: " + text)
+        self._lead_memo.append(text)
+
     def _migrate_parallel_restore(self, row) -> None:
         # 1.25.3 에서만 쓰는 한 번짜리 옮기기. 처리 여부를 state 에 남겨 이후의 새 선택을 되살리지 않는다.
         # restore_to 가 이미 있으면 깨진 값이어도 옛 기록으로 다시 만들지 않는다.
@@ -2634,6 +2740,9 @@ class Conductor(rea_host.ReaHost):
         interrupted: list[dict] = []
         # 화면에 보일 최근 일만 읽으면, 더 오래 도는 일을 복구에서 빠뜨린다.
         records = self.store.list_tasks(limit=1 << 30)
+        self._finished = {}                       # 다른 눈 검토 S6: 이미 읽은 기록으로 끝난 일 표를 한 번 만든다(이름 바꾸기를 따라)
+        for record in reversed(records):
+            self._note_finished(record)
         for record in records:                    # 새것부터 — 역할마다 마지막으로 끝난 일을 화면에 되살린다
             w = self._workers.get(str(record.get("role")))
             if w is not None and w.last is None and record.get("status") not in ("queued", "running"):
@@ -2714,6 +2823,8 @@ class Conductor(rea_host.ReaHost):
             made = roles_mod.ensure_wiki_role(self.paths, self.config, requested=True)
         except (RoleError, OSError) as exc:
             return f"위키관리자를 만들지 못했다 — {exc}"
+        if made:
+            self._mark_made_role(WIKI_ROLE)
         self._reload_roles()
         self._check_engines()
         if made:
@@ -3888,6 +3999,9 @@ class Conductor(rea_host.ReaHost):
         for name in [name for name in self._workers if name not in found]:
             gone = self._workers.pop(name)
             self._end_live(gone)
+            # 다른 눈 검토 2차 R1: 끝 보고 · 대화 끝의 기준과 끝난 일 표는 버리지 않는다 — 역할.md 가 한 틱 없어진 것(git checkout ·
+            # stash · 지웠다 다시 쓰는 편집기)과 손으로 지웠다 다시 만든 것을 가르지 못한다. 둘 다 같은 역할로 본다(바꾸는 것은 지휘자가 한
+            # 일뿐 — new_role · 새로 시작 · 이름 바꾸기)
             if gone.held is not None:                # 폴더를 지웠다 다시 만드는 것으로 멈춤을 풀지 못하게 이름으로 쥐어 둔다
                 self._held_gone[name] = (gone.held, gone.held_by)
         # 거둔(또는 역할 글에서 뺀) 프로젝트 밖 폴더는 열린 세션에서도 바로 닫는다. 세션은 열 때의 범위를 쥐지만(넓어지지 않게)
@@ -4839,6 +4953,10 @@ class Conductor(rea_host.ReaHost):
             self._held_gone[new] = (w.held, w.held_by)
         if old in self._compactions:
             self._compactions[new] = self._compactions.pop(old)
+        # 1.39.0 · 다른 눈 검토 B1: 대화 기록이 새 이름으로 옮겨 간다 — 「새로 시작」 기준과 끝난 일 표도 같이(옛 이름 때의 끝 보고 · 대화를
+        # 잇는다). 기준이 없던 역할도 빈 기준을 옮겨, 아래 _reload_roles 가 새 역할로 보고 기준을 새로 두지 않게 한다.
+        self._reports_after[new] = self._reports_after.pop(old, {})
+        self._finished[new] = self._finished.pop(old, [])
         self._clear_split(old)
         # 12-03 전수 조사 R5: 막힌 일의 줄은 카드까지 치운다(위에서 거절하니 보통은 남지 않는다).
         for task in [task for task, row in self._blocked_pending.items() if row.get("role") == old]:
@@ -4949,6 +5067,29 @@ class Conductor(rea_host.ReaHost):
             if name == row["old"] and number < row["before"]:
                 name = row["new"]
         return name
+
+    def _mark_made_role(self, name: str) -> None:
+        """지휘자를 거쳐 만든 역할(new_role · 위키관리자)에 생긴 때의 기준을 둔다 — 같은 이름의 앞 역할이 남긴 끝 보고 · 대화 끝을 받지
+        않게(다른 눈 검토 B1 · 2차 R1). 다시 읽기에서 폴더가 없어졌다 · 나타났다로는 바꾸지 않는다."""
+        self._reports_after[name] = {"task": self.store.last_task_number, "talk": self.store.talk_count(name)}
+        self._finished.pop(name, None)
+
+    def _note_finished(self, record: dict) -> None:
+        """끝난 일 하나를 역할의 지금 이름(_task_role) 표에 더한다 — 끝 보고를 고를 때 일 파일을 훑지 않게(1.39.0 다른 눈 검토 S6)."""
+        if record.get("status") in ("queued", "running") or not record.get("finished_at"):
+            return
+        try:
+            number = int(str(record.get("id", ""))[2:])
+        except ValueError:
+            return
+        name = self._task_role(record)
+        if not isinstance(name, str) or not name:
+            return
+        numbers = self._finished.setdefault(name, [])
+        if number not in numbers:
+            numbers.append(number)
+            numbers.sort()
+            del numbers[:-FINISHED_KEEP]
 
     def _save_renames(self, rows: list[dict]) -> None:
         """이름 바꾸기 기록을 바로 적는다(못 적으면 OSError) — state.json 과 따로 둔다(12-03 GPT 교차 검토 R6-b). done 이 거짓인 줄은
@@ -5116,6 +5257,7 @@ class Conductor(rea_host.ReaHost):
                                   asked_name=given if name != given else None, fallback=fallback)
         except (RoleError, OSError) as exc:
             return {"ok": False, "error": str(exc)}
+        self._mark_made_role(name)               # B1 · 2차 R1: 지휘자를 거쳐 만든 역할은 같은 이름의 앞 역할 것을 받지 않는다
         self._reload_roles()
         self._check_engines()
         self._touch()
@@ -5563,6 +5705,9 @@ class Conductor(rea_host.ReaHost):
         except OSError as exc:
             return {"ok": False, "error": str(exc)}
         w.session_id, w.context, w.session_tasks = None, None, []
+        # 1.39.0: 그 앞에 끝난 일의 보고 · 그 앞의 대화는 새 대화에 붙이지 않는다(state.json)
+        self._reports_after[name] = {"task": self.store.last_task_number, "talk": self.store.talk_count(name),
+                                     **({"chat": self.store.chat_count} if w.role.lead else {})}     # S10: 총괄은 대화 끝도
         await self._close_session(w, "reset")
         w.wake.set()
         self.store.emit("role.changed", role=name, engine=w.role.engine, model=w.role.model, off=w.role.off, reset=True)
@@ -9299,14 +9444,13 @@ class Conductor(rea_host.ReaHost):
         if error or w.stop_requested:            # 못 열었거나, 여는 사이에 멈추라는 말이 왔다
             self._give_up(w, letter, record, error or "멈췄다")
             return
-        before = handoff = None
+        before = None
         if record is not None:
             before = await asyncio.to_thread(_git_before, self.paths.root)     # 지휘자 쓰기 기록의 일 앞 상태까지(K2)
             self._untracked_notice(before)
             if w.stop_requested or self._closing:
                 self._give_up(w, letter, record, "멈췄다")
                 return
-            handoff, w.handoff_touched = _file_sig(w.role.handoff_path), False
             # 1.38.0: 약속한 결과물의 시작 지문(_changed_in_task) — 다시 시작한 일은 다시 적는다(20개까지라 루프에서 stat 한다)
             if record.get("expect"):
                 record["expect_sigs"] = _expect_sigs(self.paths.root, record["expect"])
@@ -9404,22 +9548,9 @@ class Conductor(rea_host.ReaHost):
             outcome, check_tail = await self._check_loop(w, letter, record, outcome, before=before)
         if record is not None:
             await self._wiki_report(w, letter, record, outcome, before)
-        if (record is not None and record.get("review_restored") is True and outcome.got_result and outcome.ok
-                and not w.stop_requested and not self._closing):
-            best = next(row for row in record["reviews"] if row["n"] == record["review_best"])
-            files = self._review_restore_files(record, best, record["reviews"][-1])[:10]
-            text = (f"[지휘자 알림 — 사람의 말이 아니다] 검토에서 r{best['n']} 가 가장 나은 것으로 남아, "
-                    f"작업 폴더의 후보 파일({', '.join(files)})을 r{best['n']} 의 것으로 되돌려 놓았다. "
-                    f"team/{w.name}/인계.md 에 지금 상태(가장 나은 것 r{best['n']} · 되돌린 것)를 적어라. "
-                    "고친 뒤 '인계 고침'이라고만 답해라.")
-            self._talk(w, "system", text=f"지휘자: r{best['n']} 로 되돌린 지금 상태를 인계에 적으라고 했어요")
-            outcome.absorb(await self._turn(w, letter, text, []))
-        elif (record is not None and outcome.got_result and outcome.ok and not outcome.error and not w.stop_requested and not self._closing
-                and not w.handoff_touched and _file_sig(w.role.handoff_path) == handoff):
-            # 인계를 안 고쳤다(쓰기 도구도 안 썼고 파일도 그대로다) — 한 턴만 더(그 답은 결과로 치지 않는다)
-            self._talk(w, "system", text="지휘자: 인계(team/" + w.name + "/인계.md)를 고치라고 했어요")
-            note = self._handoff_note(w)                 # 12-03 전수 조사 L8(GPT 검토): 큰 인계면 재촉에도 줄이라고 붙인다
-            outcome.absorb(await self._turn(w, letter, NUDGE.format(role=w.name) + (" " + note if note else ""), []))
+        # 1.39.0 인계 누수: 일이 끝난 뒤 인계를 고치라는 턴(재촉 · 검토로 되돌린 뒤의 인계 턴)을 돌지 않는다 — 그 턴마다 문맥 전체를 다시
+        # 읽었다. 끝 보고는 일 기록(result)에 남아 새 대화 · 압축 뒤 첫 글에 붙고(_recent_reports), 검토로 되돌린 것은 결과 줄에 적힌다
+        # (「작업 폴더의 후보 파일을 r<n> 의 것으로 되돌려 놓았다」 — _finish_task)
         if w.acked != letter.id and w.stop_requested and not self._closing and self._keeps_unread(w):
             # 12-03 전수 조사 Q6 · Q7: 멈추라는 말에 턴이 시작도 못 했다 — 받지 않은 글은 줄 앞에 되돌린다.
             self._return_gathered(w)
@@ -9486,7 +9617,7 @@ class Conductor(rea_host.ReaHost):
             self._credit_handback(w, record, outcome)
             return outcome
         again = ("[지휘자 알림 — 사람의 말이 아니다] 앞 턴이 구독 한도에 끊겼다. 같은 대화를 API 크레딧 세션으로 이어 간다. "
-                 "한 것과 남은 것을 확인하고(바뀐 파일 · 인계) 이어서 마친다.")
+                 "한 것과 남은 것을 확인하고(바뀐 파일) 이어서 마친다.")         # 1.39.0: 같은 대화다 — 인계를 다시 읽게 하지 않는다
         second = await self._turn(w, letter, again, [], joinable=True)
         outcome.stop = ""                  # 이어 부른 턴이 끊긴 턴을 잇는다 — 앞 턴의 유료 끊김(paid)을 이 턴의 끝으로 옮기지 않는다(absorb)
         second.absorb(outcome)
@@ -9503,8 +9634,9 @@ class Conductor(rea_host.ReaHost):
         out.error = f"{cut} — 이어 맡겨 주세요(이 턴에 고친 파일: {shown})"
         if w.role.lead:
             self._system_chat(f"지휘자: 총괄의 턴이 구독 한도에서 끊겼어요 — 이어 말해 주세요(이 턴에 고친 파일: {shown})")
-            self._lead_memo.append(f"앞 턴이 구독 한도에서 끊겼다({cut}) — 같은 일을 다시 하기 전에 이 턴에 고친 파일({shown})과 "
-                                   "인계를 확인한다.")
+            # 1.39.0: 총괄은 같은 대화를 잇는다 — 다시 읽을 것은 그 턴에 고친 파일뿐이다
+            self._lead_memo.append(f"앞 턴이 구독 한도에서 끊겼다({cut}) — 같은 일을 다시 하기 전에 이 턴에 고친 파일({shown})을 "
+                                   "확인한다.")
         else:
             self._talk(w, "system", text="지휘자: 구독 한도에서 끊겨 이어 부르지 않고 "
                        + ("일을 총괄에게 되돌려요" if record is not None else "끊긴 것을 알려요"))
@@ -10299,15 +10431,30 @@ class Conductor(rea_host.ReaHost):
                 # 1.35.0 다른 눈 검토 C1: 엔진이 스스로 압축한 때는 압축 전에 인계를 새로 적지 않았다
                 head += " 엔진이 스스로 압축해서 인계를 새로 적지 못했다 — 인계가 지금 일보다 오래됐으면 압축 요약을 따른다."
             parts.append(head)
+        if w.restore_note and letter.kind != "review":
+            parts.append(w.restore_note)
         wiki_note = self._wiki_note(w)
         if wiki_note:
             parts.append(wiki_note)
         fresh = w.first_turn and not w.resumed
-        if w.role.lead and fresh:
-            parts.append(self._fresh_note(w, letter))
-        # 12-03 전수 조사 L8(GPT 검토): 인계를 읽는 글(새 대화의 첫 글 — 역할 글이 시작할 때 읽으라고 한다 · 압축 뒤 · 일 글)에 큰
-        # 인계 안내를 붙인다(fresh · keep 은 압축 전 인계 턴이 없어 746KB 인계를 끝내 안내 없이 읽었다)
-        note = self._handoff_note(w) if w.compacted or fresh or letter.kind == "task" else ""
+        # 1.39.0 인계 누수: 인계를 읽으라는 말은 새 대화 · 압축 뒤 첫 글에만 한다(이어지는 대화의 일 글마다 다시 읽었다). 그 글에 지휘자가
+        # 적어 둔 것을 붙인다 — 역할은 최근 끝 보고, 총괄은 줄인 팀 상태와 대화 끝(맡긴 일의 상태를 제 인계에 옮겨 적지 않아도 되게).
+        # 엔진이 바뀌어 닫힌 대화(engine-switch — 인계 턴 없이 닫는다) · 쉬어서 닫혀 새로 연 대화 · 껐다 켜서 새로 연 대화도 같은 길이다.
+        if w.role.lead and (fresh or w.compacted):
+            parts.append(self._fresh_note(w, letter, head=fresh))
+        elif fresh or w.compacted:
+            if fresh:
+                parts.append(f"[새 세션이다 — 먼저 team/{w.name}/인계.md 를 읽는다]")
+            if any(not role.off and role.under == w.name and name != w.name for name, role in self._team_roles().items()):
+                team = self._team_brief(w.name)             # 1.39.0 a-2: 팀장에게는 그 팀만의 줄인 상태
+                if team:
+                    parts.append(TEAM_STATE_HEAD + "\n" + team)
+            talk = self._recent_talk(w)                     # 1.39.0 a: 일이 아닌 글로 한 대화(짧아 먼저 자리를 잡는다)
+            reports = self._recent_reports(w, letter, room=REPORTS_MAX - (len(talk) + 2 if talk else 0))
+            parts += [block for block in (reports, talk) if block]
+        # 12-03 전수 조사 L8(GPT 검토): 인계를 읽는 글(새 대화의 첫 글 · 압축 뒤)에 큰 인계 안내를 붙인다(fresh · keep 은 압축 전 인계
+        # 턴이 없어 746KB 인계를 끝내 안내 없이 읽었다). 1.39.0: 일 글은 더 이상 인계를 읽으라고 하지 않아 일 글에는 붙이지 않는다
+        note = self._handoff_note(w) if w.compacted or fresh else ""
         if note:
             parts.append("[지휘자 알림 — 사람의 말이 아니다] " + note)
         if w.role.lead:
@@ -10364,18 +10511,106 @@ class Conductor(rea_host.ReaHost):
             text += "\n" + hint.format(sender=letter.sender)
         return text
 
-    def _fresh_note(self, w: _Worker, letter: Letter) -> str:
-        """새로 연 총괄 세션에게: 인계를 읽으라는 말과 지난 대화의 끝부분(모델을 따로 부르지 않는다)."""
-        lines = [f"[새 세션이다 — 먼저 team/{w.name}/인계.md 를 읽는다]"]
+    def _fresh_note(self, w: _Worker, letter: Letter, *, head: bool = True) -> str:
+        """새로 연 총괄 세션 · 압축 뒤의 총괄에게: 인계를 읽으라는 말(새 대화만 — 압축 뒤에는 압축 머리가 말한다)과, 지휘자가 붙인 줄인 팀
+        상태 · 지난 대화의 끝부분(모델을 따로 부르지 않는다 · 1.39.0 인계 누수 ④ — 맡긴 일의 상태를 인계에 옮겨 적지 않아도 이어 가게)."""
+        lines = [f"[새 세션이다 — 먼저 team/{w.name}/인계.md 를 읽는다]"] if head else []
+        lines.append(LEAD_STATE_NOTE)
+        brief = self._team_brief()
+        if brief:
+            lines.append("[줄인 팀 상태 — 지휘자가 지금 본 것]")
+            lines.append(brief)
         cut = self._letter_chat.get(letter.id)
         last = (cut - 1) if cut else self.store.chat_count
-        rows = self.store.read_chat(after=max(0, last - 12), limit=12) if last > 0 else []
-        rows = [row for row in rows if row.get("n", 0) <= last]
+        after = (self._reports_after.get(w.name) or {}).get("chat", 0)       # S10: 「새로 시작」 앞의 대화는 붙이지 않는다
+        rows = self.store.read_chat(after=max(after, last - 12), limit=12) if last > after else []
+        # S9: 지휘자가 화면에 낸 알림(system)은 빼고 사용자 · 총괄의 말만 — 줄마다 지난 글임이 보이게
+        rows = [row for row in rows if after < row.get("n", 0) <= last and row.get("who") in ("user", "lead")]
         if rows:
-            who = {"user": "사용자", "lead": "총괄", "system": "알림"}
+            who = {"user": "사용자", "lead": "총괄"}
             lines.append("[지난 대화의 끝부분 — 참고만 한다]")
-            lines += [f"{who.get(row.get('who'), row.get('who'))}: {_brief(row.get('text'), 300)}" for row in rows]
+            lines += [_past_line(who[row["who"]], row.get("text"), 300) for row in rows]
         return "\n".join(lines)
+
+    def _team_brief(self, team: str | None = None) -> str:
+        """총괄에게 붙이는 줄인 팀 상태(lead_tools.team_brief) — TEAM_BRIEF_MAX 자 안. team 을 주면 그 팀장의 팀만(1.39.0 a-2). 만들지
+        못하면 빈 글이고 턴은 그대로 간다(붙임 하나 때문에 사람의 말 · 일이 서지 않게 · 까닭은 사건에 남긴다)."""
+        from . import lead_tools
+
+        try:
+            text = str((lead_tools.team_brief(self) if team is None else lead_tools.team_brief(self, team=team)) or "").strip()
+        except Exception as exc:  # noqa: BLE001
+            self.store.emit("error", role=team or self.lead_name,
+                            message=f"줄인 팀 상태를 만들지 못했다: {type(exc).__name__}: {exc}")
+            return ""
+        return text if len(text) <= TEAM_BRIEF_MAX else text[:TEAM_BRIEF_MAX - 1] + "…"
+
+    def _recent_talk(self, w: _Worker) -> str:
+        """그 역할의 최근 대화 끝(1.39.0 총괄 결정 a) — 일이 아닌 글(send · 사람 글 · 검토 글)의 턴마다 받은 글과 그 턴의 마지막 답을
+        TALK_TAIL_TURNS 턴, 줄마다 TALK_TAIL_CHARS 자, 합 TALK_TAIL_MAX 자 안(넘치면 오래된 턴부터 뺀다). 일의 턴(받은 글에 일이 있는 턴)은
+        끝 보고가 덮어 싣지 않는다. 지휘자가 혼자 보낸 턴(받은 글이 없는 턴 — 압축 전 인계 턴 등) · 지휘자가 보낸 알림 글(S9) · 끝나지
+        않은 턴 · 「새로 시작」 앞의 줄은 뺀다. 한 턴의 받은 글은 새것 TALK_TAIL_LETTERS 개(S2). 대화 기록 끝의 TALK_TAIL_READ 줄만 읽는다."""
+        after = (self._reports_after.get(w.name) or {}).get("talk", 0)
+        try:
+            rows = self.store.read_talk(w.name, limit=TALK_TAIL_READ)
+        except Exception:  # noqa: BLE001 — 기록을 못 읽어도 턴은 간다
+            return ""
+        found: list[list[str]] = []
+        got: list[dict] = []
+        answer, task = None, False
+        for row in rows:
+            if type(row.get("n")) is not int or row["n"] <= after:
+                continue
+            kind = row.get("kind")
+            if kind == "in":
+                task = task or row.get("what") == "task" or bool(row.get("task"))
+                if row.get("from") != NOTICE:                   # S9: 지휘자가 보낸 알림 글은 싣지 않는다
+                    got.append(row)
+            elif kind == "text" and got and not row.get("sub") and str(row.get("text") or "").strip():
+                answer = row
+            elif kind == "end":
+                if got and not task:
+                    # S2: 받은 글은 새것 TALK_TAIL_LETTERS 개만 — 그 턴의 마지막 답은 늘 남긴다(답 없는 옛 글만 실리면 열린 일로 읽힌다)
+                    kept = got[-TALK_TAIL_LETTERS:]
+                    lines = ([f"{PAST_LINE}(이 턴에 받은 글 {len(got) - len(kept)}개는 줄였다)"] if len(got) > len(kept) else [])
+                    lines += [_past_line(row_in.get("from") or "?", row_in.get("text"), TALK_TAIL_CHARS) for row_in in kept]
+                    found.append(lines + ([_past_line(w.name, answer.get("text"), TALK_TAIL_CHARS)] if answer else []))
+                got, answer, task = [], None, False
+        found = found[-TALK_TAIL_TURNS:]
+        while len(found) > 1 and len("\n".join([TALK_TAIL_HEAD, *(line for turn in found for line in turn)])) > TALK_TAIL_MAX:
+            found.pop(0)                               # 넘치면 오래된 턴부터 통째로 뺀다(턴 가운데를 자르지 않는다)
+        return "\n".join([TALK_TAIL_HEAD, *(line for turn in found for line in turn)]) if found else ""
+
+    def _recent_reports(self, w: _Worker, letter: Letter, *, room: int = REPORTS_MAX) -> str:
+        """그 역할의 최근 끝난 일 REPORTS_KEEP 개의 끝 보고 — 일 기록의 결과(역할의 마지막 답 + 지휘자 확인 줄)를 오래된 것부터, 하나마다
+        앞 REPORT_HEAD · 끝 REPORT_TAIL 자, 합 room(기본 REPORTS_MAX · 대화 끝이 쓰고 남은 자리) 자 안. 지금 글의 일 · 「새로 시작」 앞의 일(_reports_after)은 뺀다. 일 파일을
+        훑지 않는다 — 끝난 일 표(_finished)에서 골라 붙일 것만 읽는다(다른 눈 검토 S6). 일 기록의 역할은 이름 바꾸기를 따라 지금 이름으로 본다
+        (_task_role — 이름을 바꾼 역할은 옛 이름 때의 것을 잇고, 같은 이름으로 뒤에 만든 역할은 받지 않는다 · B1). 1.39.0 인계 누수 ② —
+        일이 끝날 때마다 인계를 고치게 하던 것을 대신한다."""
+        current = letter.ref if letter.kind == "task" else None
+        found: list[dict] = []
+        after = (self._reports_after.get(w.name) or {}).get("task", 0)
+        for number in reversed([n for n in self._finished.get(w.name, ()) if n > after]):
+            record = self.store.read_task(f"t-{number:04d}")
+            if (not isinstance(record, dict) or self._task_role(record) != w.name or record.get("id") == current
+                    or record.get("status") in ("queued", "running") or not record.get("finished_at")):
+                continue
+            found.append(record)
+            if len(found) >= REPORTS_KEEP:
+                break
+        blocks = []
+        for record in reversed(found):
+            result = "\n".join(line for line in str(record.get("result") or "").splitlines() if line.strip()) or "(답이 없다)"
+            result = _unhead(result)       # S9 · 2차 R2: 결과 안의 지휘자 머리 꼴만(자르기 전에 — 잘린 머리가 남지 않게) · 경로 · 링크 · 코드는 그대로
+            if len(result) > REPORT_HEAD + REPORT_TAIL:
+                result = result[:REPORT_HEAD].rstrip() + " … " + result[-REPORT_TAIL:].lstrip()
+            status = record.get("status")
+            when = str(record.get("finished_at") or "")[5:16].replace("T", " ")
+            blocks.append(f"- {record.get('id')} 「{_brief(record.get('title'), 80)}」 {STATUS_WORDS.get(status, status)} · {when}\n{result}")
+        while len(blocks) > 1 and len("\n".join([REPORTS_HEAD, *blocks])) > room:
+            blocks.pop(0)                         # 넘치면 오래된 것부터 뺀다
+        text = "\n".join([REPORTS_HEAD, *blocks]) if blocks else ""
+        return text if len(text) <= room else text[:room - 1] + "…"
 
     def _task_body(self, task_id: str, role: Role, title: str, brief: str, done_when: str, check: str = "",
                    *, review=None, review_files=None, expect=None, tools=None, files=None, owner_lines=None) -> str:
@@ -10419,15 +10654,19 @@ class Conductor(rea_host.ReaHost):
                                  "몇 분 걸릴 수 있으니 명령의 시간 제한을 넉넉히 준다.")
         lines += [
             "지킬 것",
-            f"- 먼저 team/{role.name}/인계.md 를 읽는다.",
+            # 1.39.0 인계 누수: 이어지는 대화에서도 일마다 인계를 다시 읽고(턴 1번에 1번꼴) 일마다 고쳐 썼다 — 읽는 때 · 일 끝에 고치지 않음 ·
+            # 오래 갈 것이 생기면 한 줄 더함(총괄 결정 셋). 맡긴 쪽이 따로 시킨 것은 따르고, 틀이 만든 옛 줄만 이 줄이 덮는다.
+            f"- 인계(team/{role.name}/인계.md)는 지휘자가 읽으라고 할 때(새 대화 · 압축 뒤)만 읽는다 — 이어지는 대화에서는 다시 읽지 "
+            "않는다. 일이 끝났다고 고쳐 쓰지 않는다 — 지휘자가 네 마지막 답을 적어 두었다가 새 대화의 첫 글에 붙인다. 오래 갈 것("
+            + " · ".join(roles_mod.HANDOFF_ITEMS) + ")이 새로 생겼을 때만 그 줄을 더한다(통째로 갈아 쓰지 않는다). 이 일에서 맡긴 "
+            "이가 따로 인계를 읽거나 적으라고 했으면 그대로 따른다. 역할 글의 옛 줄(「시작할 때 읽는다」 · 「끝나면 고친다」)보다 이 줄을 따른다.",
             f"- 쓰기는 이 범위 안에서만 한다: {', '.join(role.write) or '(없음)'}. 밖을 고쳐야 하면 고치지 말고 보고에 적는다.",
             *self._outside_lines(role),
             "- 사용자에게 묻지 않는다. 안 정해진 것은 가장 그럴듯한 쪽으로 하고 보고에 「스스로 정한 것」으로 적는다. "
             "정말 못 정하면 마지막 답의 첫 줄을 「막힘: <이유>」로 쓴다.",
             "- 커밋 · 푸시 · 설치는 하지 않는다. 돈이 드는 호출은 맡은 글에 「사람이 승인했다」와 상한이 적힌 것만, 그 안에서 한다. "
             "(역할 글에 「돈이 드는 호출은 하지 않는다」고만 적혀 있어도 이 줄을 따른다)",
-            f"- 끝나면 team/{role.name}/인계.md 를 고친다(지금 일 · 다음 일 · 검증 · 남은 배경 작업).",
-            "- 마지막 답은 짧게: 1) 한 일 2) 바뀐 파일 3) 확인한 것 4) 스스로 정한 것 · 남은 문제.",
+            "- 마지막 답은 짧게: 1) 한 일 2) 바뀐 파일 3) 확인한 것 4) 스스로 정한 것 · 남은 일 · 다음에 알아야 할 것.",
         ]
         if self._wiki_enabled() and not role.lead and role.name != WIKI_ROLE:
             index = self._read_instruction(self.paths.root / "wiki/index.md")
@@ -11317,6 +11556,7 @@ class Conductor(rea_host.ReaHost):
                     w.acked = letter.id
                     if letter.kind != "review":
                         w.compacted = w.compact_auto = False            # 이 글 머리의 압축 알림(_compose)이 닿았다
+                        w.restore_note = ""                             # 되돌림 알림도 닿았다(S5)
                     if w.wiki_note:                                     # 12-03 전수 조사 W4: 이 글 머리의 위키 안내가 닿았다
                         w.session_instructions, w.session_instructions_parts = w.wiki_note
                         w.wiki_note = ()
@@ -11427,8 +11667,6 @@ class Conductor(rea_host.ReaHost):
                 out.wrote[self._rel(path)] = None
             if data.get("ok") and path and name in ("Write", "Edit", "MultiEdit"):
                 # 파일 시각 · 크기만 보면 같은 순간에 같은 크기로 다시 쓴 것을 놓친다(11-12 시험에서 한 번 겪음)
-                if self._rel(path).casefold() == self._rel(w.role.handoff_path).casefold():
-                    w.handoff_touched = True
                 if name == "Write":
                     self._artifact(w, path)
         elif kind == "text":
@@ -13177,6 +13415,8 @@ class Conductor(rea_host.ReaHost):
                     line = f"[지휘자가 돌린 검토] {count}번 후보 가운데 r{best} 가 채택됐다(검토: {' · '.join(record['review'])})"
                     if restored is True:
                         line += f" — 작업 폴더의 후보 파일을 r{best} 의 것으로 되돌려 놓았다"
+                        # 다른 눈 검토 S5: 옛 인계 턴이 하던 알림을 턴 없이 — 그 역할의 다음 글 머리에 한 줄(_compose · 닿으면 지운다)
+                        w.restore_note = f"지휘자: 검토에서 r{best} 로 되돌렸다 — 작업 폴더의 후보 파일은 r{best} 의 것이다"
                     if any(row.get("snapshot") for row in record["reviews"]):     # 후보 파일을 주지 않은 일은 사본이 없다
                         line += f" · 후보 사본: .gaf/uploads/reviews/{record['id']}/"
                     notes.append(line)
@@ -13211,6 +13451,7 @@ class Conductor(rea_host.ReaHost):
                       cost_usd=round(out.cost_usd, 6), usage=dict(out.usage), outside=outside,
                       wrote=list(dict.fromkeys([*out.wrote, *record.get("observed_wrote", [])]))[:50],
                       session=(w.session_id or "")[:8], seconds=round(out.seconds, 1))
+        self._note_finished(record)
         if out.cost_upper:
             record["cost_upper"] = True             # 1.36.1: 윗값이라고 밝힌다(_Outcome.cost_upper)
         else:
@@ -13542,6 +13783,7 @@ class Conductor(rea_host.ReaHost):
         """일을 턴 없이 닫는다. kind 는 「앞 일 막힘」 줄의 까닭 갈래(END_KIND_WORDS — 세션을 열지 못함 등 · R4-7)."""
         record.setdefault("verify", "not_run")
         record.update(status=status, finished_at=self._iso(), result=record.get("result") or text)
+        self._note_finished(record)
         if status in ("blocked", "problem"):          # 1.36.2 ⑨ R4-1: 1.36.2 가 닫는 막힘 · 문제 기록에는 늘 칸이 있다
             w = self._workers.get(str(record.get("role")))
             record["ending"] = {"kind": kind, "error": "",
@@ -14814,6 +15056,7 @@ class Conductor(rea_host.ReaHost):
             state["program_version"] = __version__
             state["run"] = {"id": self._run_id, "stopped": not self._started}      # 다음에 켤 때 앞 실행이 제대로 꺼졌나 본다(12-03 전수 조사 L15)
             state["parallel_restore_migrated"] = True
+            state["handoff_lines_updated"] = getattr(self, "_handoff_lines_done", True)
             state["idle_slots"] = {"since": self._idle_slots_since, "last": self._idle_slots_last,
                                    "sent": self._idle_slots_sent, "letter": self._idle_slots_letter}
             state["human_no"] = self._human_no
@@ -14827,6 +15070,9 @@ class Conductor(rea_host.ReaHost):
             state["split_pending"] = {name: {**row, "warned": f"split:{name}" in shown} for name, row in self._split_pending.items()}
             state["blocked_pending"] = {task: dict(row) for task, row in self._blocked_pending.items()}
             state["role_hints"] = dict(self._role_hints)
+            # 2차 R1: 지금 없는 이름의 기준도 남긴다(손으로 지운 역할이 같은 이름으로 돌아오면 같은 역할 — 「새로 시작」 기준을 잃지 않게)
+            state["reports_after"] = {name: dict(mark) for name, mark in self._reports_after.items() if mark}
+            state["restore_notes"] = {name: w.restore_note for name, w in self._workers.items() if w.restore_note}     # 2차 S5
             state["wiki"] = self._wiki
             state["jobs"] = self._job_views(full=True)       # 화면은 300자, 복구 기록은 명령 전문이다.
             # 총괄 역할이 없으면 받는 이가 없다 — 남기지 않는다(나중에 만든 총괄의 첫 턴에 옛 알림이 붙지 않게).

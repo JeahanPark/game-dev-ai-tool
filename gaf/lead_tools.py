@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import json
+import time
+from datetime import datetime
 from typing import Any, Awaitable, Callable
 
 from . import external_tools, library, model_names, scope
@@ -230,7 +232,7 @@ _USAGE = """[명령 쓰는 법 — 지휘자가 붙인 글]
 
 | 명령 | 하는 일 |
 |---|---|
-| `gaf team` | 역할마다 상태 · 들고 있는 일 · 줄 길이 · 마지막 결과 · 쓰기 범위 |
+| `gaf team [--all]` | 일하는 · 기다리는 · 막힌 · 줄에 일이 선 · 방금 끝난 역할의 상태 · 들고 있는 일 · 마지막 결과(나머지는 이름만) · --all 이면 모든 역할의 엔진 · 모델 · 쓰기 범위까지 |
 | `gaf owner <파일…>` | 파일의 주인 · 일하는지 · 도는 일 번호 |
 | `gaf parallel <수> --why "<까닭>"` | PC 상태를 보고 상한 안에서 동시 자리를 조절한다(도는 일은 끝까지 둔다) |
 | `gaf set-limit <키> <값> --why "<까닭>"` | 설정 넷(max_parallel 1~10 · turn_timeout_min 10~240 · compact_above_pct 30~90 · warm_minutes 5~240)을 gaf.json 에 쓰고 바로 쓴다 |
@@ -259,7 +261,7 @@ _USAGE = """[명령 쓰는 법 — 지휘자가 붙인 글]
 | `gaf role off <이름>` · `gaf role on <이름>` | 역할을 끄거나 켠다 |
 | `gaf role rename <옛> <새> --why "<까닭>"` | 쉬는 역할의 이름을 바꾼다(폴더 · 인계 · 팀 · 대화를 잇는다) |
 | `gaf role reset <이름>` | 역할을 새로 시작하게 한다(인계를 지난-인계로 옮기고 세션을 비운다) |
-| `gaf role set <이름> [--engine …] [--model …] [--effort …] [--under "<팀장>"] [--write-like <역할> …]` | 역할의 엔진 · 모델 · 세기 · 팀장을 바꾼다(under 빈 글이면 뗀다 · 주지 않은 것은 그대로 · 다음 일부터 · 지금 값과 고를 수 있는 모델은 `gaf team` 에 나온다 · 총괄 자신은 못 바꾼다 · 모델은 id 나 이름표(「Opus 5.5」)로 적는다) |
+| `gaf role set <이름> [--engine …] [--model …] [--effort …] [--under "<팀장>"] [--write-like <역할> …]` | 역할의 엔진 · 모델 · 세기 · 팀장을 바꾼다(under 빈 글이면 뗀다 · 주지 않은 것은 그대로 · 다음 일부터 · 지금 값과 고를 수 있는 모델은 `gaf team --all` 에 나온다 · 총괄 자신은 못 바꾼다 · 모델은 id 나 이름표(「Opus 5.5」)로 적는다) |
 
 {long_text}
 - 동시 자리는 네가 PC 상태(team 의 「PC 상태」 줄)를 보고 상한 안에서 `gaf parallel <수> --why "<까닭>"` 로 조절한다 — 메모리 여유가 적거나(전체의 15% 아래) CPU 가 계속 높으면(90% 넘음) 줄이고, 여유가 있고 줄에서 기다리는 역할이 있으면 늘린다. 바꿀 때 까닭을 적는다 — 사람에게 묻지 않는다.
@@ -330,7 +332,7 @@ _TOOLS_USAGE = """[도구 쓰는 법 — 지휘자가 붙인 글]
 
 | 도구 | 하는 일 |
 |---|---|
-| `mcp__gaf__team` | 역할마다 상태 · 들고 있는 일 · 줄 길이 · 마지막 결과 · 쓰기 범위 |
+| `mcp__gaf__team`(all) | 일하는 · 기다리는 · 막힌 · 줄에 일이 선 · 방금 끝난 역할의 상태 · 들고 있는 일 · 마지막 결과(나머지는 이름만) · all=true 면 모든 역할의 엔진 · 모델 · 쓰기 범위까지 |
 | `mcp__gaf__owner`(files) | 파일의 주인 · 일하는지 · 도는 일 번호 |
 | `mcp__gaf__set_limit`(key · value · why) | 설정 네 가지를 저장하고 바로 쓴다(총괄만) |
 | `mcp__gaf__set_default`(engine · model · effort · make_default · why) | 프로젝트 기본 모델 · 세기를 바꾼다. make_default=true면 기본 엔진도 바꾼다 |
@@ -359,7 +361,7 @@ _TOOLS_USAGE = """[도구 쓰는 법 — 지휘자가 붙인 글]
 | `mcp__gaf__role_off`(name · off) | 역할을 끄거나 켠다 |
 | `mcp__gaf__rename_role`(old · new · why) | 쉬는 역할의 이름을 바꾼다(폴더 · 인계 · 팀 · 대화를 잇는다) |
 | `mcp__gaf__reset_role`(name) | 역할을 새로 시작하게 한다(인계를 지난-인계로 옮기고 세션을 비운다) |
-| `mcp__gaf__set_role`(name · engine · model · effort · under · write_like) | 역할의 엔진 · 모델 · 세기 · 팀장을 바꾼다(under 빈 글이면 뗀다 · 주지 않은 것은 그대로 · 다음 일부터 · 지금 값과 고를 수 있는 모델은 `mcp__gaf__team` 에 나온다 · 총괄 자신은 못 바꾼다 · 모델은 id 나 이름표(「Opus 5.5」)로 적는다) |
+| `mcp__gaf__set_role`(name · engine · model · effort · under · write_like) | 역할의 엔진 · 모델 · 세기 · 팀장을 바꾼다(under 빈 글이면 뗀다 · 주지 않은 것은 그대로 · 다음 일부터 · 지금 값과 고를 수 있는 모델은 `mcp__gaf__team` 의 all 에 나온다 · 총괄 자신은 못 바꾼다 · 모델은 id 나 이름표(「Opus 5.5」)로 적는다) |
 
 - 동시 자리는 네가 PC 상태(team 의 「PC 상태」 줄)를 보고 상한 안에서 `set_parallel` 로 조절한다 — 메모리 여유가 적거나(전체의 15% 아래) CPU 가 계속 높으면(90% 넘음) 줄이고, 여유가 있고 줄에서 기다리는 역할이 있으면 늘린다. 바꿀 때 까닭을 적는다 — 사람에게 묻지 않는다.
 - 지휘자 알림 「…의 압축이 잦다」를 받으면 사람에게 묻지 않고 서랍의 절차 `procedures/role-split` 을 `library_show` 로 읽고 그 턴에 나눈다 — 나눌지 판단하지 않는다(사람이 「나누지 마」라고 한 역할만 빼고) · 절차를 읽기만 하고 마치면 지휘자가 한 번 더 깨운다 · 일하는 역할을 멈추거나 꺼서 나누지 않는다.
@@ -638,7 +640,8 @@ def role_label(conductor, name: str) -> str:
     return f"{name}({asked})" if isinstance(asked, str) and asked and asked != name else name
 
 
-def _team_line(conductor, view) -> str:
+def _team_line(conductor, view, *, brief=False) -> str:
+    """역할 한 줄. brief 면(1.39.0 줄인 팀 상태) 엔진 · 모델 · 세기 · 쓰기 · 샌드박스를 빼고 마지막 결과는 첫 줄만 싣는다."""
     relation = (f"(팀장 · 팀원: {', '.join(role_label(conductor, member) for member in view['members'])})" if view.get("members") else
                 f"(팀장: {view['under']})" if view.get("under") else "")
     parts = [f"- {role_label(conductor, view['name'])}{relation}: {STATUS_WORDS.get(view['status'], view['status'])}"]
@@ -650,7 +653,10 @@ def _team_line(conductor, view) -> str:
     if task:
         parts.append(f"· 일 {task['id']} 「{task.get('title') or ''}」")
     if view.get("queue"):
-        parts.append(f"· 줄 {view['queue']}")
+        waiting = [ref for ref in _queued_tasks(conductor, view["name"]) if ref != (task or {}).get("id")]
+        shown = waiting[:QUEUE_SHOWN] if brief else waiting
+        rest = len(waiting) - len(shown)
+        parts.append(f"· 줄 {view['queue']}" + (f"({' · '.join(shown)}" + (f" 외 {rest}" if rest else "") + ")" if shown else ""))
     queue_view = getattr(conductor, "team_queues", None)
     queued = queue_view().get(view["name"], []) if queue_view else []
     if queued:
@@ -662,9 +668,12 @@ def _team_line(conductor, view) -> str:
         parts.append(f"· 압축 4시간 {compactions['recent']}번" + ("(잦음)" if compactions.get("crowded") else ""))
     last = view.get("last")
     if last:
+        summary = str(last.get("summary") or "")         # 지휘자가 줄바꿈을 접은 요약(_last_of 의 _brief) — 앞 80자를 싣는다
         parts.append(f"· 마지막 {last.get('task')} {TASK_WORDS.get(last.get('status'), last.get('status'))}: "
-                     f"{str(last.get('summary') or '')[:80]}")
+                     f"{summary[:80]}")
         parts.append("· 확인 " + verify_word(last.get("verify"), last.get("reviewed", False)))
+    if brief:
+        return " ".join(parts + _team_cautions(conductor, view["name"]))
     # 엔진 · 모델 · 세기(1.18.0) — 총괄이 set_role 로 바꾸기 전에 지금 값을 본다(빈 것은 엔진이 제 기본을 쓴다)
     known = getattr(conductor, "known_models", None)
     model = model_names.label(known(view.get("engine")), view.get("model") or "") if known is not None else view.get("model") or "엔진 기본"
@@ -673,16 +682,32 @@ def _team_line(conductor, view) -> str:
     sandbox = conductor._sandbox_dirs(conductor.roles[view["name"]])
     if sandbox:
         parts.append(f"· 샌드박스 {', '.join(sandbox)}")
-    shut = conductor._outside_closed(view["name"])
+    return " ".join(parts + _team_cautions(conductor, view["name"]))
+
+
+QUEUE_SHOWN = 3                        # 줄인 팀 상태에 싣는 줄에 선 일 번호 수(넘으면 「외 N」 · 전부는 all)
+
+
+def _queued_tasks(conductor, name) -> list[str]:
+    """역할의 줄에 선 일 번호(차례대로) — 총괄 글이 「맡긴 일의 상태는 team 으로 본다」고 하니 번호를 team 에서 찾을 수 있어야 한다
+    (1.39.0 다른 눈 검토 S7). 지휘자가 쥔 줄만 본다(디스크를 읽지 않는다)."""
+    worker = getattr(conductor, "_workers", {}).get(name)
+    return [letter.ref for letter in getattr(worker, "queue", ()) if getattr(letter, "kind", "") == "task" and getattr(letter, "ref", None)]
+
+
+def _team_cautions(conductor, name) -> list[str]:
+    """일을 맡겨도 시작하지 않거나 막히는 까닭(쉬는 역할이어도 줄인 팀 상태에 한 줄로 오른다)."""
+    parts: list[str] = []
+    shut = conductor._outside_closed(name)
     if shut:                                   # 역할 글에는 있으나 이 PC 에서 승인 전이라 닫힌 곳(1.13.0) — 총괄이 「막힘」의 까닭을 안다
         parts.append(f"· 닫힌 프로젝트 밖 폴더 {len(shut)}곳(사람이 PC 화면의 설정에서 승인해야 열린다): {', '.join(shut)}")
-    waiting = conductor._names_blocked(view["name"])
+    waiting = conductor._names_blocked(name)
     if waiting:                                # 쓰기 범위의 이름을 이 PC 에서 아직 못 쓴다(1.14.0) — 일을 맡겨도 시작하지 않는 까닭을 총괄이 안다
         parts.append(f"· 일을 시작하지 않는다: {waiting}")
-    barred = conductor._outside_refused(view["name"])
+    barred = conductor._outside_refused(name)
     if barred:                                 # 승인으로는 안 열린다 — 역할 글을 고쳐야 한다
         parts.append(f"· 열 수 없는 프로젝트 밖 폴더 {len(barred)}곳(이 틀이 열지 않는 곳 — 사람이 역할 글의 쓰기 범위를 고쳐야 한다): {', '.join(barred)}")
-    return " ".join(parts)
+    return parts
 
 
 def _role_shelf_text(roles, *, game_engine: str | None = None) -> str:
@@ -725,11 +750,86 @@ def _role_shelf_text(roles, *, game_engine: str | None = None) -> str:
     return render()
 
 
-def team_text(conductor, sender: str | None) -> str:
-    """역할마다 한 줄 + 켜 둔 외부 도구. 총괄 자신은 빼고 보여 준다(맡길 수 있는 곳만). 총괄이 아닌 역할이 치면 peer_team_text."""
+# 1.39.0 인계 장부 누수(12-14 사용자 「토큰 누수」): 총괄의 team 한 번이 평균 19,915자(역할 40 · 꺼진 14)였다 — 기본 글은 움직이는
+# 역할만 한 줄씩 싣고 나머지는 이름만 둔다. 지휘자가 총괄의 새 대화 · 압축 뒤 첫 글에도 붙인다(conductor._compose).
+BRIEF_MAX = 2000                       # 줄인 팀 상태의 상한(자)
+RECENT_SECONDS = 3600                  # 「방금 끝남」 — 마지막 일이 이 안에 끝난 역할은 쉬어도 한 줄을 싣는다
+BRIEF_WORDS = {"working": "일하는 중", "waiting": "기다림", "blocked": "막힘", "idle": "비어 있음", "off": "꺼짐"}
+ALL_HINT = "(다 보기 — 쉬는 · 꺼진 역할의 엔진 · 모델 · 세기 · 쓰기, 고를 수 있는 모델, 서랍의 역할 틀: team 에 all=true · `gaf team --all`)"
+
+
+def _finished_recently(conductor, last) -> bool:
+    at = (last or {}).get("at")
+    if not isinstance(at, str) or not at:
+        return False
+    try:
+        moment = datetime.fromisoformat(at).timestamp()
+    except ValueError:
+        return False
+    return 0 <= getattr(conductor, "clock", time.time)() - moment <= RECENT_SECONDS
+
+
+def _moving(conductor, view) -> bool:
+    """일하는 · 기다리는 · 막힌 · 줄에 일이 선 · 방금 끝난 · 압축이 잦은 역할, 그리고 맡겨도 시작하지 않는 까닭이 있는 역할."""
+    if view.get("status") == "off":
+        return False
+    queue_view = getattr(conductor, "team_queues", None)
+    return bool(view.get("status") in ("working", "waiting", "blocked") or view.get("queue") or view.get("task")
+                or (view.get("compactions") or {}).get("crowded")                  # 압축이 잦다 — 총괄이 나눌지 본다
+                or (queue_view and queue_view().get(view["name"])) or _finished_recently(conductor, view.get("last"))
+                or _team_cautions(conductor, view["name"]))
+
+
+def team_brief(conductor, team: str | None = None) -> str:
+    """총괄이 보는 줄인 팀 상태(부작용 없음 · BRIEF_MAX 자 안). 셈 한 줄 + 움직이는 역할만 한 줄씩 + 나머지는 이름만.
+    team(팀장 이름)을 주면 그 팀장과 팀원(under 가 그 팀장)만 본다 — 지휘자가 팀장의 새 대화 · 압축 뒤 첫 글에 붙인다."""
+    views = [view for view in conductor.team() if not view.get("lead")
+             and (team is None or view["name"] == team or view.get("under") == team)]
+    if not views:
+        return f"(팀 「{team}」에 역할이 없다)" if team is not None else "(역할이 없다 — `new_role` 도구로 만든다)"
+    counts: dict[str, int] = {}
+    for view in views:
+        counts[view.get("status")] = counts.get(view.get("status"), 0) + 1
+    head = f"역할 {len(views)} — " + " · ".join(f"{BRIEF_WORDS.get(key, key)} {counts[key]}"
+                                               for key in (*BRIEF_WORDS, *sorted(set(counts) - set(BRIEF_WORDS))) if counts.get(key))
+    moving = [view for view in views if _moving(conductor, view)]
+    rest: dict[str, list[str]] = {}
+    for view in views:
+        if view in moving:
+            continue
+        mark = "(팀장)" if view.get("members") else f"(팀장: {view['under']})" if view.get("under") else ""
+        rest.setdefault(view.get("status"), []).append(role_label(conductor, view["name"]) + mark)
+    tails = []
+    for key, names in rest.items():
+        tail = f"{BRIEF_WORDS.get(key, key)}: " + " · ".join(names)
+        if len(tail) > BRIEF_MAX // 4:
+            kept = tail[:BRIEF_MAX // 4].rsplit(" · ", 1)[0]
+            tail = f"{kept} · 외 {len(names) - kept.count(' · ') - 1}"
+        tails.append(tail)
+    lines, left = [head], [_team_line(conductor, view, brief=True) for view in moving]
+    budget = BRIEF_MAX - len(head) - sum(len(tail) + 1 for tail in tails) - 80
+    while left and len(left[0]) + 1 <= budget:
+        budget -= len(left[0]) + 1
+        lines.append(left.pop(0))
+    if left:
+        lines.append(f"- … 외 {len(left)} 역할" + ("(다 보기: team 에 all=true)" if team is None else ""))
+    return "\n".join(lines + tails)[:BRIEF_MAX]
+
+
+def team_text(conductor, sender: str | None, *, full: bool = False) -> str:
+    """역할 목록 + 켜 둔 외부 도구. 총괄 자신은 빼고 보여 준다(맡길 수 있는 곳만). 총괄이 아닌 역할이 치면 peer_team_text.
+    기본은 줄인 팀 상태(team_brief) — full 이면(도구의 all · `gaf team --all`) 역할마다 한 줄과 고를 수 있는 모델 · 서랍까지."""
     asker = conductor.roles.get(sender) if sender else None
     if asker is not None and not asker.lead:
         return peer_team_text(conductor, sender)
+    if not full:
+        lines = [team_brief(conductor)]
+        if any(not view.get("lead") for view in conductor.team()):
+            lines.append("(맡긴 일은 줄에 서고 차례가 되면 스스로 시작한다 — 깨우거나 확인할 필요가 없다. 끝나면 「일 끝」 글이 온다.)")
+        lines += _team_tail(conductor)
+        lines.append(ALL_HINT)
+        lines += ["", external_tools.tools_text(*conductor.tools_view())]
+        return "\n".join(lines)
     lines: list[str] = []
     for view in conductor.team():
         if view["name"] == sender or view.get("lead"):
@@ -739,6 +839,17 @@ def team_text(conductor, sender: str | None) -> str:
         lines.append("(역할이 없다 — `new_role` 도구로 만든다)")
     else:
         lines.append("(맡긴 일은 줄에 서고 차례가 되면 스스로 시작한다 — 깨우거나 확인할 필요가 없다. 끝나면 「일 끝」 글이 온다.)")
+    lines += _team_tail(conductor)
+    lines += models_text(conductor)
+    # 프로젝트의 게임 엔진 선택값은 아직 없다(AI 엔진과 구분한다).
+    lines.append(_role_shelf_text(conductor.roles.values(), game_engine=None))
+    lines += ["", external_tools.tools_text(*conductor.tools_view())]
+    return "\n".join(lines)
+
+
+def _team_tail(conductor) -> list[str]:
+    """팀장 줄과 PC 상태 줄(줄인 글과 전부가 같이 싣는다 — 총괄 사용법이 「team 의 PC 상태 줄」을 가리킨다)."""
+    lines: list[str] = []
     if any(view.get("members") for view in conductor.team()):
         lines.append("팀장이 있는 업무의 일은 팀장에게 맡긴다 — 팀원의 결과는 팀장이 받는다.")
         lines.append(f"팀원 상한: {conductor.config.limits.get('team_size', 4)}(팀장 제외 · limits.team_size)")
@@ -748,18 +859,14 @@ def team_text(conductor, sender: str | None) -> str:
     cpu = f"{pc['cpu_pct']:.0f}%" if pc["cpu_pct"] is not None else "모름"
     lines.append(f"PC 상태: 메모리 여유 {free} / {total} · CPU {cpu}(최근) · "
                  f"동시 자리 {pc['running']}/{pc['parallel']}(상한 {pc['ceiling']} · 바꾸기: set_parallel)")
-    lines += models_text(conductor)
-    # 프로젝트의 게임 엔진 선택값은 아직 없다(AI 엔진과 구분한다).
-    lines.append(_role_shelf_text(conductor.roles.values(), game_engine=None))
-    lines += ["", external_tools.tools_text(*conductor.tools_view())]
-    return "\n".join(lines)
+    return lines
 
 
 def build(conductor, sender: str | None) -> list[ToolDef]:
     """세션 손잡이의 알맹이. sender = 부른 세션의 역할 이름 · None 이면 사람이 친 것이다."""
 
     async def team(args: dict[str, Any]) -> str:
-        return team_text(conductor, sender)
+        return team_text(conductor, sender, full=args.get("all") is True)
 
     async def wiki_init(args: dict[str, Any]) -> str:
         result = await conductor.wiki_init(args.get("why"), sender=sender)     # 12-03 GPT 검토 W7: 목록 점검을 일꾼 스레드에서 기다린다
@@ -1164,8 +1271,10 @@ def build(conductor, sender: str | None) -> list[ToolDef]:
                          "why": _text("왜 늘 검토해야 하나")}, ["name", "when", "reviewers", "why"]), _safe(review_add)),
         ToolDef("review_remove", "기본 검토 규칙 제거를 사람에게 청한다.",
                 _schema({"name": _text("규칙 이름")}, ["name"]), _safe(review_remove)),
-        ToolDef("team", "역할마다 상태 · 들고 있는 일 · 줄 길이 · 마지막 결과 한 줄 · 쓰기 범위를 본다. 켜 둔 외부 도구도 나온다.",
-                _schema({}, []), _safe(team)),
+        ToolDef("team", "역할의 상태를 본다 — 기본은 일하는 · 기다리는 · 막힌 · 줄에 일이 선 · 방금 끝난 역할만 한 줄씩(들고 있는 일 · "
+                        "마지막 결과 한 줄)이고 나머지는 이름만이다. all 이 true 면 모든 역할의 엔진 · 모델 · 세기 · 쓰기 범위와 고를 수 있는 "
+                        "모델 · 서랍까지 본다. 켜 둔 외부 도구도 나온다.",
+                _schema({"all": {"type": "boolean", "description": "true 면 전부를 본다(기본 false)"}}, []), _safe(team)),
         ToolDef("owner", "파일마다 가장 구체적인 쓰기 범위의 주인 · 일하는지 · 도는 일 번호를 본다. 모든 역할이 쓴다.",
                 _schema({"files": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 30}}, ["files"]), _safe(owner)),
         ToolDef("assign", "역할에게 일을 맡긴다. 바로 일 번호를 돌려주고, 끝나면 결과 글이 따로 온다. "

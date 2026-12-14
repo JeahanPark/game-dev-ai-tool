@@ -120,7 +120,8 @@ def _parser():
     say = command("say", "총괄에게 말한다")
     say.add_argument("text", metavar="글")
     say.add_argument("--image", type=Path, action="append", default=[], metavar="파일")
-    command("team", "역할마다 상태 · 들고 있는 일 · 마지막 결과를 본다(총괄이 맡기기 전에 보는 것)")
+    team = command("team", "역할의 상태를 본다 — 기본은 일하는 · 기다리는 · 막힌 · 줄에 일이 선 · 방금 끝난 역할만 한 줄씩(총괄이 맡기기 전에 보는 것)")
+    team.add_argument("--all", action="store_true", help="모든 역할의 엔진 · 모델 · 세기 · 쓰기 범위와 고를 수 있는 모델 · 서랍까지 본다")
     owner = command("owner", "파일의 주인 · 일하는지 · 도는 일 번호를 본다")
     owner.add_argument("files", nargs="+", metavar="파일")
     parallel = command("parallel", "상한 안에서 동시에 일하는 자리 수를 바꾼다(총괄 · 사람)")
@@ -1334,7 +1335,7 @@ def _tool_request(args):
             return "job_out", {"job": args.job, "lines": args.lines}
         return "job_stop", {"job": args.job}
     if command == "team":
-        return "team", {}
+        return "team", ({"all": True} if args.all else {})
     if command == "owner":
         return "owner", {"files": args.files}
     if command == "parallel":

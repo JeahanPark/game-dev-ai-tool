@@ -21,7 +21,8 @@ _TEMPLATES = Path(__file__).parent / "templates"
 # 인계에 적을 항목 — 재촉 · 압축 글(지휘자)은 이 값에서 만들고, 틀 셋(역할.md · 총괄.md · 인계.md)에는 같은 항목이 글자로 적혀
 # 있다(시험이 같은지 본다). 틀에 이 항목의 자리표시를 두지 않는다: 탐침과 QA 탐침이 틀을 `str.format(name=…, duty=…, engine=…,
 # model=…, effort=…, write=…)` 로 바로 채우거나 총괄 틀을 그대로 베껴 쓴다 — 자리가 늘면 그쪽이 깨진다(11-17 진짜 세션 탐침이 잡음).
-HANDOFF_ITEMS = ("지금 일", "다음 일", "검증", "사람이 정한 것", "기다리는 것", "남은 배경 작업")
+# 1.39.0(12-14 사용자 「토큰 누수」): 오래 갈 것 · 지휘자가 모르는 것만 — 일의 진행(지금 일 · 검증 · 기다리는 것)은 지휘자가 기록한다
+HANDOFF_ITEMS = ("사람이 정한 것", "지금 목표", "다음 할 일", "판단의 까닭", "남은 배경 작업")
 LEAD_TEMPLATE_NAME = "총괄"            # 총괄 틀에 적힌 이름 — 총괄 틀은 자리표시 없이 그대로도 역할 글이다
 WIKI_ROLE = "위키관리자"                 # 12-02: 위키 쓰기를 한 역할에 모은다.
 # 계정이 권하는 모델을 따른다. Claude default는 계정 종류에 따라 정해진다(Pro · Max 등은 Opus 5.5).
@@ -540,6 +541,100 @@ def create_role(paths: Paths, config: Config, name: str, *, duty="", engine=None
     if not wiki_partial or not (directory / "인계.md").exists():
         _write_text(directory / "인계.md", render_template((_TEMPLATES / "인계.md").read_text(encoding="utf-8"), name=name))
     return load_role(paths, config, name)
+
+
+# 1.39.0(12-14 사용자 「CTC지금 멈춰있으니까 한번에 적용해줘」): 이미 만든 역할 글에서 이 틀이 예전에 넣은 줄(글자까지 같은 것 —
+# 내보낸 판 v1.0.0 ~ v1.38.2 와 그 앞 커밋의 틀 · 서랍 팀장 글에 있던 꼴 전부)만 새 줄로 바꾼다. {name} 은 역할 이름이다(총괄 틀의
+# team/총괄/ 도 만들 때 총괄 이름으로 바뀌었다 — _lead_text). 사람이 손댄 줄 · 인계 · Custom 은 건드리지 않는다. 새 줄은 지금 틀의
+# 줄과 같다(시험이 본다). 지휘자가 켤 때 한 번 부른다(conductor._update_handoff_lines).
+_HANDOFF_RULES = (
+    '- 인계(`team/{name}/인계.md`)는 새 대화 · 압축 뒤처럼 지휘자가 읽으라고 할 때만 읽는다 — 이어지는 대화에서는 다시 읽지 않는다.',
+    '- 일이 끝났다고 인계를 고쳐 쓰지 않는다. 오래 갈 것(사람이 정한 것 · 지금 목표 · 다음 할 일 · 판단의 까닭 · 남은 배경 작업)이 새로 생겼을 때만 그 줄만 더한다 — 통째로 갈아 쓰지 않는다. 총괄이나 사람이 따로 시킨 것은 따른다.',
+    '- 남은 일 · 다음에 알아야 할 것은 마지막 답 끝에 적는다 — 지휘자가 적어 두었다가 새 대화의 첫 글에 붙인다.',)
+_LEAD_HANDOFF = (
+    '- 인계(`team/{name}/인계.md`)는 새 대화 · 압축 뒤처럼 지휘자가 읽으라고 할 때만 읽는다 — 이어지는 대화에서는 다시 읽지 않는다. 그 첫 글에는 지휘자가 팀 상태와 지난 대화의 끝을 붙여 준다.',
+    '- 인계에는 오래 갈 것만 적는다: 사람이 정한 것 · 지금 목표 · 다음 할 일 · 판단의 까닭 · 남은 배경 작업. 새로 생겼을 때 그 줄만 더한다 — 통째로 갈아 쓰지 않는다. 일이 끝났다고 인계를 고쳐 쓰지 않는다 — 보고가 올 때마다 적지도 않는다.',
+    '- 맡긴 일의 상태는 인계에 옮겨 적지 않는다 — 지휘자가 기록하니 team 으로 본다.',)
+HANDOFF_LINE_UPDATES = {
+    # 역할 틀(1.0.0 ~ 1.38.2 · 그 앞 첫 꼴)
+    "- 시작할 때 `team/{name}/인계.md`를 읽는다. 끝나면 고친다(지금 일 · 다음 일 · 검증 · 사람이 정한 것 · 기다리는 것 · 남은 배경 작업).": _HANDOFF_RULES,
+    "- 시작할 때 `team/{name}/인계.md`를 읽는다. 끝나면 고친다(지금 일 · 다음 일 · 검증 · 남은 배경 작업).": _HANDOFF_RULES,
+    "마지막 답은 짧게: 1) 한 일 2) 바뀐 파일 3) 확인한 것 4) 스스로 정한 것 · 남은 문제.": (
+    '마지막 답은 짧게: 1) 한 일 2) 바뀐 파일 3) 확인한 것 4) 스스로 정한 것 · 남은 일 · 다음에 알아야 할 것.',),
+    # 위키관리자 틀(1.27.0 ~ 1.38.2)
+    "- 먼저 team/{name}/인계.md를 읽고, 끝에 고친다(지금 일 · 다음 일 · 검증 · 사람이 정한 것 · 기다리는 것 · 남은 배경 작업).": _HANDOFF_RULES,
+    "- 마지막 답은 짧게: 한 일 · 바뀐 파일 · 확인한 것 · 스스로 정한 것 · 남은 문제.": (
+    '- 마지막 답은 짧게: 한 일 · 바뀐 파일 · 확인한 것 · 스스로 정한 것 · 남은 일 · 다음에 알아야 할 것.',),
+    # 총괄 틀(1.0.0 ~ 1.38.2 · 그 앞 첫 꼴)
+    "- 대화가 길어지면 `team/{name}/인계.md`에 지금 일 · 다음 일 · 검증 · 사람이 정한 것 · 기다리는 것 · 남은 배경 작업을 적어 둔다. 새 세션은 그 파일부터 읽는다.": _LEAD_HANDOFF,
+    "- 대화가 길어지면 `team/{name}/인계.md`에 지금 일 · 다음 일 · 사람이 정한 것 · 기다리는 것을 적어 둔다. 새 세션은 그 파일부터 읽는다.": _LEAD_HANDOFF,
+    "- 작은 읽기 · 찾기는 네가 직접 해도 된다. 고치는 일은 역할에게 맡긴다.": (
+    '- 작은 읽기 · 찾기는 네가 직접 해도 된다. 고치는 일과 맡길 수 있는 확인(여러 파일 읽기 · 그림 보기 · 명령 돌리기)은 역할에게 맡긴다 — 파일 · 그림을 직접 여는 일을 줄인다(네 대화가 커지면 걸음마다 비싸진다). 사람이 직접 보라고 한 것은 본다.',),
+    # 서랍의 팀장 글(1.22.0 ~ 1.38.2)
+    "- 인계에는 묶음의 지금 상태를 적는다: 맡긴 일과 팀원 · 끝난 것 · 기다리는 것 · 같이 쓰는 파일의 주인 · 차례.": (
+    '- 맡긴 일 · 끝난 것 · 기다리는 것은 인계에 옮겨 적지 않는다 — 지휘자가 기록하니 team 으로 본다. 인계에는 오래 갈 것(사람이 정한 것 · 지금 목표 · 다음 할 일 · 판단의 까닭 · 남은 배경 작업 — 묶음이면 같이 쓰는 파일의 주인 · 차례도)이 새로 생겼을 때 그 줄만 더한다.',),
+}
+
+
+def _handoff_lines_updated(text: str, name: str, olds=()) -> tuple[str, int]:
+    """역할 글 하나에서 옛 틀 줄을 새 줄로 → (새 글, 바꾼 옛 줄 수). 줄 끝(LF · CRLF)은 그 줄의 것을 따른다.
+    olds 는 그 역할이 전에 가졌던 이름들이다 — rename_role 은 머리(제목)만 고쳐 몸의 줄에 옛 이름이 남는다(1.39.0 다른 눈 검토 S4).
+    옛 줄은 지금 이름과 옛 이름들로 견주고, 새 줄에는 지금 이름을 넣는다."""
+    table = {}
+    for alias in (*olds, name):
+        for old, new in HANDOFF_LINE_UPDATES.items():
+            table[old.replace("{name}", alias)] = tuple(row.replace("{name}", name) for row in new)
+    out: list[str] = []
+    done: dict[tuple[str, ...], str] = {}
+    count = 0
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        new = table.get(body)
+        if new is None:
+            out.append(line)
+            continue
+        count += 1
+        # 서로 다른 옛 줄 둘이 같은 새 줄로 가면 한 번만 싣는다 — 같은 옛 줄이 두 번이면 있는 만큼 바꾼다(줄 수를 지킨다 · S8)
+        if done.get(new, body) != body:
+            continue
+        done[new] = body
+        end = line[len(body):] or ("\r\n" if "\r\n" in text else "\n")
+        out.extend(row + end for row in new[:-1])
+        out.append(new[-1] + line[len(body):])
+    return "".join(out), count
+
+
+def update_handoff_lines(paths: Paths, *, aliases: dict | None = None, failed: list | None = None) -> list[tuple[str, int]]:
+    """team/<역할>/역할.md(총괄 포함)의 옛 틀 줄을 새 줄로 바꾼다 → [(역할 이름, 바꾼 옛 줄 수)](이름 차례). aliases 는
+    {지금 이름: [옛 이름 …]}(이름 바꾸기 기록). 옛 줄이 있는데 못 읽거나 못 쓴 역할의 이름은 failed 에 더한다(S3 — 지휘자가 다음에
+    켤 때 다시 한다). UTF-8 이 아닌 글은 이 틀이 만든 글이 아니라 건너뛴다. 쓰기는 지휘자의 쓰기로 적는다(_write_text)."""
+    failed = [] if failed is None else failed
+    changed: list[tuple[str, int]] = []
+    try:
+        folders = sorted(folder for folder in paths.team.iterdir() if folder.is_dir())
+    except OSError:
+        return changed
+    for folder in folders:
+        path = folder / "역할.md"
+        try:
+            text = path.read_bytes().decode("utf-8")
+        except FileNotFoundError:
+            continue
+        except OSError:
+            failed.append(folder.name)
+            continue
+        except UnicodeDecodeError:
+            continue
+        new, count = _handoff_lines_updated(text, folder.name, (aliases or {}).get(folder.name, ()))
+        if not count:
+            continue
+        try:
+            _write_text(path, new)
+        except OSError:
+            failed.append(folder.name)
+            continue
+        changed.append((folder.name, count))
+    return changed
 
 
 def ensure_wiki_role(paths: Paths, config: Config, *, requested: bool = False) -> bool:
