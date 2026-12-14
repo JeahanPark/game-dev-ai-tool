@@ -5284,7 +5284,19 @@ class Conductor(rea_host.ReaHost):
     def known_models(self, engine: str) -> list[dict[str, Any]]:
         """그 엔진이 고를 수 있다고 알려 준 모델(이미 읽은 것만 — 새로 묻지 않는다): 화면의 모델 고르기가 읽어 둔 것 · 없으면 엔진이 계정을
         읽을 때 같이 받아 둔 것(Claude 는 켤 때 · Codex 는 한도 조회 때). 둘 다 없으면 빈 목록."""
-        return list(self._models.get(engine) or getattr(self.engines.get(engine), "models", None) or [])
+        return self._usable_efforts(engine, self._models.get(engine) or getattr(self.engines.get(engine), "models", None) or [])
+
+    def _usable_efforts(self, engine: str, rows) -> list[dict[str, Any]]:
+        """1.38.1(12-14 다른 눈 검토 · 총괄 결정): 모델마다의 세기에서 엔진이 받지 않는 것(engine.efforts 에 없는 것)을 뺀다 — 서버가 새 세기를
+        내면(Codex 0.177.4 의 gpt-6.3-astra 의 persistent) 화면이 그 단추를 그리고 누르면 「모르는 세기다」가 났다. 화면 · 세기 판정이 같은 값을
+        보게 이 자리 하나에서 거른다. 차례는 서버가 준 그대로 · 받은 목록은 고치지 않는다(사본)."""
+        accepted = getattr(self.engines.get(engine), "efforts", None)
+        out = []
+        for row in rows:
+            if accepted is not None and isinstance(row, dict) and isinstance(row.get("efforts"), list):
+                row = {**row, "efforts": [level for level in row["efforts"] if level in accepted]}
+            out.append(row)
+        return out
 
     def _resolve_model(self, engine: str, text: str) -> tuple[str, str, str]:
         """엔진의 id · 이름표를 맞추고, 목록에 없는 id는 앞처럼 받되 그 사실을 알린다."""
@@ -5507,7 +5519,8 @@ class Conductor(rea_host.ReaHost):
                     except Exception:  # noqa: BLE001 — 못 읽으면 빈 목록. 계정에서 나중에 받은 known_models 는 계속 쓴다.
                         models = []
                     self._models[engine_name] = models
-            return {"engine": engine_name, "efforts": list(getattr(engine, "efforts", EFFORTS)), "models": models}
+            return {"engine": engine_name, "efforts": list(getattr(engine, "efforts", EFFORTS)),
+                    "models": self._usable_efforts(engine_name, models)}
 
         primary = w.role_file or w.role
         running_fallback = w.role.engine != primary.engine

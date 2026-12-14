@@ -14,7 +14,7 @@
     },
     {
       "id": "openai-codex", "group": "A", "name": "Codex SDK(+ 딸린 Codex CLI)", "kind": "pypi",
-      "package": "openai-codex", "version": "0.175.0", "pin": "exact", "sha256": null,
+      "package": "openai-codex", "version": "0.177.4", "pin": "exact", "sha256": null,
       "source": "https://pypi.org/project/openai-codex/", "install": "setup",
       "winget": "OpenAI.Codex", "npm": "@openai/codex",
       "login": "프로그램 화면의 로그인 단추(각자의 ChatGPT 구독)",
@@ -78,11 +78,11 @@
     },
     {
       "id": "voice", "group": "A", "name": "음성 입력 꾸러미(이 PC 음성 인식)", "kind": "pypi-set",
-      "version": "2026-12-10", "pin": "exact", "sha256": null,
+      "version": "2026-12-14", "pin": "exact", "sha256": null,
       "packages": {
-        "faster-whisper": "1.2.1", "ctranslate2": "4.9.2", "av": "19.0.2", "numpy": "2.5.5", "onnxruntime": "1.32.0",
-        "tokenizers": "0.23.3", "huggingface_hub": "2.6.0", "hf-xet": "1.8.2", "filelock": "4.4.2", "fsspec": "2026.9.0",
-        "flatbuffers": "25.12.19", "protobuf": "7.37.0", "PyYAML": "6.0.4", "tqdm": "4.70.1", "colorama": "0.4.6"
+        "faster-whisper": "1.2.1", "ctranslate2": "4.9.3", "av": "19.1.0", "numpy": "2.5.5", "onnxruntime": "1.32.0",
+        "tokenizers": "0.23.3", "huggingface_hub": "2.7.0", "hf-xet": "1.8.2", "filelock": "4.5.3", "fsspec": "2026.9.0",
+        "flatbuffers": "26.12.11", "protobuf": "7.37.0", "PyYAML": "6.0.4", "tqdm": "4.70.1", "colorama": "0.4.6"
       },
       "gpu_packages": {"nvidia-cublas-cu12": "12.9.2.10", "nvidia-cudnn-cu12": "9.29.0.40", "nvidia-cuda-nvrtc-cu12": "12.9.86"},
       "source": "https://pypi.org/", "install": "first-use", "login": null,
@@ -103,7 +103,7 @@
     },
     {
       "id": "yt-dlp", "group": "A", "name": "yt-dlp(YouTube 영상 정보)", "kind": "pypi",
-      "package": "yt-dlp", "version": "2026.12.6", "pin": "exact", "sha256": null,
+      "package": "yt-dlp", "version": "2026.12.12", "pin": "exact", "sha256": null,
       "source": "https://pypi.org/project/yt-dlp/", "install": "person", "login": null,
       "license": "Unlicense · YouTube 약관(자동 접근을 막는다 — 승인 카드)",
       "requirements": ["requirements-research.txt"],
