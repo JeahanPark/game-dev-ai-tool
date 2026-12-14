@@ -4,7 +4,7 @@
   "parts": [
     {
       "id": "claude-agent-sdk", "group": "A", "name": "Claude SDK(+ 묶인 Claude Code CLI)", "kind": "pypi",
-      "package": "claude-agent-sdk", "version": "0.2.190", "cli": "2.1.337", "pin": "exact", "sha256": null,
+      "package": "claude-agent-sdk", "version": "0.2.193", "cli": "2.1.346", "pin": "exact", "sha256": null,
       "source": "https://pypi.org/project/claude-agent-sdk/", "install": "setup",
       "login": "프로그램 화면의 로그인 단추(각자의 Claude 구독)",
       "license": "MIT(부품) · Claude Code · Claude 사용은 Anthropic 약관과 각자의 구독",
@@ -273,11 +273,11 @@
     },
     {
       "id": "last30days", "group": "B", "name": "last30days(레퍼런스 조사 구조의 생각)", "kind": "ported",
-      "repo": "mvanhorn/last30days-skill", "version": "25debda", "commit": "25debda", "pin": "exact", "sha256": null,
-      "path": "gaf/research/ · gaf/library/procedures/reference-research.md · gaf/library/templates/research-brief.md", "read_on": "2026-12-10",
+      "repo": "mvanhorn/last30days-skill", "version": "2f6d243", "commit": "2f6d243", "pin": "exact", "sha256": null,
+      "path": "gaf/research/ · gaf/library/procedures/reference-research.md · gaf/library/templates/research-brief.md", "read_on": "2026-12-14",
       "source": "https://github.com/mvanhorn/last30days-skill", "install": "bundled", "login": null,
       "license": "MIT · 생각만 가져옴",
-      "check": [{"type": "github-commits", "repo": "mvanhorn/last30days-skill", "commit": "25debda"}],
+      "check": [{"type": "github-commits", "repo": "mvanhorn/last30days-skill", "commit": "2f6d243"}],
       "tests": ["tests/test_research_run.py"]
     }
   ],

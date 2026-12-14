@@ -121,6 +121,18 @@ SPLIT_IGNORED = ('총괄에게 「{name}」의 압축이 잦다고 두 번 알�
 SPLIT_IGNORED_UNTIL_1300 = ('총괄이 「{name}」의 압축 잦음을 두 번 알려도 나누지 않았다 — '
                             '나누려면 총괄에게 「{name} 를 팀으로 나눠」, 나누지 않을 거면 이 알림을 지운다')
 OPEN_RETRY_WAITS = (30.0, 120.0)        # 세션 열기 실패 뒤 다시 하기까지 기다리는 시간(초) — 세 번째 실패에서 그만둔다
+# 1.38.2: Claude Code 2.1.341 부터 -p 가 다른 계정 · API 키로 시작한 세션을 이어 가기 전에 멈춘다(StoredLoginHeldBackError ·
+# stored_login_refused). 묶인 CLI 의 거절 글 머리 둘(2.1.337 · 2.1.346 실행 파일에 그대로 있다) — SDK 는 그 갈래 칸(api_error)을 버리고
+# 글만 넘겨(AssistantMessage.error 는 invalid_request) 글의 머리로 가린다. 같은 실행 파일의 비슷한 거절(조직 정책 · 클라우드 세션 없음)은
+# 새 대화로도 풀리지 않거나 다른 사정이라 넣지 않는다
+OWNER_REFUSALS = ("nothing was sent: this session can't continue on your current sign-in",
+                  "this session belongs to another account")
+OWNER_REFUSED = "다른 계정이나 API 키로 시작한 대화라 지금 로그인으로는 이어 갈 수 없다"
+
+
+def _owner_refused(text: Any) -> bool:
+    """엔진의 오류 글이 「이 세션은 지금 로그인으로 이어 갈 수 없다」 거절인가(OWNER_REFUSALS)."""
+    return isinstance(text, str) and text.strip().lower().replace("\u2019", "'").startswith(OWNER_REFUSALS)
 HOOK_RETRY_SECONDS = 30                 # 일 전 명령이 막으면 이만큼 쉰 뒤 다시 해 본다.
 HOOKS_TRUST_REASON = ("gaf.json 의 일 앞뒤 명령 · 기본 검사가 새로 생겼거나 바뀌어서 아직 믿지 않았어요. "
                       "사람이 `python -m gaf hooks trust` 로 확인해요")
@@ -1619,6 +1631,7 @@ class _Outcome:
     compacted: bool = False                    # 이 턴 안에서 엔진이 대화를 압축했다(12-03 전수 조사 L2)
     cost_upper: bool = False                   # 1.36.1: 값이 윗값이다 — 다시 연 세션의 첫 값을 엔진이 가리지 못했다(앞 프로세스의 값이 섞였을 수 있다)
     error_kind: str = ""                       # 1.36.2 ⑨: 실패한 결과에 엔진이 붙인 오류 갈래(Claude AssistantMessage.error · Codex codexErrorInfo)
+    owner_refused: bool = False                # 1.38.2: 엔진이 「이 세션은 지금 로그인으로 이어 갈 수 없다」로 멈췄다(OWNER_REFUSALS — 보낸 것 없음)
 
     def absorb(self, other: "_Outcome") -> None:
         """다른 턴의 비용 · 턴 수 · 시간을 더한다. 뒷정리 턴의 한도 멈춤(유료 신호로 끊은 것 포함 — 12-09 다른 눈 검토 N2)도 잃지 않는다."""
@@ -1708,6 +1721,7 @@ class _Worker:
     handoff_touched: bool = False   # 이 일에서 인계 파일에 쓰기 도구가 성공했다
     resumed: bool = False
     proven: bool = False            # 이 세션으로 턴이 한 번은 끝까지 갔다
+    refused_sessions: set[str] = field(default_factory=set)   # 1.38.2: 거절된(OWNER_REFUSALS) 대화 — 다시 잇지 않고 새 대화로 연다
     first_turn: bool = True
     compacted: bool = False         # 압축 뒤 첫 글에 인계를 읽으라는 알림을 붙인다(쉬어서 닫혀도 남는다 · 새 대화를 열면 지운다)
     compact_auto: bool = False      # 그 압축은 엔진이 스스로 했다(인계를 새로 적지 못했다 — 알림에 한 줄을 더한다 · 1.35.0 C1)
@@ -9310,6 +9324,7 @@ class Conductor(rea_host.ReaHost):
             await self._requeue_refused(w, letter, record, compacted)
             return
         first_timed_out = outcome.timed_out
+        first = outcome                          # 1.38.2: 이 글의 첫 턴 — 뒤에 이어 부른 턴(시간 초과 · 크레딧)이 있으면 다른 값이 된다
         if (record is not None and not w.role.lead and outcome.timed_out and w.session is not None
                 and not w.stop_requested and not self._closing):
             # 12-02: 살아 있는 세션의 첫 시간 초과만 이어 간다. 하위 일 · 검토 턴에는 적용하지 않는다.
@@ -9330,14 +9345,27 @@ class Conductor(rea_host.ReaHost):
                 outcome = await self._credit_continue(w, letter, record, outcome, switch_to)
             else:
                 self._credit_handback(w, record, outcome)
-        if (outcome.error and not outcome.got_result and w.resumed and not w.proven and not first_timed_out
-                and not outcome.worked and not outcome.timed_out and outcome.stop not in ("limit", "paid")
-                and not w.stop_requested and not self._closing):
+        # 1.38.2: 「이 세션은 지금 로그인으로 이어 갈 수 없다」 거절(보낸 것 없음 — _turn 이 세션을 닫았다)은 첫 턴이든 열려 있던 세션이든
+        # 새 대화로 한 번 다시 보낸다. 거절 글이 말로 와서 worked 가 서도 도구를 쓰지 않았으면 일은 시작되지 않았다. 다만 거절된 턴이
+        # 이 글의 첫 턴일 때만이다 — 크레딧 이어 부름(_credit_continue)이 거절되면 앞 턴에서 이미 일을 시작했다(새 대화에 일 글을 다시
+        # 실으면 두 번 한다 · 12-09 A2 — 1.38.2 다른 눈 검토). 그때는 세션만 닫히고(_turn) 그 턴의 끝으로 간다
+        refused = (outcome is first and outcome.owner_refused and not outcome.tool_used and not first_timed_out and not outcome.timed_out
+                   and outcome.stop not in ("limit", "paid") and not w.stop_requested and not self._closing)
+        # 이어 열기 실패도 이 글의 첫 턴만이다(1.38.2 다른 눈 검토 · 같은 눈으로 _handle 을 읽어 찾음): 크레딧 이어 부름이 결과 없이
+        # 끝나면 그 전엔 이 갈래가 새 대화(API 키)에 일 글을 다시 실었다 — 앞 턴에서 시작한 일을 두 번 하고 돈을 더 쓴다(12-09 A2)
+        if refused or (outcome is first and outcome.error and not outcome.got_result and w.resumed and not w.proven and not first_timed_out
+                       and not outcome.worked and not outcome.timed_out and outcome.stop not in ("limit", "paid")
+                       and not w.stop_requested and not self._closing):
             # 이어 가려던 세션이 턴을 시작도 못 했다(기록이 없음 등) — 새 세션으로 한 번만 다시 한다. 일을 시작한 뒤에
             # 죽었거나 시간을 넘긴 턴은 다시 돌리지 않는다: 같은 일을 두 번 하게 된다(11-16 최종 검수).
-            await self._close_session(w, "resume_failed")
+            if not refused:
+                await self._close_session(w, "resume_failed")
             reopen, _ = await self._open(w, fresh=True)
             if not reopen:
+                if not refused:
+                    # 1.38.2: 그 전엔 알림 없이 새 대화가 됐다(이어 열 때 「같은 대화를 이어 가요」라고 적은 뒤에도) — 연 뒤에 적는다.
+                    # 거절이면 _open_with 가 까닭을 적는다
+                    self._talk(w, "system", text="지휘자: 앞 대화를 이어 열지 못해 새 대화로 열고 인계를 읽어 이어 가요")
                 # 첫 턴에 이미 넣어 받음 확인까지 한 글(_feed)은 줄에 없다 — 새 세션의 글에 같이 싣는다.
                 fed = [item for item in w.joined if item not in w.gathered]
                 again = "\n\n".join([self._compose(w, letter), *(self._letter_text(item) for item in fed)])
@@ -10546,6 +10574,8 @@ class Conductor(rea_host.ReaHost):
         unusable = came_back and self._limit_gate(primary.engine, primary.model)[0] in ("hold", "stop")
         resume, reasons = (None, []) if fresh or switched else self._resume_decision(role)
         previous_id = (roles_mod.read_session(role) or {}).get("session_id")
+        if previous_id in w.refused_sessions:
+            resume, reasons = None, [*reasons, OWNER_REFUSED]      # 1.38.2: 거절된 대화는 다시 잇지 않는다(까닭을 「새 대화」 줄에 적는다)
         if "앞 대화가 길다" in reasons and any(row.get("renewal") == previous_id
                                               for row in self.store.read_talk(w.name, limit=20)):
             reasons.remove("앞 대화가 길다")       # 압축 실패 알림이 이미 같은 새 대화를 설명했다.
@@ -10620,6 +10650,10 @@ class Conductor(rea_host.ReaHost):
                                 "reason": why})
             elif reasons and not candidate:
                 self._talk(w, "system", text=f"지휘자: 앞 대화를 잇지 않고 새 대화로 열어요. 까닭: {' · '.join(reasons)}")
+                reasons = []
+            if OWNER_REFUSED in reasons and not candidate:
+                # 1.38.2 다른 눈 검토: 엔진 전환 · 구독 ↔ API 키 갈래의 줄을 탔어도 거절된 대화를 잇지 않는 까닭은 적는다
+                self._talk(w, "system", text=f"지휘자: 앞 대화를 잇지 않고 새 대화로 열어요. 까닭: {OWNER_REFUSED}")
             w.session_engine, w.session_primary = role.engine, primary.engine
             w.session_api = role.api
             w.key_file = key_file
@@ -11248,6 +11282,12 @@ class Conductor(rea_host.ReaHost):
         if out.timed_out:
             out.error = f"시간 초과({limit_s / 60:g}분)"
         out.seconds = time.monotonic() - started
+        if out.owner_refused and w.session is session:
+            # 1.38.2: 거절된 세션(보낸 것 없음)에 더 보내지 않는다 — 어느 자리의 턴이든 여기서 닫고, 그 대화는 다시 잇지 않는다(_open_with).
+            # 글을 새 대화로 다시 보내는 것은 글의 첫 턴(_handle)만 한다 — 다른 자리는 그 턴이 실패로 끝나고 다음 글이 새 대화로 연다
+            if w.session_id:
+                w.refused_sessions.add(w.session_id)
+            await self._close_session(w, "owner_refused")
         # 턴 하나의 값(총괄의 턴도 여기서만 남는다)
         self.store.emit("turn", role=w.name, task=w.task_id, ok=bool(out.got_result and out.ok and not out.error),
                         turns=out.turns, cost_usd=round(out.cost_usd, 6), usage=dict(out.usage),
@@ -11435,6 +11475,7 @@ class Conductor(rea_host.ReaHost):
                     w.compacted, w.compact_auto = True, True
         elif kind == "error":
             out.error = str(data.get("message") or "엔진 오류")
+            out.owner_refused = out.owner_refused or _owner_refused(out.error)
             self.store.emit("error", role=w.name, task=w.task_id, message=out.error)
             self._talk(w, "error", text=out.error)
         elif kind == "result":
@@ -11454,6 +11495,7 @@ class Conductor(rea_host.ReaHost):
                 self._talk(w, "text", text=answer)
             out.stop = str(data.get("stop") or "")
             out.error_kind = "" if out.ok else str(data.get("error_kind") or "")[:60]
+            out.owner_refused = out.owner_refused or (not out.ok and _owner_refused(out.text))
             out.turns += int(data.get("turns") or 0)
             out.cost_usd += float(data.get("cost_usd") or 0.0)
             out.cost_upper = out.cost_upper or bool(data.get("cost_upper"))

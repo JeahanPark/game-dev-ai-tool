@@ -75,17 +75,25 @@ def _item(row, index: int) -> Item | None:
 
 
 def _flatten(rows, out: list) -> list:
-    """댓글 나무를 깊이와 상관없이 편다 — 지워진 것과 「더 보기」 줄은 뺀다."""
-    for row in rows if isinstance(rows, list) else []:
-        data = row.get("data") if isinstance(row, dict) else None
-        if not isinstance(data, dict) or row.get("kind") == "more":
-            continue
-        body = data.get("body")
-        if isinstance(body, str) and body.strip() not in GONE:
-            out.append(data)
-        replies = data.get("replies")
-        if isinstance(replies, dict):
-            _flatten((replies.get("data") or {}).get("children") if isinstance(replies.get("data"), dict) else None, out)
+    """댓글 나무를 깊이와 상관없이 편다 — 지워진 것과 「더 보기」 줄은 뺀다. 되부르지 않는다(1.38.2 — 깊은 나무가 RecursionError 로
+    갈래를 넘어뜨리지 않게) · 차례는 위에서 아래 · 앞에서 뒤."""
+    stack = [iter(rows if isinstance(rows, list) else [])]
+    while stack:
+        for row in stack[-1]:
+            data = row.get("data") if isinstance(row, dict) else None
+            if not isinstance(data, dict) or row.get("kind") == "more":
+                continue
+            body = data.get("body")
+            if isinstance(body, str) and body.strip() not in GONE:
+                out.append(data)
+            replies = data.get("replies")
+            inner = replies.get("data") if isinstance(replies, dict) else None
+            children = inner.get("children") if isinstance(inner, dict) else None
+            if isinstance(children, list):
+                stack.append(iter(children))
+                break
+        else:
+            stack.pop()
     return out
 
 

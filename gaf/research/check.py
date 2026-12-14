@@ -1,4 +1,5 @@
-"""조사 보고의 형식 검사 — 보고에 단 증거 번호 · 주소 · 따온 말이 증거 묶음에 있는지만 본다(망 없음).
+"""조사 보고의 형식 검사 — 보고에 단 증거 번호 · 주소 · 따온 말이 증거 묶음에 있는지와 「출처」 표의 날짜가 증거의 그 번호 날짜와
+같은지만 본다(망 없음).
 
 보지 않는 것: 주장이 그 증거에서 따라오는지 · 「보충 출처」의 주소가 진짜인지 · 숫자의 뜻. 그래서 결과 줄에 늘
 「내용은 검토하지 않았다」를 적는다 — 형식이 맞다는 것이 사실 확인은 아니다(11-27 GPT 검수).
@@ -27,6 +28,11 @@ _URL = re.compile(r"https?://[^\s<>\"'）)\]]+")
 _HEAD = re.compile(r"^-[ \t]*(조사 번호|증거)[ \t]*:[ \t]*([^\n]*)$", re.MULTILINE)      # 줄 안에서만 — 빈칸 · 빈 줄이 길어도 한 번에 지나간다
 _MARK = re.compile(r"^\((?:추천|좋아요|조회)[^)\n]{0,20}\)[ \t]*")                 # 증거 글의 댓글 줄 머리 「(추천 13) 」
 _CODE = re.compile(r"`[^`\n]{0,200}`")                                             # 코드 표시 한 토막(줄 안에서만 · 길이 상한)
+_EID = re.compile(r"E\d{1,4}")
+_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+_RULE = re.compile(r":?-+:?")                                                      # 표의 머리 아래 가르는 줄의 칸
+_CELL = re.compile(r"(?<!\\)\|")                                                    # 칸을 나누는 세로줄 — `\|` 는 글자다
+_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")                                     # 코드 펜스의 여는 · 닫는 줄
 
 
 def is_brief(path) -> bool:
@@ -125,10 +131,47 @@ def _rows(data) -> dict:
                       {"text": item["text"], "url": item.get("url") if isinstance(item.get("url"), str) else ""}
                       for item in (row.get("highlights") if isinstance(row.get("highlights"), list) else [])
                       if isinstance(item, str) or (isinstance(item, dict) and isinstance(item.get("text"), str))]
-        out[row["eid"]] = {"url": row["url"], "title": row.get("title") if isinstance(row.get("title"), str) else "",
+        out[row["eid"]] = {"url": row["url"], "date": row.get("date") if isinstance(row.get("date"), str) else "",
+                           "title": row.get("title") if isinstance(row.get("title"), str) else "",
                            "text": row.get("text") if isinstance(row.get("text"), str) else "", "highlights": highlights,
                            "comments": [{"url": item.get("url") if isinstance(item.get("url"), str) else "",
                                          "text": item.get("text") if isinstance(item.get("text"), str) else ""} for item in comments]}
+    return out
+
+
+def _fence(mark: str, line: str) -> tuple[str, bool]:
+    """코드 펜스 — (그 줄 뒤에 열려 있는 표시, 그 줄이 펜스에 드는가). 여는 표시와 같은 글자로 같거나 더 긴 표시(뒤에 빈칸만)가 닫는다
+    (1.38.2 둘째 검토 (i) — 네 글자 펜스 안의 세 글자 줄은 닫지 않는다). 닫히지 않으면 글 끝까지 펜스다."""
+    found = _FENCE.match(line)
+    if mark:
+        closes = found and found.group(1)[0] == mark[0] and len(found.group(1)) >= len(mark) and not found.group(2).strip()
+        return ("" if closes else mark), True
+    if found and not (found.group(1)[0] == "`" and "`" in found.group(2)):
+        return found.group(1), True
+    return "", False
+
+
+def _table_dates(lines) -> list[tuple[str, str]]:
+    """「출처」 절의 표 줄 → (번호, 날짜). 표마다 첫 줄이 머리다(한 절에 표가 둘이어도 — 머리 줄은 데이터가 아니다). 번호 칸이
+    `E<숫자>` 그대로 · 머리에 「날짜」 칸이 있고 그 칸이 YYYY-MM-DD 그대로인 줄만 — 한글 날짜 · 앞머리가 붙은 번호(「2차 E3」 — 다른
+    조사의 증거를 가리키는 꼴) · 빈 칸은 건너뛴다(12-14 이 PC 의 보고 28 을 견줌: 견준 172 모두 맞음 · 건너뜀 74 · 번호 칸 안의 E<숫자>를
+    아무 데서나 찾으면 앞머리가 붙은 줄 86 이 거짓 「맞지 않음」이 됐다). 앞머리 없는 E<숫자>는 어느 절 · 어느 표에 있든 이 보고의 증거
+    번호다 — 본문의 번호 확인과 같은 뜻이다(다른 조사의 증거는 번호 앞에 그 조사를 밝혀 적는다 — 틀의 쓰는 규칙). 코드 펜스 안의 줄은
+    부른 쪽(check)이 빈 줄로 넘기고, 이스케이프한 세로줄(`\\|`)은 칸을 나누지 않는다(1.38.2 다른 눈 검토 (c) · (d))."""
+    out, head = [], None
+    for line in lines:
+        text = line.strip()
+        if not text.startswith("|"):
+            head = None
+            continue
+        text = text[1:-1] if text.endswith("|") and not text.endswith("\\|") else text[1:]
+        cells = [cell.strip() for cell in _CELL.split(text)]     # 이스케이프한 세로줄은 칸을 나누지 않는다(검토 (c))
+        if head is None:
+            head = cells
+        elif "날짜" in head and not all(_RULE.fullmatch(cell) for cell in cells) and head.index("날짜") < len(cells):
+            eid, day = cells[0], cells[head.index("날짜")]
+            if _EID.fullmatch(eid) and _DAY.fullmatch(day):
+                out.append((eid, day))
     return out
 
 
@@ -153,7 +196,7 @@ def check(root, brief_path) -> dict:
     try:
         raw = _read_small(data_path, EVIDENCE_MAX)
         data = json.loads(raw.decode("utf-8")) if raw is not None else None
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):           # 깊게 겹친 JSON 도 그 파일의 꼴 오류(1.38.2 — 전에는 검사가 통째로 죽었다)
         data = None
     if not isinstance(data, dict) or not isinstance(data.get("items"), list):
         errors.append(f"증거 파일을 읽지 못했다: {head['증거'].strip()[:200]}")
@@ -176,14 +219,21 @@ def check(root, brief_path) -> dict:
     # 그 둘은 꼭 있어야 할 절로 세지 않는다 — 「발견과 보충 출처」 같은 이름으로 두 몫을 하게 두지 않는다. 「쓰는 규칙」 절도
     # 번호 · 주소 · 따온 말은 본다(통째로 건너뛰면 그 이름의 절 아래에 지어낸 것을 숨길 수 있다 — 11-27 다른 눈의 검수).
     # 틀의 보기는 코드 표시(`…`) 안에 있어서, 그 절에서만 코드 표시 안을 빼고 본다.
-    main, extra, rules, headings = [], [], [], []
-    bucket = main
+    main, extra, rules, headings, listing = [], [], [], [], []
+    bucket, in_sources, fence = main, False, ""
     for line in body.splitlines():
+        # 「출처」 표 — 날짜를 증거와 견준다(1.38.2). 코드 펜스 안의 줄은 날짜 견주기의 절 · 표로 세지 않는다(둘째 검토 (ii) — 다른 절에서
+        # 연 펜스 안의 「## 출처」 도). 펜스는 날짜 견주기에만 닿는다 — 아래 갈래 나누기(main · extra · rules · headings)는 1.38.1 그대로다.
+        fence, fenced = _fence(fence, line)
         if line.startswith("## "):
             name = line[3:].strip()
             bucket = extra if "보충 출처" in name else rules if "쓰는 규칙" in name else main
+            if not fenced:
+                in_sources = "출처" in name and "보충" not in name
             if bucket is main:
                 headings.append(name)
+        elif in_sources:
+            listing.append("" if fenced else line)                     # 빈 줄 — 펜스가 표를 끊는다
         if line.startswith("> **쓰는 법**"):
             continue                              # 틀 맨 위의 안내 칸 — 따온 말이 아니다
         bucket.append(line)
@@ -222,6 +272,12 @@ def check(root, brief_path) -> dict:
         errors.append(f"따온 말이 증거에 그대로 없다: 「{loose[0][:60]}」" + (f" 외 {len(loose) - 1}개" if len(loose) > 1 else ""))
     if len(quotes) > QUOTES_MAX:
         notes.append(f"따온 말이 {len(quotes)}개다(여섯 개까지가 좋다)")
+    # 「출처」 표의 날짜(1.38.2 — 생각은 last30days 2f6d243 의 검토 규칙 「dates … match the evidence that survived」): 증거에 그 번호의
+    # 날짜가 있을 때만 견준다. 번호 · 보고의 날짜 · 증거의 날짜를 같이 적어 역할이 한 번에 고치게 한다.
+    off = [f"{eid}(보고 {day} · 증거 {items[eid]['date']})" for eid, day in dict.fromkeys(_table_dates(listing))
+           if eid in items and _DAY.fullmatch(items[eid]["date"]) and items[eid]["date"] != day]
+    if off:
+        errors.append("출처 표의 날짜가 증거와 다르다: " + " · ".join(off[:5]) + (f" 외 {len(off) - 5}개" if len(off) > 5 else ""))
     result["ok"] = not errors
     return result
 
@@ -229,7 +285,7 @@ def check(root, brief_path) -> dict:
 def _read(path: Path):
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
 

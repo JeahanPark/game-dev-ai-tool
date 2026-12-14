@@ -152,6 +152,8 @@ class Door:
             data = json.loads(body.decode("utf-8"), parse_constant=_no_constant)
         except (UnicodeDecodeError, ValueError):
             raise NetError("schema-drift", "JSON 이 아닌 응답이 왔다") from None
+        except RecursionError:          # 1.38.2(생각은 last30days 6c64ef63): 그 응답 하나의 꼴 오류 — 갈래 전체를 넘어뜨리지 않는다
+            raise NetError("schema-drift", "JSON 이 너무 깊게 겹친 응답이 왔다") from None
         self._memo[url] = data
         return data
 
@@ -192,7 +194,7 @@ def _rate_wait(headers, now: float) -> float:
 def _error_text(body) -> str:
     try:
         data = json.loads(bytes(body).decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         return ""
     value = data.get("error") if isinstance(data, dict) else None
     return " ".join(str(value).split())[:200] if isinstance(value, str) else ""

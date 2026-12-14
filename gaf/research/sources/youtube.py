@@ -254,7 +254,7 @@ def collect(plan, index: int, runner, today: datetime.date, *, deadline: float, 
                 continue
             try:
                 row = json.loads(line)
-            except ValueError:
+            except (ValueError, RecursionError):           # 깊게 겹친 줄도 그 줄 하나의 꼴 오류(1.38.2)
                 broken += 1
                 continue
             if isinstance(row, dict):
@@ -297,7 +297,7 @@ def collect(plan, index: int, runner, today: datetime.date, *, deadline: float, 
         code, out, err = runner([*BASE, "--skip-download", "--dump-single-json", *extra, item.url], min(DETAIL_SECONDS, remaining), work)
         try:
             info = json.loads(out) if code == 0 else None
-        except ValueError:
+        except (ValueError, RecursionError):
             info = None
         if not isinstance(info, dict):
             detail_failed += 1
