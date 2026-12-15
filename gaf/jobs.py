@@ -87,7 +87,12 @@ def _windows_job():
     handle = kernel.CreateJobObjectW(None, None)
     if not handle:
         return kernel, None
-    if not _job_limits(kernel, handle, 0x2000):       # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE 다.
+    try:
+        limited = _job_limits(kernel, handle, 0x2000)    # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE 다.
+    except BaseException:                               # 1.40.0: 돌려주기 전에 실패하면 여기서 닫는다
+        kernel.CloseHandle(handle)
+        raise
+    if not limited:
         kernel.CloseHandle(handle)
         return kernel, None
     return kernel, handle

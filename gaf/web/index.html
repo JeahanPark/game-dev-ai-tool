@@ -61,6 +61,8 @@ pre{font-size:calc(13px*var(--u));white-space:pre-wrap;overflow-wrap:anywhere;ba
 .bar-title{flex:1;min-width:0;display:flex;align-items:baseline;gap:10px;padding:0 6px}.bar-title h2{flex:none;max-width:60%}.bar-title h2,.bar-title span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 #side-open{position:relative}.badge{position:absolute;top:5px;right:5px;width:8px;height:8px;border-radius:50%;background:var(--need)}
 .notices{padding:0 16px;max-height:30dvh;overflow:auto}.notices:empty{display:none}
+/* 12-14 사용자 사진 — 긴 알림이 상자를 채워 단추가 안 보였다 */
+.notice-clear{position:sticky;bottom:0;background:var(--bg);padding:4px 0 8px}
 .notice-actions{display:flex;gap:8px;margin:-4px 0 8px}
 .notice{color:var(--warn);background:#2A2114;border:1px solid #6B5320;border-radius:8px;padding:8px 12px;margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere}
 #chat{flex:1;min-height:0;overflow:auto;overflow-anchor:none;display:flex;flex-direction:column}
@@ -1396,7 +1398,11 @@ function updateNotices() {
       $('notices').append(acts);
     }
   });
-  if (state.notices.some(notice => !notice.hold)) $('notices').append(button('알림 지우기', () => act('/api/notices', {clear:true})));
+  if (state.notices.some(notice => !notice.hold)) {
+    const clear = node('div', null, 'notice-clear');
+    clear.append(button('알림 지우기', () => act('/api/notices', {clear:true})));
+    $('notices').append(clear);
+  }
 }
 function noticeAction(action) {
   if (action.do === 'program') openSettings('program');

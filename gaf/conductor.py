@@ -18,10 +18,12 @@ import hashlib
 import heapq
 import hmac
 import inspect
+import itertools
 import json
 import math
 import os
 import posixpath
+import queue
 import re
 import secrets
 import shutil
@@ -33,6 +35,7 @@ import threading
 import time
 import unicodedata
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -41,7 +44,7 @@ from typing import Any, Sequence
 from . import __version__, commits, default_review, hooks, outside, outside_run, external_tools, model_names, release_notes
 from . import claudekey, cloudvoice, newversion, openai_spend
 from . import limits as limits_mod
-from . import machine
+from . import jobs, locks, machine
 from . import roles as roles_mod
 from . import library, followthrough, originals, parts_latest, plaintext
 from . import globs, scope
@@ -212,22 +215,10 @@ LIMITS_SEEN_FILE = "limits-seen.json"   # 같은 사람 폴더의 프로젝트�
 # 해도 없는 것으로 친다 · 전처럼). 이 PC 의 사람 폴더에 시험의 시계(2027-01-15)가 적은 Claude 줄이 그날까지 진짜 관찰의 쓰기를 막았다.
 # 이만큼은 시계가 잠깐 뒤로 간 PC 에서 다른 프로젝트가 방금 본 줄로 쳐 둔다(그 시각이 지나면 새 관찰이 덮는다).
 LIMITS_SEEN_SKEW = 300.0
-# 1.28.4: 작업 폴더의 미추적(git 이 모르는) 파일이 이만큼 넘으면 화면과 총괄에게 「.gitignore 에 넣는다」를 알린다. 지휘자는 일마다 일 앞뒤로
-# git status 전부를 읽고 경로마다 stat 한다 — 2026-12-03 이 PC 실측: stat 2만 번 0.43~0.65초 · 사본 2만 줄 약 2.5MB(1.28.4 꼴), CTC 의
-# 17만 9천 줄은 한 번 읽기에 5~7.5초. 2만 줄이면 일 하나에 앞뒤 1~1.5초가 더 들고, 그 위로는 줄 수에 비례해 는다 — 사람이 알아챌
-# 만한 곳에서 알린다.
-UNTRACKED_NOTICE = 20_000
-UNTRACKED_KEY = "git:untracked"
-# 1.38.0: 알림이 사람 손(.gitignore)만 가리키지 않게 — 역할의 임시물은 제 work 로(지휘자가 켤 때 .gitignore 에 team/*/work/ 를 더한다).
-# 총괄에게 가는 글에는 할 수 있는 것 · 하지 않는 것을 붙인다(1.28.4 의 판 알림 — 파일을 지우거나 역할에게 .gitignore 를 고치게 하지 않는다)
-# R2-3: work 가 실제로 가려져 있을 때만(켤 때 git check-ignore 로 한 번 정한다 — _work_hidden) 이 글을 쓴다. 아니면(줄을 넣지 못함 ·
-# 사람이 뺌) 1.37.0 의 글(UNTRACKED_PLAIN · SLOW_PLAIN) — 그때 work 로 옮기게 하면 수가 줄지 않는다.
-UNTRACKED_PLAIN = "일의 결과물 · 임시 파일 폴더를 .gitignore 에 넣으세요"
-SLOW_PLAIN = ". 산출물 폴더가 크면 .gitignore 에 넣으면 빨라져요"
-UNTRACKED_HOW = ("역할의 임시물은 제 폴더의 work(team/<역할>/work — git 에 올라가지 않는다)에 두게 하고, "
-                 "그 밖의 결과물 폴더는 .gitignore 에 넣으세요")
-UNTRACKED_LEAD = ("역할에게 제 임시물을 제 work 로 옮기게 할 수 있다(옮기기만 — 지우지 않는다) · "
-                  ".gitignore 는 역할이 고치지 않는다(사람에게 알린다)")
+GIT_TIMEOUT = 20                         # 1.40.0: 두 출력 · 끝 코드를 기다리는 시간만(초) — 줄 풀기 · stat 은 빼고 잰다
+GIT_END_WAIT = 2.0                       # 1.40.0: 끈 뒤 Job 이 비고 자식이 끝나기를 기다리는 상한(초)
+GIT_CHUNK = 64 * 1024                    # 한 번에 읽는 바이트 — 줄이 걸치면 끝의 한 조각만 다음 덩이에 잇는다
+OLD_UNTRACKED = "git:untracked"          # 1.40.0: 옛 판에서 기다리던 알림을 거둘 때만 쓴다
 ENGINE_NAMES = {"claude": "Claude", "codex": "GPT", "codex-api": "GPT API"}
 COMMON_FILE = "공통.md"                 # team/공통.md — 모든 역할의 지시문에 싣는 프로젝트 규칙(엔진 전용 CLAUDE.md · AGENTS.md 대신)
 INSTRUCTIONS_MAX = 60000                # 넘으면 기본 글만 「파일을 읽어라」로 줄인다. Custom 은 그대로 싣는다.
@@ -1083,76 +1074,248 @@ def paid_kind_of(engine: str, observed, now: float) -> str:
     return "lift"
 
 
-_git_why = threading.local()       # 12-03 전수 조사 K8: 이 스레드의 마지막 git_status 가 None 인 까닭(저장소가 아니면 빈 글)
+@dataclass
+class _GitMeasure:
+    """1.40.0: 한 번 읽은 셈. 일 앞 사본에 그 일의 다음 셈도 보탠다(일마다 따로 · 읽은 차례대로)."""
+
+    reads: int = 0
+    seconds: float = 0.0
+    stat_seconds: float = 0.0
+    lines: int = 0
+    untracked: int = 0
+    job_error: str = ""                          # Windows Job 을 쓰거나 닫지 못한 까닭 — 일 끝 사건에만 남긴다
+
+    def add(self, other: _GitMeasure) -> None:
+        self.reads += other.reads
+        self.seconds += other.seconds
+        self.stat_seconds += other.stat_seconds
+        self.lines += other.lines
+        self.untracked += other.untracked
+        self.job_error = self.job_error or other.job_error
+
+    def event(self, prefix="git") -> dict:
+        return {f"{prefix}_reads": self.reads, f"{prefix}_seconds": round(self.seconds, 6),
+                f"{prefix}_stat_seconds": round(self.stat_seconds, 6), f"{prefix}_lines": self.lines,
+                f"{prefix}_untracked": self.untracked,
+                **({f"{prefix}_job_error": self.job_error} if self.job_error else {})}
 
 
-def git_status(root: Path) -> dict[str, str] | None:
-    """{경로: 상태 두 글자} · git 이 없거나 저장소 뿌리가 아니면 None. 읽기만 한다.
+class _GitChild:
+    """1.40.0: git 한 번의 손잡이와 두 출력. Windows 는 멈춰 띄워 Job 에 넣은 뒤 깨운다(locks 의 명령과 같은 차례)."""
 
-    시간 넘김 · 오류도 None 이다 — 그 까닭은 같은 스레드의 `_git_why.text` 에 남는다(git_state 가 「못 읽음」으로 돌려준다 · K8)."""
-    raw = _git_status_raw(root)
-    return None if raw is None else dict(_status_entries(raw))
+    def __init__(self):
+        self.proc = self.kernel = self.job = None
+        self.readers = []
+        self.stopped = threading.Event()
+        self.chunks = queue.Queue(maxsize=4)       # 읽는 실 둘이 합쳐서 덩이 넷까지만 앞서 간다
+
+    def start(self, root, args, measure):
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if os.name == "nt":
+            try:
+                self.kernel, self.job = jobs._windows_job()
+            except Exception as exc:
+                measure.job_error = f"Job 을 만들지 못했다({type(exc).__name__})"
+            if self.job is None:
+                measure.job_error = measure.job_error or "Job 을 만들지 못했다"
+            else:
+                flags |= 0x4                       # CREATE_SUSPENDED — 손자도 처음부터 같은 Job 안에
+        # 색인을 고쳐 쓰거나 저장소 설정의 fsmonitor 명령을 돌리지 않는다. 창을 띄우거나 입력을 기다리지 않는다.
+        self.proc = subprocess.Popen(["git", "--no-optional-locks", "-c", "core.quotepath=off", "-c", "core.fsmonitor=false", *args],
+                                     cwd=str(root), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     bufsize=0, creationflags=flags)
+        # 1.40.0: locks 와 마찬가지로 넣기 전에 지휘자가 죽으면 멈춘 자식이 남을 수 있다.
+        # 넣기 · 깨우기 · 손잡이로 끄기까지 모두 거절되면 「끝났는지 모름」으로 남긴다.
+        if self.job is not None and hasattr(self.proc, "_handle"):
+            try:
+                if not self.kernel.AssignProcessToJobObject(self.job, int(self.proc._handle)):
+                    measure.job_error = "git 을 Job 에 넣지 못했다"
+            except Exception as exc:
+                measure.job_error = f"git 을 Job 에 넣지 못했다({type(exc).__name__})"
+            if measure.job_error:
+                self._close_job(measure)
+            locks._resume(self.proc)
+        for stream, error in ((self.proc.stdout, False), (self.proc.stderr, True)):
+            reader = threading.Thread(target=self._drain, args=(stream, error), name="gaf-git-pipe", daemon=True)
+            reader.start()
+            self.readers.append(reader)
+
+    def _drain(self, stream, error):
+        while not self.stopped.is_set():
+            try:
+                block = stream.read(GIT_CHUNK)
+            except Exception as exc:               # 이 실이 말없이 죽으면 끝 표시를 기다리다 시간 넘김이 된다
+                block = type(exc).__name__
+            while not self.stopped.is_set():
+                try:
+                    self.chunks.put((error, block), timeout=0.05)
+                    break
+                except queue.Full:
+                    continue
+            if not block or isinstance(block, str):
+                return
+
+    def read(self, take, measure):
+        """NUL 까지 모아 한 줄씩 넘긴다. 시한과 사건의 git 시간 모두 큐 · 끝 코드에서 기다린 시간의 합이다."""
+        waited = 0.0
+
+        def wait(call):
+            nonlocal waited
+            remaining = max(0, GIT_TIMEOUT - waited)
+            tick = time.monotonic()
+            try:
+                return call(timeout=remaining)
+            finally:
+                spent = time.monotonic() - tick
+                waited += spent
+                measure.seconds += spent
+
+        pending = bytearray()
+        said = bytearray()
+        open_pipes = 2
+        while open_pipes:
+            error, block = wait(self.chunks.get)
+            if isinstance(block, str):
+                return block
+            if not block:
+                open_pipes -= 1
+            elif error:
+                said.extend(block[:4096 - len(said)])
+            else:
+                start = 0
+                while (end := block.find(b"\0", start)) >= 0:
+                    if pending:
+                        pending.extend(block[:end])
+                        take(bytes(pending))
+                        pending.clear()
+                    else:
+                        take(block[start:end])
+                    start = end + 1
+                pending.extend(block[start:])
+                if len(pending) > 1024 * 1024:     # NUL 이 아예 없는 깨진 출력도 통째로 쥐지 않는다
+                    return "git 출력에서 경로의 끝을 찾지 못했다"
+        code = wait(self.proc.wait)
+        if code:
+            lines = said.decode("utf-8", "replace").strip().splitlines()
+            return f"종료 코드 {code}" + (f" — {_brief(lines[0], 160)}" if lines else "")
+        return "git 출력이 잘렸다" if pending else ""
+
+    def _close_job(self, measure):
+        """1.40.0: 닫기를 거절당해도 읽은 결과는 그대로 둔다. 배정 실패가 앞서 있으면 두 까닭을 함께 남긴다."""
+        try:
+            closed = self.kernel.CloseHandle(self.job)
+        except Exception:
+            closed = False
+        self.job = None
+        if not closed:
+            measure.job_error = (measure.job_error + " · " if measure.job_error else "") + "Job 손잡이를 닫지 못했다"
+
+    def close(self, failed: bool, measure: _GitMeasure) -> bool:
+        """실패하면 출력 관을 물려받은 손자까지 끝낸다. 끄기를 거절당해도 회수를 끝없이 기다리지 않는다."""
+        self.stopped.set()
+        proc = self.proc
+        # 1.40.0: Windows 에서 Job 없이 자식만 끝냈으면 손자가 남았는지 모른다.
+        known = not (os.name == "nt" and failed and proc is not None and self.job is None)
+        until = time.monotonic() + GIT_END_WAIT
+        if self.job is not None:
+            try:
+                if failed and proc is not None:
+                    locks._job_api(self.kernel)
+                    locks._terminate_job(self.kernel, self.job)
+                    known = locks._wait_empty(self.kernel, self.job, max(0, until - time.monotonic()))
+            except Exception:
+                known = False
+            finally:
+                self._close_job(measure)                 # 끝 코드 0 이어도 남은 손자가 있으면 함께 끝난다
+        if proc is None:
+            return known
+        if proc.returncode is None:
+            with contextlib.suppress(Exception):
+                proc.kill()                              # 번호로 끄지 않는다
+            try:
+                proc.wait(timeout=max(0, until - time.monotonic()))
+            except Exception:
+                known = False
+        # 1.40.0: 읽기 취소가 거절된 관을 여기서 닫으면 손자가 놓을 때까지 막힌다. 그 관만 데몬 실에 둔다.
+        for index, stream in enumerate((proc.stdout, proc.stderr)):
+            reader = self.readers[index] if index < len(self.readers) else None
+            if reader is not None:
+                reader.join(timeout=0.2)
+                if os.name == "nt" and reader.is_alive():
+                    try:
+                        import ctypes
+                        import msvcrt
+                        handle = ctypes.c_void_p(msvcrt.get_osfhandle(stream.fileno()))
+                        cancelled = ctypes.WinDLL("kernel32").CancelIoEx(handle, None)
+                    except Exception:
+                        cancelled = False
+                    if not cancelled:
+                        known = False
+                        continue
+                    reader.join(timeout=0.2)
+                    if reader.is_alive():
+                        known = False
+                        continue
+            with contextlib.suppress(Exception):
+                stream.close()
+        if os.name == "nt" and hasattr(proc, "_handle"):
+            with contextlib.suppress(Exception):
+                proc._handle.Close()
+                if proc.returncode is None:              # 닫은 손잡이로 Popen.__del__ 이 다시 묻지 않게 한다
+                    proc._child_created = False
+        return known
 
 
-def _status_pairs(root: Path):
-    """git_state 가 읽는 (경로, 두 글자)들 · 못 읽으면 None. 날 출력을 하나씩 푼다(_status_entries). git_status 를 가짜로 바꿔 낀
-    시험(가짜 상태 사전)은 그것을 그대로 받는다 — 판정 시험이 그 자리를 쓴다."""
-    if git_status is not _GIT_STATUS:
-        status = git_status(root)
-        return None if status is None else status.items()
-    raw = _git_status_raw(root)
-    return None if raw is None else _status_entries(raw)
+def _git_stream(root: Path, args, take, measure: _GitMeasure) -> str:
+    """1.40.0: 시작 · 읽기 · 회수 중 어느 곳이 실패해도 그 사본만 「못 읽음」으로 돌린다."""
+    child = _GitChild()
+    measure.reads += 1
+    why = "git 을 읽지 못했다"
+    try:
+        child.start(root, args, measure)
+        why = child.read(take, measure)
+    except (queue.Empty, subprocess.TimeoutExpired):
+        why = f"{GIT_TIMEOUT}초 안에 끝나지 않았다"
+    except FileNotFoundError:
+        why = "git 을 찾지 못했다" if child.proc is None else "FileNotFoundError"
+    except Exception as exc:
+        why = type(exc).__name__
+    finally:
+        try:
+            closed = child.close(bool(why), measure)
+        except Exception:
+            closed = False
+    if not closed:
+        return (why + " — " if why else "") + "끝났는지 모름"
+    return why
 
 
-def _status_entries(raw: bytes):
-    """`git status --porcelain=v1 -z` 출력 → (경로, 두 글자)를 하나씩(1.28.4 — 출력 전체를 글 하나 · 목록 하나로 펼치지 않는다:
-    CTC 의 17만 줄에서 그 둘만 한때 100MB 를 넘었다). 이름 바꾸기 · 복사는 옛 경로가 한 칸 더 온다."""
-    start, size, skip = 0, len(raw), False
-    while start < size:
-        end = raw.find(b"\0", start)
-        if end < 0:
-            end = size
-        entry, start = raw[start:end], end + 1
-        if skip:
-            skip = False
-            continue
-        if len(entry) < 4:
-            continue
-        text = entry.decode("utf-8", "replace")
-        code, path = text[:2], text[3:]
-        skip = code[0] in "RC"
-        yield path, code
+_git_why = threading.local()       # 이 스레드의 마지막 git_status 가 None 인 까닭(저장소가 아니면 빈 글)
+
+
+def git_status(root: Path) -> GitState | None:
+    """{경로: 상태 두 글자}처럼 읽는 사본 · 파일 지문은 재지 않는다. 저장소가 아니거나 못 읽으면 None."""
+    _git_why.text = ""
+    if not (root / ".git").exists():
+        return None
+    state = _read_git(root, signatures=False)
+    _git_why.text = state.failed
+    return None if state.failed else state
 
 
 _GIT_STATUS = git_status
 
 
-def _git_status_raw(root: Path) -> bytes | None:
-    """git status 의 날 출력 · git 이 없거나 저장소 뿌리가 아니면 None(못 읽은 까닭은 `_git_why.text`)."""
-    _git_why.text = ""
-    if not (root / ".git").exists():
-        return None
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    try:
-        # 읽기만 한다: 색인을 새로 고쳐 쓰지 않고(--no-optional-locks — 세션이 치는 git 과 잠금을 다투지 않는다) 저장소 설정의
-        # fsmonitor 명령을 돌리지 않는다(11-13 — 설정이 있으면 status 가 그 명령을 돌린다).
-        done = subprocess.run(["git", "--no-optional-locks", "-c", "core.quotepath=off", "-c", "core.fsmonitor=false",
-                               "status", "--porcelain=v1", "-z", "--untracked-files=all"],
-                              cwd=str(root), capture_output=True, timeout=20, creationflags=flags)
-    except subprocess.TimeoutExpired:
-        _git_why.text = "20초 안에 끝나지 않았다"
-        return None
-    except FileNotFoundError:
-        _git_why.text = "git 을 찾지 못했다"
-        return None
-    except (OSError, subprocess.SubprocessError) as exc:
-        _git_why.text = type(exc).__name__
-        return None
-    if done.returncode != 0:
-        said = (done.stderr or b"").decode("utf-8", "replace").strip().splitlines()
-        _git_why.text = f"종료 코드 {done.returncode}" + (f" — {_brief(said[0], 160)}" if said else "")
-        return None
-    return done.stdout or b""
+def _program_notes(old: str) -> str:
+    """1.40.0: 여러 판을 건너 올려도 총괄에게 지금 판을 먼저 보이고, 옛 판에서 거둔 청은 보내지 않는다."""
+    notes = release_notes.between(old, __version__)
+    # between 이 분량에 맞춰 남긴 절은 옛 판부터다. 마지막의 지금 판만 글 그대로 앞으로 옮긴다.
+    start = notes.rfind(f"\n\n## {__version__}\n")
+    if start >= 0:
+        notes = notes[start + 2:] + "\n\n" + notes[:start]
+    return "\n".join(line.partition(" 넣지 못하면 화면과 총괄에게 한 번 알린다")[0]
+                     if line.startswith("- 역할의 임시물 자리 ") else line
+                     for line in notes.splitlines() if "git 이 모르는 파일이 N개" not in line)
 
 
 def _action_word(kind: str) -> str:
@@ -1188,41 +1351,35 @@ def _split_path(path: str) -> tuple[str, str]:
     return (path[:cut], path[cut + 1:]) if cut >= 0 else ("", path)
 
 
-class _SigView:
-    """GitState 의 (수정 시각 · 크기) — 읽기만 하는 {경로: (st_mtime_ns, st_size)} 처럼 읽힌다."""
+class _SigView(Mapping):
+    """GitState 의 (수정 시각 · 크기). 1.40.0: work 안은 지문을 못 잰 경로도 None 으로 남긴다."""
 
-    __slots__ = ("_state",)
+    __slots__ = ("_state", "_include_missing")
 
-    def __init__(self, state: "GitState"):
+    def __init__(self, state: "GitState", *, include_missing=False):
         self._state = state
+        self._include_missing = include_missing
 
     def __getitem__(self, path):
         value = self._state._value(path)
-        if value is None or not value & _HAS_SIG:
+        if value is None or not (self._include_missing or value & _HAS_SIG):
             raise KeyError(path)
+        if not value & _HAS_SIG:
+            return None
         odd = self._state._odd
         return odd[path] if odd and path in odd else _unpack_sig(value)
 
-    def get(self, path, default=None):
-        try:
-            return self[path]
-        except KeyError:
-            return default
-
     def __contains__(self, path) -> bool:
         value = self._state._value(path)
-        return value is not None and bool(value & _HAS_SIG)
+        return value is not None and (self._include_missing or bool(value & _HAS_SIG))
 
     def __iter__(self):
         for path, value in self._state._rows():
-            if value & _HAS_SIG:
+            if self._include_missing or value & _HAS_SIG:
                 yield path
 
     def __len__(self) -> int:
-        return self._state._signed
-
-    def __bool__(self) -> bool:
-        return self._state._signed > 0
+        return len(self._state) if self._include_missing else self._state._signed
 
 
 def _unpack_sig(value: int) -> tuple[int, int]:
@@ -1242,7 +1399,7 @@ class GitState:
     폴더마다 한 번만 쥐고 이름마다 (두 글자 · 수정 시각 · 크기)를 정수 하나로 묶는다 — 미추적 파일 17만 개(폴더 863개 · 한글 경로라
     글자마다 2바이트)의 사본 하나가 81MB → 22MB(같은 입력 실측). 쥐는 값 · 판정은 그대로다(stat 을 빼지 않는다)."""
 
-    __slots__ = ("_dirs", "_len", "_signed", "_odd", "failed", "seq", "known", "untracked", "untracked_top", "work_denied",
+    __slots__ = ("_dirs", "_len", "_signed", "_odd", "failed", "seq", "known", "untracked", "measure", "work_measure", "work_denied",
                  "work_why", "__weakref__")
 
     def __init__(self, status=None):
@@ -1252,8 +1409,9 @@ class GitState:
         self.failed, self.seq, self.known = "", None, {}
         self.work_denied = None                  # 1.38.0 R2-1: 일 앞 team/*/work/ 의 늘 막는 곳(_work_denied) — 일 앞 상태에만
         self.work_why = ""                       # 1.38.0 R3-1: 일 앞에 그것을 git 에게 못 물은 까닭
-        self.untracked = 0                       # 미추적(??) 줄의 수 — 많으면 화면에 알린다(1.28.4)
-        self.untracked_top: list[tuple[str, int]] = []      # 미추적 줄이 많은 곳(경로 앞 세 마디 · 수) — 알릴 때만 센다
+        self.untracked = 0                       # 1.40.0: 미추적(??) 수는 사건에만 남긴다
+        self.measure = _GitMeasure()
+        self.work_measure = _GitMeasure()        # work 안은 따로 물으니 상태 줄과 섞지 않는다
         for path, code in (status or {}).items():
             self._put(path, code, None)
 
@@ -1278,20 +1436,9 @@ class GitState:
             self._signed -= 1
         if value & _HAS_SIG:
             self._signed += 1
-        if code == "??" and (old is None or _CODE_LIST[old & 0xFF] != "??"):
+        if code == "??":                         # 1.40.0: 다른 바이트가 같은 대체 글자로 풀려도 받은 줄마다 센다
             self.untracked += 1
         names[name] = value
-
-    def count_untracked_top(self, limit: int = 3, depth: int = 3) -> list[tuple[str, int]]:
-        """미추적 줄이 많은 곳 — 경로 앞 depth 마디마다 센 수의 큰 차례(알림에 싣는다). 다른 스레드에서 돈다."""
-        counts: dict[str, int] = {}
-        untracked = _CODE_IDS.get("??")
-        for folder, names in self._dirs.items():
-            hits = sum(1 for value in names.values() if value & 0xFF == untracked)
-            if hits:
-                head = "/".join(folder.split("/")[:depth]) or "(맨 위)"
-                counts[head] = counts.get(head, 0) + hits
-        return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:limit]
 
     def _value(self, path) -> int | None:
         if not isinstance(path, str) or not path:
@@ -1406,38 +1553,70 @@ WORK_DENY_SPECS = (tuple(":(glob,icase)" + WORK_IGNORE + spec for glob in scope.
 _work_why = threading.local()       # 이 스레드의 마지막 _work_denied_changes 가 견주지 못한 까닭(R3-1 — 지휘자가 사건 · 알림으로 남긴다)
 
 
-def _work_denied(root: Path) -> tuple[dict[str, tuple[int, int] | None] | None, str]:
-    """team/*/work/ 아래 git 이 모르는 늘 막는 곳(scope.ALWAYS_DENY)의 파일 → ({뿌리 기준 경로: (수정 시각 ns · 크기) · 못 읽으면 None}, "")
-    · 못 물으면 (None, 까닭). git 을 부르는 꼴은 git 상태(_git_status_raw)와 같다(읽기만 · 창 없음 · 20초). 지문은 git 상태가 미추적
-    파일에 쓰는 것과 같은 길(os.stat — 정션 · 링크 아래도 같게)로 잰다. 경로는 끝의 「/」 를 뗀다 — git 은 다른 저장소 폴더를 「…/nest/」로
-    내는데 1.37.0 의 「범위 밖」 은 뗀 철자(_outside_changes 의 rstrip)였다(R4-1). 다른 스레드에서 돈다(_git_before · _outside_changes)."""
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    try:
-        done = subprocess.run(["git", "--no-optional-locks", "-c", "core.quotepath=off", "-c", "core.fsmonitor=false",
-                               "ls-files", "--others", "--exclude-standard", "-x", WORK_LIFT, "-z", "--", *WORK_DENY_SPECS],
-                              cwd=str(root), capture_output=True, timeout=20, creationflags=flags)
-    except subprocess.TimeoutExpired:
-        return None, "20초 안에 끝나지 않았다"
-    except FileNotFoundError:
-        return None, "git 을 찾지 못했다"
-    except (OSError, subprocess.SubprocessError) as exc:
-        return None, type(exc).__name__
-    if done.returncode != 0:
-        said = (done.stderr or b"").decode("utf-8", "replace").strip().splitlines()
-        return None, f"종료 코드 {done.returncode}" + (f" — {_brief(said[0], 160)}" if said else "")
-    found: dict[str, tuple[int, int] | None] = {}
+def _read_git(root: Path, *, work=False, signatures=True, status=None) -> GitState:
+    """1.40.0: 두 명령 모두 한 줄을 풀자마자 사본에 묶는다. 실패하면 지문을 포함한 사본 전부를 버린다."""
+    state = GitState()
+    measure = state.measure
     base = os.fspath(root)
-    for item in (done.stdout or b"").split(b"\0"):
-        path = item.decode("utf-8", "replace").rstrip("/")
-        if not path or not any(scope.glob_match(path, glob) for glob in scope.ALWAYS_DENY):
-            continue
-        try:
-            info = os.stat(os.path.join(base, path))
-        except (OSError, ValueError):
-            found[path] = None
-            continue
-        found[path] = (info.st_mtime_ns, info.st_size)
-    return found, ""
+    old_name = broken = False
+
+    def put(path, code):
+        sig = None
+        if signatures:
+            # 1.28.4: Path 를 만들지 않고 바로 stat 한다. 못 읽은 경로도 두 글자는 남긴다.
+            tick = time.monotonic()
+            try:
+                info = os.stat(os.path.join(base, path))
+                sig = info.st_mtime_ns, info.st_size
+            except (OSError, ValueError):
+                pass
+            measure.stat_seconds += time.monotonic() - tick
+        state._put(path, code, sig)
+
+    def take(entry):
+        nonlocal old_name, broken
+        if not entry:
+            broken = True
+        elif old_name:
+            old_name = False                      # 이름 바꾸기 · 복사의 둘째 이름은 옛 경로다
+        elif work:
+            measure.lines += 1                     # ls-files --others 가 낸 줄은 늘 막는 꼴과 다시 맞춰 보기 전에 센다
+            # 1.38.0 R4-1: 다른 저장소 폴더의 끝 「/」 는 떼고, 늘 막는 꼴에 다시 맞춰 본다.
+            path = entry.decode("utf-8", "replace").rstrip("/")
+            if path and any(scope.glob_match(path, glob) for glob in scope.ALWAYS_DENY):
+                put(path, "??")
+        elif len(entry) < 4 or entry[2] != 32:
+            broken = True
+        else:
+            measure.lines += 1
+            code = entry[:2].decode("ascii", "replace")
+            old_name = "R" in code or "C" in code
+            put(entry[3:].decode("utf-8", "replace"), code)
+
+    if status is not None:                        # 판정 시험의 가짜 상태 사전
+        measure.reads = 1
+        for path, code in status.items():
+            put(path, code)
+        measure.lines = len(status)
+        why = ""
+    else:
+        args = (["ls-files", "--others", "--exclude-standard", "-x", WORK_LIFT, "-z", "--", *WORK_DENY_SPECS] if work else
+                ["status", "--porcelain=v1", "-z", "--untracked-files=all"])
+        why = _git_stream(root, args, take, measure)
+    measure.untracked = measure.lines if work else state.untracked
+    if why or broken or old_name:
+        state = GitState()
+        state.failed = why or "git 출력이 잘렸거나 꼴이 맞지 않는다"
+        state.measure = measure
+    return state
+
+
+def _work_denied(root: Path, total: _GitMeasure | None = None) -> tuple[_SigView | None, str]:
+    """team/*/work/ 아래 git 이 모르는 늘 막는 곳의 {경로: 지문 또는 None} · 못 물으면 (None, 까닭)."""
+    state = _read_git(root, work=True)
+    if total is not None:
+        total.add(state.measure)
+    return (None, state.failed) if state.failed else (_SigView(state, include_missing=True), "")
 
 
 def _work_denied_changes(root: Path, before, seen: set[str]) -> list[str]:
@@ -1451,12 +1630,13 @@ def _work_denied_changes(root: Path, before, seen: set[str]) -> list[str]:
     if start is None:
         _work_why.text = ("일 앞에 " + before.work_why) if getattr(before, "work_why", "") else ""
         return []
-    now, why = _work_denied(root)
+    now, why = _work_denied(root, before.work_measure)
     if now is None:
         _work_why.text = why
         return []
     found = []
-    for path in sorted(set(start) | set(now)):
+    # 1.40.0: 두 사본의 모든 경로를 다시 모으지 않는다. 없던 경로(False)와 지문만 못 잰 경로(None)를 가른다.
+    for path in itertools.chain(start, (path for path in now if path not in start)):
         old, new = start.get(path, False), now.get(path, False)
         if old == new:
             continue
@@ -1467,6 +1647,7 @@ def _work_denied_changes(root: Path, before, seen: set[str]) -> list[str]:
         code = None if new is False else "??" if old is False else " M"
         if not _own_write(root, before, code, path):
             found.append(path)
+    found.sort()
     return found
 
 
@@ -1480,33 +1661,21 @@ def _git_before(root: Path) -> GitState | None:
     if isinstance(state, GitState) and not state.failed:
         # 1.38.0 R3-1: git 이 가린 work 안의 늘 막는 곳(일 뒤 _outside_changes 가 견준다) — 못 물으면 None 과 까닭. R4-2: git 상태를 읽은
         # 뒤에만 묻는다 — 못 읽은 일은 어차피 「못 봄」이고, git 이 느릴 때 20초를 두 번 기다리지 않는다
-        denied, denied_why = _work_denied(root)
+        denied, denied_why = _work_denied(root, state.work_measure)
         state.seq, state.known, state.work_denied, state.work_why = seq, known, denied, denied_why
-        if state.untracked >= UNTRACKED_NOTICE:
-            state.untracked_top = state.count_untracked_top()      # 알릴 때만 센다(루프 밖에서)
     return state
 
 
 def git_state(root: Path) -> GitState | None:
+    """1.40.0: 저장소가 아니면 None · 못 읽으면 빈 사본과 까닭(K8)."""
     _git_why.text = ""
-    pairs = _status_pairs(root)
-    if pairs is None:
-        why = getattr(_git_why, "text", "")
-        if not why:
-            return None
-        state = GitState()                          # 12-03 전수 조사 K8: 못 읽음을 「git 없음」과 가른다
-        state.failed = why
-        return state
-    state = GitState()                            # 지휘자 쓰기 차례 · 상태는 일 앞 상태만 곁들인다(_git_before)
-    base = os.fspath(root)
-    for path, code in pairs:
-        try:
-            # 1.28.4: Path 를 만들지 않고 바로 stat 한다(17만 번 — 같은 값 · 약 3분의 1 빠르다 · 실측)
-            info = os.stat(os.path.join(base, path))
-        except (OSError, ValueError):
-            state._put(path, code, None)
-            continue
-        state._put(path, code, (info.st_mtime_ns, info.st_size))
+    if git_status is not _GIT_STATUS:             # 옛 판정 시험은 git_status 자리에 사전을 돌려주는 함수를 넣는다
+        status = git_status(root)
+        return None if status is None else _read_git(root, status=status)
+    if not (root / ".git").exists():
+        return None
+    state = _read_git(root)
+    _git_why.text = state.failed
     return state
 
 
@@ -1522,6 +1691,8 @@ def _read_after(root: Path, before, why: str, cached):
     if why:
         return cached, None, why
     after = git_state(root)
+    if isinstance(before, GitState) and isinstance(after, GitState):
+        before.measure.add(after.measure)          # 1.40.0: 못 읽은 때도 한 번 · 앞서 읽은 것으로만 견주면 더하지 않는다
     reason = getattr(after, "failed", "") if after is not None else "git 저장소를 찾지 못했다"
     if reason:
         return cached, None, reason
@@ -1926,9 +2097,6 @@ class Conductor(rea_host.ReaHost):
         self._blocked_pending: dict[str, dict] = {}  # 일 id → 총괄에게 간 결과 회신 · 막힌 까닭 · 사람 카드. 다시 켜도 잇는다.
         self._followthrough_pending: dict[str, str] = {}  # 알림 글 id → 문장. 아래 기록은 이 프로세스에만 둔다.
         self._followthrough_seen: deque[str] = deque(maxlen=20)
-        self._untracked_told = False                 # 미추적 파일이 많다고 이 실행에서 총괄에게 알렸나(1.28.4 — 일마다 다시 보내지 않는다)
-        self._work_hidden = False                    # 1.38.0 R2-3: git 이 역할의 work 를 가리는가(켤 때 한 번 정한다 — 알림 글을 고른다)
-        self._work_ignore_failed: str | None = None  # 1.38.0 R2-3: .gitignore 에 work 줄을 넣지 못해 알린 까닭(같은 까닭은 다시 알리지 않는다)
         self._work_ask_told: set[str] = set()       # 1.38.0 R3-1: work 안의 늘 막는 곳을 git 에게 못 물어 사건으로 남긴 까닭(실행마다 한 번)
         self._followthrough_at: float | None = None
         self._followthrough_n = 0
@@ -1973,6 +2141,8 @@ class Conductor(rea_host.ReaHost):
         self._letter_chat: dict[str, int] = {}
         self._quiet_letters: set[str] = set()        # 지휘자가 사람의 답 뒤에 붙여 보낸 결과 글(say human_word=False) — 화면의 「기다리는 내 글」에서 뺀다
         self._titles: dict[str, str] = {}
+        # 1.40.0: 줄에 되돌아간 일도 번호로 이어 센다. 사본은 쥐지 않는다. 지난 실행을 복구할 때는 값이 없다.
+        self._git_measures: dict[str, tuple[_GitMeasure, _GitMeasure]] | None = None
         self._role_errors: dict[str, str] = {}
         # 역할마다 「적은 그대로의 write」와 닫은 프로젝트 밖 글롭(gaf/outside.py — 이 PC 에서 승인한 폴더 안의 것만 적용한다 · 1.13.0)
         self._outside: dict[str, dict] = {}
@@ -2075,6 +2245,9 @@ class Conductor(rea_host.ReaHost):
         self._hooks_digest = hooks.digest(self._hooks, self.config.checks, self.config.reviews)
         self._refresh_hooks_trust()
         previous = self.store.read_state() or {}
+        # 1.40.0: 같은 지휘자를 다시 켤 때 기억에 남은 옛 알림도 거둔다. state.json 의 알림은 키가 없어도
+        # 되살리지 않는다 — 켜기 끝의 _write_state 가 지금 알림으로 바꾼다(일 · 사건 기록은 그대로 둔다).
+        self._clear_notice(OLD_UNTRACKED)
         counters = previous.get("counters") if isinstance(previous.get("counters"), dict) else {}
         number = counters.get("decision", 0)
         self._decision_n = number if type(number) is int and number >= 0 else 0
@@ -2106,6 +2279,9 @@ class Conductor(rea_host.ReaHost):
                 letter = idle_slots.get("letter")
                 self._idle_slots_letter = letter if isinstance(letter, str) else None
             self._lead_memo = _kept_texts(previous.get("lead_memo"), self._lead_memo)
+            # 1.40.0: 글 번호가 없는 옛 work 실패 메모만 뺀다. 줄을 넣었을 때의 글은 그대로 전한다.
+            self._lead_memo = [text for text in self._lead_memo
+                               if not text.startswith(f"뿌리 .gitignore 에 {WORK_IGNORE} 줄을 넣지 못했어요(")]
             self._lost_actions = _kept_texts(previous.get("lost_actions"), self._lost_actions)
             self._restore_compactions(previous.get("compactions"))
             self._restore_role_hints(previous.get("role_hints"))
@@ -2157,12 +2333,12 @@ class Conductor(rea_host.ReaHost):
         self.store.emit("conductor.started", pid=os.getpid(), run=self._run_id, version=__version__,
                         argv=[str(arg)[:300] for arg in sys.argv[:16]], parent=_parent_process(),
                         previous=_previous_run(previous.get("run")))
-        failed = previous.get("gitignore_failed")
-        self._work_ignore_failed = failed if isinstance(failed, str) and failed else None
         self._ignore_work()                      # 1.38.0: 첫 일의 git 읽기(_handle 의 _git_before)보다 먼저 — 일은 _recover 부터 줄에 든다
-        self._work_hidden = await asyncio.to_thread(self._work_hidden_now)
         self._check_engines()
+        self._git_measures = None
         self._recover()
+        # 1.40.0: 누계는 메모리에만 둔다. 다시 켜서 이어 가는 일도 앞 실행에서 거절된 시도의 값은 없다.
+        self._git_measures = {}
         self._recover_blocked()
         self._wiki_recover()
         self._program_updated(previous)
@@ -2728,7 +2904,7 @@ class Conductor(rea_host.ReaHost):
                 self.store.emit("error", message=f"점검 실패: {type(exc).__name__}: {exc}")
 
     def _recover(self) -> None:
-        """지난 실행의 뒷정리(설계 §6.6): 돌던 일은 중단으로, 확인 안 된 글은 다시 줄에."""
+        """돌던 일은 중단으로, 확인 안 된 글은 다시 줄에(설계 §6.6)."""
         assert self.post is not None
         pending = self.post.pending()
         self._team_queues.clear()
@@ -2754,6 +2930,10 @@ class Conductor(rea_host.ReaHost):
                 if record.get("from") != NOTICE or record.get("role") != WIKI_ROLE:
                     interrupted.append(record)
         for letter in pending:
+            # 1.40.0: 옛 판의 미추적 알림은 다시 줄에 넣지 않는다. 사람이 쓴 글 · 이미 끝난 글은 그대로 둔다.
+            if letter.sender == NOTICE and not letter.human and letter.ref == OLD_UNTRACKED:
+                self.post.fail(letter.id, "미추적 파일 수 알림을 거뒀다")
+                continue
             if letter.kind == "review":
                 self.post.fail(letter.id, "지휘자가 다시 떴다")
                 continue
@@ -9447,7 +9627,13 @@ class Conductor(rea_host.ReaHost):
         before = None
         if record is not None:
             before = await asyncio.to_thread(_git_before, self.paths.root)     # 지휘자 쓰기 기록의 일 앞 상태까지(K2)
-            self._untracked_notice(before)
+            if isinstance(before, GitState) and self._git_measures is not None:
+                # 1.40.0: 멈춤을 보기 전에 담는다. 거절돼 같은 일이 다시 시작되면 앞 시도의 셈만 새 사본에 보탠다.
+                earlier = self._git_measures.get(record["id"])
+                if earlier is not None:
+                    before.measure.add(earlier[0])
+                    before.work_measure.add(earlier[1])
+                self._git_measures[record["id"]] = before.measure, before.work_measure
             if w.stop_requested or self._closing:
                 self._give_up(w, letter, record, "멈췄다")
                 return
@@ -10016,35 +10202,10 @@ class Conductor(rea_host.ReaHost):
             self._talk(w, "system", text=f"지휘자: 압축이 잦아요(4시간 안 {count}번). {told}")
         self._touch()
 
-    def _untracked_notice(self, before) -> None:
-        """1.28.4: 작업 폴더에 미추적 파일이 UNTRACKED_NOTICE 를 넘으면 화면 알림을 세우고 총괄에게 한 번 알린다 · 줄면 거둔다."""
-        if not isinstance(before, GitState) or before.failed:
-            return
-        count = before.untracked
-        if count < UNTRACKED_NOTICE:
-            if self._untracked_told or any(item["key"] == UNTRACKED_KEY for item in self._notices):
-                self._clear_notice(UNTRACKED_KEY)
-                self._untracked_told = False
-            return
-        where = " · ".join(f"{folder} {hits:,}" for folder, hits in before.untracked_top)
-        # 1.38.0: 사람 손(.gitignore)만 가리키지 않는다 — 역할의 임시물은 제 work(지휘자가 켤 때 .gitignore 에 더한다)로
-        text = (f"작업 폴더에 git 이 모르는 파일이 {count:,}개라 지휘자가 일마다 앞뒤로 모두 훑어 셈이 느리고 메모리를 써요. "
-                f"{UNTRACKED_HOW if self._work_hidden else UNTRACKED_PLAIN}" + (f"(많은 곳: {where})" if where else ""))
-        self._notice(UNTRACKED_KEY, "warn", text)
-        if not self._untracked_told:
-            # 1.28.4 검수 ③: 총괄이 꺼져 있으면 글이 가지 않는다(_lead_notice 가 아무것도 하지 않는다) — 알렸다고 적지 않고 켜진 뒤의
-            # 일에서 알린다. 총괄이 프로젝트 밖이면(우편함으로 간다) 알린 것이다 — 일마다 우편함에 다시 쌓지 않는다
-            lead = self._lead()
-            if lead is not None and lead.role.off:
-                return
-            self._untracked_told = True
-            self._lead_notice(text + (". " + UNTRACKED_LEAD if self._work_hidden else ""), ref=UNTRACKED_KEY)
-
     def _ignore_work(self) -> bool:
         """1.38.0: 뿌리 .gitignore 의 맨 앞에 역할의 임시물 자리(team/*/work/)를 넣는다 → 넣었는가. 켤 때 한 번 · git 저장소일 때만(.git 이
         있을 때 — _git_before 와 같은 판정) · 사람이 정한 줄(wiki_setup.human_work_line — 주석 · ! 줄 포함)이 있으면 그대로.
-        넣었을 때만 사건 · 화면 줄 · 총괄에게 한 번(_work_tell). 넣지 못하면(밖을 가리키는 링크 · 읽기 · 쓰기 실패) 켜기를 막지 않고 사건 ·
-        화면 줄 · 총괄에게 한 번 알린다 — 같은 까닭이면 다시 켜도 되풀이하지 않는다(state.json 의 gitignore_failed · R2-3). 지휘자의
+        넣었을 때만 사건 · 화면 줄 · 총괄에게 한 번(_work_tell). 1.40.0: 넣지 못하면 사건만 남기고 다음에 켤 때 다시 해 본다. 지휘자의
         쓰기(note_written)라 같은 때 돌던 일의 「범위 밖」에 잡히지 않는다(12-03 전수 조사 K2). work 폴더를 만들거나 파일을 옮기 · 지우지 않는다."""
         from .wiki_setup import ignore_work
 
@@ -10053,16 +10214,10 @@ class Conductor(rea_host.ReaHost):
         try:
             added = ignore_work(self.paths)
         except (OSError, ValueError, RuntimeError) as exc:     # RuntimeError: 링크가 돌고 도는 .gitignore(resolve)
-            # 임시 파일 이름의 프로세스 번호는 떼어 낸다 — 다시 켤 때마다 까닭이 달라 보여 알림이 되풀이되지 않게
+            # 사건에 남기는 까닭에서 임시 파일 이름의 프로세스 번호는 떼어 낸다
             reason = re.sub(r"\.gitignore\.gaf-\d+\.tmp", ".gitignore.gaf-<번호>.tmp", str(exc))[:300] or type(exc).__name__
             self.store.emit("gitignore.failed", line=WORK_IGNORE, reason=reason)
-            if self._work_ignore_failed != reason:
-                self._work_ignore_failed = reason
-                self._work_tell(f"뿌리 .gitignore 에 {WORK_IGNORE} 줄을 넣지 못했어요({reason}). 역할의 임시물 자리(team/<역할>/work/)가 "
-                                "git 에 그대로 보여 지휘자가 일마다 앞뒤로 함께 훑어요. 사람이 .gitignore 를 고쳐 그 줄을 넣어야 해요"
-                                "(역할은 .gitignore 를 고치지 않아요)")
             return False
-        self._work_ignore_failed = None
         if not added:
             return False
         self.store.emit("gitignore.added", line=WORK_IGNORE)
@@ -10081,25 +10236,6 @@ class Conductor(rea_host.ReaHost):
             self._inbox(NOTICE, NOTICE_HEAD + text, kind="message", ref=ref)
         else:
             self._lead_memo.append(text)
-
-    def _work_hidden_now(self) -> bool:
-        """git 이 역할의 work 를 실제로 가리는가 — 켤 때 한 번(R2-3). 지금 역할(없으면 총괄 이름)마다 team/<이름>/work/ 아래 가상의 파일을
-        git check-ignore 로 묻는다. 모두 가려져 있어야 참 · git 이 아니거나 못 부르면 거짓. 다른 스레드에서 돈다."""
-        if not (self.paths.root / ".git").exists():
-            return False
-        names = sorted(self.roles) or [self.config.lead_role]
-        probes = [f"team/{name}/work/gaf-probe" for name in names]
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        try:
-            done = subprocess.run(["git", "--no-optional-locks", "-c", "core.quotepath=off", "check-ignore", "-z", "--stdin"],
-                                  input="".join(probe + "\0" for probe in probes).encode("utf-8"),
-                                  cwd=str(self.paths.root), capture_output=True, timeout=20, creationflags=flags)
-        except (OSError, subprocess.SubprocessError):
-            return False
-        if done.returncode != 0:
-            return False
-        told = {item.decode("utf-8", "replace") for item in done.stdout.split(b"\0") if item}
-        return told >= set(probes)
 
     def _lead_notice(self, text: str, *, ref: str, to: str | None = None):
         body = NOTICE_HEAD + text
@@ -10322,6 +10458,8 @@ class Conductor(rea_host.ReaHost):
         self.store.emit("lead.followthrough", role=w.name, data={"sentence": sentence, "letter": reminder.id})
 
     def _program_updated(self, previous) -> None:
+        # 1.40.0: 받지 않은 옛 판 안내는 _recover 가 먼저 줄에 넣고, 뒤따르는 새 판 안내가 옛 요청을 거둔다.
+        # 두 글 사이에 총괄이 옛 요청대로 움직일 수 있다.
         old = previous.get("program_version")
         if not previous or old == __version__:
             return
@@ -10331,7 +10469,7 @@ class Conductor(rea_host.ReaHost):
             text = (f"프로그램이 {label} → {__version__} 로 내려갔다 — {label} 에서 생긴 기능은 없다. "
                     "쓰던 도구가 없으면 사람에게 알린다.")
         else:
-            notes = release_notes.between(old or "1.23.1", __version__)
+            notes = _program_notes(old or "1.23.1")
             text = (f"프로그램이 {label} → {__version__} 로 올랐다(사람이 올렸다). 바뀐 것:\n{notes}\n"
                     "— 읽고 지금 하는 일에 걸리는 것만 챙긴다. 사람에게 따로 알리지 않아도 된다(사람은 화면에서 본다). "
                     "맡겨 둔 일 · 줄에 선 일은 그대로 이어 간다.")
@@ -13386,8 +13524,7 @@ class Conductor(rea_host.ReaHost):
                          + ("범위 밖 · 셸로 바뀐 파일은 앞서 읽은 상태까지만 봤다" if state.get("stale")
                             else "범위 밖 · 셸로 바뀐 파일을 보지 못했다"))
             self._notice("git-status", "warn", f"git 상태를 읽지 못했어요({state['why']}). 일 {record['id']}({w.name})의 범위 밖 확인과 "
-                         "셸로 바뀐 파일 수집을 못 했어요" + ((". 빨라지게 하려면 " + UNTRACKED_HOW if self._work_hidden else SLOW_PLAIN)
-                                                       if "20초" in state["why"] else ""))
+                         "셸로 바뀐 파일 수집을 못 했어요")
         checked = check_line({**record, "status": status, "turns": out.turns})
         if adopted_check(record):
             notes.append(f"[지휘자가 돌린 검사] 채택된 r{record['review_best']} 은 통과했다({len(record['checks'])}번 돌림)")
@@ -13482,6 +13619,7 @@ class Conductor(rea_host.ReaHost):
                         turns=out.turns, cost_usd=round(out.cost_usd, 6), usage=dict(out.usage),
                         seconds=round(out.seconds, 1), outside=outside, wrote=record["wrote"],
                         **({"cost_upper": True} if out.cost_upper else {}),
+                        **self._take_git_measures(record["id"]),
                         **({"changes_seconds": slow} if slow >= CHANGES_SLOW else {}))
         self._poke()
         self._after_finished(record["id"])
@@ -13779,6 +13917,13 @@ class Conductor(rea_host.ReaHost):
             self._lead_memo.append(f"사람이 일 {label}을 시작 전에 멈췄다. 사람이 다시 하라고 하기 전에는 다시 맡기지 않는다.")
         self._outside_task(w, f"일 {label}을 시작 전에 멈췄어요.", record["id"])
 
+    def _take_git_measures(self, task: str) -> dict:
+        """1.40.0: 턴 없이 닫아도 이 실행에서 잰 값은 남긴다. 복구 중에는 지난 실행의 값을 알 수 없다."""
+        if self._git_measures is None:
+            return {}
+        measured, work = self._git_measures.pop(task, None) or (_GitMeasure(), _GitMeasure())
+        return {**measured.event(), **work.event("work_git")}
+
     def _close_record(self, record: dict, status: str, text: str, kind: str = "") -> None:
         """일을 턴 없이 닫는다. kind 는 「앞 일 막힘」 줄의 까닭 갈래(END_KIND_WORDS — 세션을 열지 못함 등 · R4-7)."""
         record.setdefault("verify", "not_run")
@@ -13795,6 +13940,7 @@ class Conductor(rea_host.ReaHost):
                         summary=_brief(text, 200), turns=record.get("turns") or 0,
                         cost_usd=record.get("cost_usd") or 0.0, usage=record.get("usage") or {}, seconds=0,
                         outside=record.get("outside") or [], wrote=record.get("wrote") or [],
+                        **self._take_git_measures(record["id"]),
                         **({"cost_upper": True} if record.get("cost_upper") else {}))
         self._after_finished(record["id"])
         w = self._workers.get(str(record.get("role")))
@@ -15077,7 +15223,6 @@ class Conductor(rea_host.ReaHost):
             state["jobs"] = self._job_views(full=True)       # 화면은 300자, 복구 기록은 명령 전문이다.
             # 총괄 역할이 없으면 받는 이가 없다 — 남기지 않는다(나중에 만든 총괄의 첫 턴에 옛 알림이 붙지 않게).
             state["lead_memo"] = self._lead_memo[-KEPT_TEXTS:] if self.config.lead_role in self.roles else []
-            state["gitignore_failed"] = self._work_ignore_failed      # 1.38.0 R2-3: 같은 까닭이면 다시 켜도 알리지 않는다
             # 12-03 전수 조사 L3 · N2(GPT 검토): 압축마다의 (종류 · 일 번호 · 밀린 일)과 나눠 맡기라고 한 때도 남긴다 — 다시 켜도 같은
             # 판정이 나게(표시는 시각과 같은 길이일 때만 · 아니면 다음에 켤 때 모름)
             state["compactions"] = {"compact_above_pct": self._compaction_threshold,
