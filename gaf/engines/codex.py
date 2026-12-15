@@ -41,7 +41,7 @@ from typing import Any, AsyncIterator, Sequence
 from .. import limits
 from ..paths import file_sha256, path_which  # noqa: F401 — 12-03 전수 조사 E3 · 밖-1: PATH 의 온전한 폴더만 보는 찾기(점검 · REA 와 같이 쓴다)
 from .base import (EFFORTS, Engine, EngineEvent, EngineSession, NotRunning, SendRefused, SessionSpec, ToolDef, failure_parts,
-                   session_tools, tool_label)
+                   command_failure, session_tools, tool_label)
 
 HOOK_TIMEOUT = 30               # 훅 하나의 제한 시간(초) — gaf/hook.py 의 기다림(20초)보다 길게
 ARGS_LIMIT = 24000              # 실행 인자(설정 덮어쓰기)의 글자 수 한도 — Windows 명령줄은 약 32KB 다
@@ -121,6 +121,7 @@ class _Turn:
     final: str | None = None
     usage_first: dict | None = None        # 이 턴의 첫 사용량 알림(총합 − 마지막 = 턴 전의 총합)
     usage_last: dict | None = None
+    ordinary_tokens: int | None = None   # 마지막 압축 뒤의 일반 알림만. 턴 비용 누계는 usage_last로 계산한다.
     calls: int = 0
     denials: int = 0
     status: str | None = None
@@ -129,8 +130,14 @@ class _Turn:
     duration_ms: int | None = None
     gate_broken: str = ""
     interrupt_sent: bool = False
-    compacted: bool = False
+    compact_starts: dict[str, tuple[int | None, int | None]] = field(default_factory=dict)  # 항목마다 직전 값 · 새 요약 값
+    compact_done: set[str] = field(default_factory=set)
     open_tools: set = field(default_factory=set)
+
+
+def _window(usage: dict, cap: int | None = None) -> int | None:
+    size = usage.get("modelContextWindow")
+    return size if type(size) is int and size > 0 and size != cap else None
 
 
 @dataclass
@@ -141,10 +148,11 @@ class _Compaction:
     cursor: int = 0                        # 그 턴의 알림 줄에서 다음에 볼 자리
     marker: bool = False                   # 압축 항목(contextCompaction)이 끝났다 · 또는 thread/compacted 가 왔다
     usage: dict | None = None              # 압축 턴이 알려 준 사용량(압축 뒤의 문맥 크기)
+    window: int | None = None
     status: str | None = None              # 턴이 끝난 상태 — None 이면 아직 돈다
     error: str = ""
 
-    def take(self, notes: list[tuple[str, Any]]) -> bool:
+    def take(self, notes: list[tuple[str, Any]], cap: int | None = None) -> bool:
         """압축 턴의 알림들을 받아 적는다. 턴이 끝났으면 True."""
         for method, payload in notes:
             if isinstance(payload, BaseException):       # 읽는 쪽이 죽으면 SDK 가 줄마다 그 예외를 넣는다
@@ -159,6 +167,7 @@ class _Compaction:
             elif method == "thread/tokenUsage/updated":
                 if isinstance(payload.get("tokenUsage"), dict):
                     self.usage = payload["tokenUsage"]
+                    self.window = _window(self.usage, cap) or self.window
             elif method == "error":
                 error = payload.get("error") if isinstance(payload.get("error"), dict) else {}
                 if not payload.get("willRetry"):
@@ -651,10 +660,13 @@ def item_events(item: Any, done: bool, root: str, turn: _Turn) -> list[EngineEve
     kind, item_id = item.get("type"), str(item.get("id") or "")
     status = item.get("status")
 
-    def tool(tool_id: str, name: str, target: str, path: str | None = None, ok: bool | None = None, excerpt: str = "") -> None:
+    def tool(tool_id: str, name: str, target: str, path: str | None = None, ok: bool | None = None,
+             excerpt: str = "", output_chars: int | None = None) -> None:
         if tool_id not in turn.open_tools:
             turn.open_tools.add(tool_id)
             data = {"id": tool_id, "name": name, "target": _short(target, 120), "sub": False}
+            if kind == "fileChange" and item_id:
+                data["call_id"] = item_id    # 경로별 도구 기록은 여러 개여도 패치 호출은 하나다
             if path:
                 data["path"] = path              # 파일 도구는 자르지 않은 경로도 싣는다(결과물 · 인계 고침 찾기)
             out.append(EngineEvent("tool", data))
@@ -662,11 +674,23 @@ def item_events(item: Any, done: bool, root: str, turn: _Turn) -> list[EngineEve
             turn.open_tools.discard(tool_id)
             # 12-03 전수 조사 E4-새1 · E5-새2: 실패의 앞부분은 줄 경계를 지킨 채 비밀 값을 가린 뒤 한 줄로 만들고, 가린 글(줄 경계 그대로)도
             # `failure` 로 넘긴다 — 지휘자의 기록이 합쳐진 한 줄을 다시 읽어 다음 줄의 설명을 삼키지 않게(base.failure_parts)
-            if ok:
-                out.append(EngineEvent("tool_result", {"id": tool_id, "ok": True, "excerpt": _short(excerpt, 300)}))
+            result = {"id": tool_id, "ok": bool(ok)}
+            if kind == "commandExecution":
+                # 합친 출력은 화면용으로만 가린다. 기록과 분류에는 이 명령의 상태만 넘긴다.
+                result["excerpt"] = failure_parts(excerpt)[1]
+                if isinstance(item.get("aggregatedOutput"), str):
+                    output_chars = len(excerpt)
+                if not ok:
+                    code = item.get("exitCode")
+                    result.update(status=status or "", exit_code=code, failure=command_failure(status, code))
+            elif ok:
+                result["excerpt"] = _short(excerpt, 300)
             else:
-                masked, line = failure_parts(excerpt, 300)
-                out.append(EngineEvent("tool_result", {"id": tool_id, "ok": False, "excerpt": line, "failure": masked}))
+                reason = excerpt if excerpt.strip() else "도구가 실패했다(까닭 글 없음)"
+                result["failure"], result["excerpt"] = failure_parts(reason)
+            if output_chars is not None:
+                result["output_chars"] = output_chars
+            out.append(EngineEvent("tool_result", result))
 
     if kind == "agentMessage":
         text = item.get("text")
@@ -680,6 +704,8 @@ def item_events(item: Any, done: bool, root: str, turn: _Turn) -> list[EngineEve
         target = " ; ".join(str(a) for a in actions) or str(item.get("command") or "")
         tool(item_id, "Shell", target, ok=status == "completed" and item.get("exitCode") in (0, None),
              excerpt=str(item.get("aggregatedOutput") or ""))
+    elif kind == "imageView":
+        tool(item_id, "view_image", str(item.get("path") or ""), ok=True)
     elif kind == "fileChange":
         for index, change in enumerate(item.get("changes") or []):
             if not isinstance(change, dict) or not change.get("path"):
@@ -694,19 +720,34 @@ def item_events(item: Any, done: bool, root: str, turn: _Turn) -> list[EngineEve
     elif kind == "webSearch":
         tool(item_id, "WebSearch", str(item.get("query") or ""), ok=True)
     elif kind == "dynamicToolCall":                 # 우리가 붙인 도구(11-13) — 이름은 접두어 없이 온다
+        texts = [part["text"] for part in item.get("contentItems") or ()
+                 if isinstance(part, dict) and part.get("type") == "inputText" and isinstance(part.get("text"), str)]
+        ok = status == "completed" and item.get("success") is not False
         tool(item_id, str(item.get("tool") or "tool"), _short(item.get("arguments") or "", 100),
-             ok=status == "completed" and item.get("success") is not False)
+             ok=ok, excerpt="" if ok else "\n".join(texts), output_chars=sum(map(len, texts)) if texts else None)
     elif kind == "mcpToolCall":
+        error, result = item.get("error"), item.get("result")
+        reason = error.get("message") if isinstance(error, dict) else None
+        if not isinstance(reason, str) or not reason.strip():
+            content = result.get("content") if isinstance(result, dict) else None
+            reason = "\n".join(part["text"] for part in content or () if isinstance(part, dict)
+                               and part.get("type") == "text" and isinstance(part.get("text"), str))
         tool(item_id, f"mcp:{item.get('server')}.{item.get('tool')}", _short(item.get("arguments") or "", 100),
-             ok=status == "completed")
-    elif kind == "contextCompaction":
-        if done and not turn.compacted:
-            turn.compacted = True
-            out.append(EngineEvent("compact", {"trigger": "auto", "pre_tokens": None, "post_tokens": None}))
+             ok=status == "completed", excerpt="" if status == "completed" else reason)
+    elif kind == "contextCompaction" and item_id not in turn.compact_done:
+        if not done:
+            turn.compact_starts.setdefault(item_id, (turn.ordinary_tokens, None))
+        else:
+            # 같은 항목 안에서 새로 온 알림만 요약 크기다. 턴 사용량 합계는 따로 유지한다.
+            before, after = turn.compact_starts.pop(item_id, (turn.ordinary_tokens, None))
+            out.append(EngineEvent("compact", {"trigger": "auto", "pre_tokens": before, "post_tokens": after}))
+            turn.compact_done.add(item_id)
+            turn.ordinary_tokens = None
     return out
 
 
 class CodexSession(EngineSession):
+    compact_at_open = True
     _tools: dict[str, ToolDef] = {}         # 붙인 우리 도구(세션이 보는 이름 → 알맹이) — open() 이 채운다
 
     def __init__(self, spec: SessionSpec, options: CodexEngineOptions) -> None:
@@ -725,6 +766,7 @@ class CodexSession(EngineSession):
         self._limit: dict | None = None            # 열 때 읽은 한도 — 첫 턴 머리에 낸다
         self.turn_sent = False                     # 이번 턴의 글을 앱 서버로 보냈는가(머리의 세션 · 한도 사건을 내는 사이 False — base.turn_sent · 12-03 전수 조사 N9)
         self._usage: dict | None = None            # 마지막 사용량 알림(문맥 크기)
+        self._window = spec.context_window        # 사용량을 비워도 마지막 양수 창은 남는다
         # 12-03 전수 조사 E4: 도는 우리 도구 부름(지휘자 루프의 handler) — 시간을 넘기거나 세션을 닫으면 거둔다(SDK 의 읽기 스레드와 같이 쓴다)
         self._tool_jobs: set = set()
         self._tool_lock = threading.Lock()
@@ -781,6 +823,9 @@ class CodexSession(EngineSession):
                 params["developerInstructions"] = instructions
             if spec.model:
                 params["model"] = spec.model
+            if spec.auto_compact_tokens:
+                params["config"] = {"model_auto_compact_token_limit": spec.auto_compact_tokens,
+                                    "model_auto_compact_token_limit_scope": "total"}
             # 우리 명령을 「클라이언트가 주는 도구」로 붙인다(11-13 사용자 「메시지는 MCP로」 · 진짜 CLI 로 본 것 —
             # probes/codex_tools_probe.py: thread/start · thread/resume 가 dynamicTools 를 받고, 모델이 부르면 item/tool/call 이
             # 온다). 따로 도는 서버가 없고 명령마다 프로세스를 띄우지 않는다. 이어 연 스레드에도 다시 준다(옛 스레드는 도구가 없다).
@@ -985,13 +1030,33 @@ class CodexSession(EngineSession):
         out: list[EngineEvent] = []
         if not isinstance(payload, dict):
             return out
+        if payload.get("threadId") and self.session_id and payload["threadId"] != self.session_id:
+            return out
         if method in ("item/started", "item/completed"):
-            return item_events(payload.get("item"), method == "item/completed", str(self.spec.cwd), turn)
-        if method == "thread/tokenUsage/updated":
+            out = item_events(payload.get("item"), method == "item/completed", str(self.spec.cwd), turn)
+            if any(event.kind == "compact" for event in out):
+                self._usage = None
+            return out
+        if method == "model/rerouted" and payload.get("toModel"):
+            self.model = payload["toModel"]
+            out.append(EngineEvent("session", {"session_id": self.session_id, "model": self.model, "engine": "codex",
+                                               "resumed": self._resumed}))
+        elif method == "thread/tokenUsage/updated":
             usage = payload.get("tokenUsage")
             if isinstance(usage, dict):
+                self._window = _window(usage, self.spec.auto_compact_tokens) or self._window
                 turn.usage_first = turn.usage_first or usage
-                turn.usage_last = self._usage = usage
+                turn.usage_last = usage
+                if turn.compact_starts:
+                    item_id = next(reversed(turn.compact_starts))
+                    before, _ = turn.compact_starts[item_id]
+                    last = usage.get("last")
+                    if isinstance(last, dict) and type(last.get("totalTokens")) is int:
+                        turn.compact_starts[item_id] = (before, last["totalTokens"])
+                else:
+                    self._usage = usage
+                    last = usage.get("last")
+                    turn.ordinary_tokens = last.get("totalTokens") if isinstance(last, dict) else None
                 turn.calls += 1
         elif method == "hook/completed":
             run = payload.get("run") if isinstance(payload.get("run"), dict) else {}
@@ -1012,9 +1077,11 @@ class CodexSession(EngineSession):
                 turn.error = str(error.get("message") or turn.error)
                 turn.error_kind = _error_kind(error) or turn.error_kind
         elif method == "thread/compacted":
-            if not turn.compacted:
-                turn.compacted = True
-                out.append(EngineEvent("compact", {"trigger": "auto", "pre_tokens": None, "post_tokens": None}))
+            if not turn.compact_done and not turn.compact_starts:
+                self._usage = None
+                turn.compact_done.add("")
+                out.append(EngineEvent("compact", {"trigger": "auto", "pre_tokens": turn.ordinary_tokens, "post_tokens": None}))
+                turn.ordinary_tokens = None
         elif method == "turn/completed":
             done = payload.get("turn") if isinstance(payload.get("turn"), dict) else {}
             turn.status = str(done.get("status") or "")
@@ -1034,7 +1101,7 @@ class CodexSession(EngineSession):
         if self._codex is None or self._thread is None:
             raise RuntimeError("세션이 열려 있지 않다")
         wanted = ("item/started", "item/completed", "thread/tokenUsage/updated", "hook/completed", "error",
-                  "thread/compacted", "turn/completed")
+                  "model/rerouted", "thread/compacted", "turn/completed")
         async with self._lock:
             started = time.monotonic()
             self.turn_sent = False
@@ -1058,6 +1125,7 @@ class CodexSession(EngineSession):
                 yield EngineEvent("error", {"message": self._error_text(exc)})
                 return
             self._handle = handle
+            self._usage = None               # 알림이 없는 턴에 앞 턴과 같은 값(증가량 0)을 잰 것으로 보지 않는다
             stream = handle.stream()
             try:
                 async for note in stream:
@@ -1135,14 +1203,11 @@ class CodexSession(EngineSession):
             await handle.interrupt()
 
     async def context(self) -> dict[str, Any] | None:
-        usage = self._usage
-        if not isinstance(usage, dict):
-            return None
-        tokens = (usage.get("last") or {}).get("totalTokens")
-        limit = usage.get("modelContextWindow")
+        tokens = ((self._usage or {}).get("last") or {}).get("totalTokens")
+        limit = self._window
         if type(tokens) not in (int, float):
-            return None
-        percent = round(tokens / limit * 100, 1) if type(limit) in (int, float) and limit > 0 else None
+            return {"max": limit} if limit else None
+        percent = round(tokens / limit * 100, 1) if limit else None
         return {"tokens": tokens, "max": limit, "pct": percent}
 
     async def compact(self, keep: str = "", *, on_limit: Any = None) -> dict[str, Any] | None:
@@ -1180,7 +1245,7 @@ class CodexSession(EngineSession):
                     try:
                         await self._request(self._codex, "thread/compact/start", {"threadId": self.session_id})
                         deadline = time.monotonic() + COMPACT_FIND
-                        while not watch.take(self._compact_notes(router, known, watch)):
+                        while not watch.take(self._compact_notes(router, known, watch), self.spec.auto_compact_tokens):
                             if watch.turn_id is None and time.monotonic() > deadline:
                                 raise RuntimeError("압축을 청했으나 압축 턴의 알림이 오지 않았다")
                             await asyncio.sleep(COMPACT_POLL)
@@ -1198,8 +1263,10 @@ class CodexSession(EngineSession):
             if not watch.marker:
                 return None                                        # 압축 항목 없이 끝났다 — 문맥 값은 그대로 둔다
             # 압축 턴이 알려 준 값은 줄인 대화만의 크기다(지시문 · 도구가 빠진 값 — 진짜 세션: 6,198 뒤의 턴이 13,259 · 실측 17.58).
-            # 「지금 문맥」으로는 쓰지 않는다: 다음 턴의 사용량 알림이 올 때까지 context() 는 모름(None)이다. 압축 전의 값도 남기지 않는다.
+            # 다음 사용량 알림 전까지는 창 크기만 안다. 압축 전의 사용량도 남기지 않는다.
             usage, self._usage = watch.usage, None
+            if watch.window:
+                self._window = watch.window
             post = ((usage or {}).get("last") or {}).get("totalTokens") if isinstance((usage or {}).get("last"), dict) else None
             # 12-03 전수 조사 E13: 압축 호출의 사용량(스레드 누적의 앞뒤 차 — 모르면 None) · 비용(Codex 는 주지 않는다 — None) · 시간
             return {"pre_tokens": (before or {}).get("tokens"), "post_tokens": post if type(post) in (int, float) else None,

@@ -49,7 +49,8 @@ from . import roles as roles_mod
 from . import library, followthrough, originals, parts_latest, plaintext
 from . import globs, scope
 from .config import (Config, ConfigError, JOB_COMMAND_MAX, VersionError, load_config, validate_checks, change_check,
-                     validate_reviews, change_review, LIVE_LIMITS, change_limit, change_default)
+                     validate_reviews, change_review, REVIEW_HIDDEN, review_hidden_place, review_files_error,
+                     LIVE_LIMITS, change_limit, change_default)
 from .engines import base as engine_base
 from .engines import gptapi as gptapi_mod
 from .engines.base import EFFORTS, Engine, EngineEvent, EngineSession, NotRunning, SessionSpec, ToolDef
@@ -78,7 +79,10 @@ EXPECT_UNCHANGED = "이미 맞아서 고칠 것이 없으면 고치지 말고 �
 LEAD_LINGER = 600.0                     # 총괄 세션을 열어 두는 시간(초)
 FRESH_UNKNOWN_TOKENS = 150_000          # 창 크기를 모르는 엔진 · 옛 세션 기록의 문맥 기준
 COMPACT_TIMEOUT = 900.0                # 대화 압축을 기다리는 시간(초)
-COMPACT_REGROW = 0.2                    # 압축한 뒤에도 기준 위면, 기준의 이만큼 더 자란 뒤에 다시 압축한다(턴마다 되풀이하지 않게)
+COMPACT_REGROW = 0.2                    # keep은 압축 뒤에 이만큼 더 자라야 다시 압축한다
+COMPACT_RENEW = 0.5                     # 기준의 절반 이상 남으면 다음 넘김은 새 대화로
+COMPACT_MARGIN = 0.05                   # 엔진 자동 압축은 턴 끝 기준보다 창의 5%만큼 뒤에
+COMPACT_RENEW_REASON = "압축해도 남는 양이 커서 새 대화로"
 COMPACTION_WINDOW = 4 * 3600            # 잦은 압축을 세는 창(초 · 경계 포함)
 CROWDED_COUNT = 3                       # 마지막 알림 뒤 이만큼 모이면 다시 알린다
 ROLE_HINT_SECONDS = 24 * 3600           # 같은 역할 틀의 알림은 하루에 한 번만 한다.
@@ -1827,6 +1831,103 @@ def _member_stem(name: str) -> str:
     return re.sub(r"\d+$", "", name.split("-", 1)[0]) or name
 
 
+class _HiddenCandidates(Exception):
+    """일치한 파일이 모두 제외됐다. 사본 오류와 달리 다음 회차에서 고칠 수 있다."""
+
+
+_LEAD_REDUCE = {
+    "찾기": "같은 파일을 다시 찾지 않는다. 역할의 일은 맡길 때 --check · --expect로 확인하게 한다.",
+    "파일 읽기": "이미 본 파일은 바뀐 줄만 읽는다. 역할의 일은 끝 보고에서 먼저 확인한다.",
+    "스크립트": "반복 검사는 맡길 때 --check로 붙이고 실패한 부분만 본다.",
+    "그림": "역할이 바꾼 부분을 먼저 보고하게 하고 확인할 그림만 연다.",
+    "쓰기": "한 파일의 수정을 모아 한 번에 고치고 독립된 수정은 역할에 맡긴다.",
+    "gaf 명령": "맡긴 일은 끝 알림을 기다리고 result로 빠진 내용만 확인한다.",
+    "그 밖": "같은 확인을 되풀이하지 않고 한 번의 결과를 이어 쓴다.",
+}
+
+
+def _lead_command(name: str, target: str, own: frozenset) -> str:
+    """도구 한 번에 한 갈래만 센다. 셸은 화면에 오는 명령 앞부분에서 짐작한다."""
+    tool = name.lower()
+    if (name in own or tool.startswith(("mcp__gaf__", "mcp:gaf.")) or
+            tool in ("team", "assign", "sendmessage", "result", "ask", "new_role", "set_role", "library_show")):
+        return "gaf 명령"
+    if tool in ("write", "edit", "multiedit", "notebookedit", "apply_patch", "patch", "delete"):
+        return "쓰기"
+    if tool in ("grep", "glob", "ls", "websearch", "toolsearch"):
+        return "찾기"
+    if tool in ("view_image", "imageview", "image_view", "viewimage"):
+        return "그림"
+    if tool in ("read", "notebookread", "webfetch"):
+        return "그림" if re.search(r"\.(png|jpe?g|webp|gif|bmp|tiff?)$", target, re.I) else "파일 읽기"
+    if tool in ("bash", "powershell", "shell", "exec", "exec_command", "local_shell", "command"):
+        text = target[:300].lower()
+        # 앞에 나온 실행 명령으로 가른다. rg python app.py 의 찾을 말이나 확장자는 명령이 아니다.
+        match = re.search(r"(?<![\w.-])(?:(?P<gaf>gaf)|(?P<image>view_image|imageview|display|montage|magick)"
+                          r"|(?P<write>apply_patch|set-content|add-content|out-file|tee)"
+                          r"|(?P<script>python[\d.]*|py|node|ruby|perl|npx|tsx|dotnet)"
+                          r"|(?P<find>rg|grep|find|findstr|select-string|get-childitem|ls|dir|gci|git grep)"
+                          r"|(?P<read>get-content|cat|gc|head|tail|type|sed|more|git show|git diff))"
+                          r"(?:\.exe)?(?=[\s;|\"']|$)", text)
+        if match:
+            if match.lastgroup == "script" and re.search(r"\s-m\s+gaf(?:\s|$)", text):
+                return "gaf 명령"
+            return {"gaf": "gaf 명령", "image": "그림", "write": "쓰기", "script": "스크립트",
+                    "find": "찾기", "read": "파일 읽기"}[match.lastgroup]
+        if re.search(r"\.(ps1|sh)\b", text):
+            return "스크립트"
+    return "그 밖"
+
+
+@dataclass
+class _LeadTraffic:
+    """총괄의 지난 압축 뒤부터 모은 숫자. 명령 · 결과 · 받은 글의 내용은 보관하지 않는다."""
+    calls: dict[str, int] = field(default_factory=dict)
+    chars: dict[str, int] = field(default_factory=dict)
+    letters: int = 0
+    letter_chars: int = 0
+    letter_bytes: int = 0
+    start: int | None = 0
+
+    @classmethod
+    def restore(cls, data, base):
+        if not isinstance(data, dict):
+            return cls(start=int(base) if type(base) in (int, float) and 0 <= base < math.inf else 0)
+        traffic = cls(start=None)
+        for key in ("letters", "letter_chars", "letter_bytes", "start"):
+            n = data.get(key)
+            if type(n) is int and n >= 0:
+                setattr(traffic, key, n)
+        for key in ("calls", "chars"):
+            counts = data.get(key)
+            if isinstance(counts, dict):
+                setattr(traffic, key, {k: n for k, n in counts.items() if k in _LEAD_REDUCE and type(n) is int and n >= 0})
+        return traffic
+
+    def describe(self, before, large: bool) -> str:
+        growth = (int(before) - self.start if self.start is not None and type(before) in (int, float)
+                  and self.start <= before < math.inf else None)
+        size = f"{growth:,}토큰" if growth is not None else "모름"
+        counts = " · ".join(f"{key} {self.calls.get(key, 0)}번" for key in _LEAD_REDUCE)
+        since = "대화 시작" if self.start == 0 else "지난 압축"
+        text = f"{since} 뒤 증가 {size}(마지막 측정까지). {counts}. 받은 글 {self.letters}건({self.letter_chars:,}자). "
+        if self.chars:
+            text += f"길이를 아는 명령 결과 {sum(self.chars.values()):,}자. "
+        if large:
+            return text + "압축 뒤 기준의 절반 이상이 남은 적이 있다. 잔량에 따른 전환은 지휘자가 처리한다."
+        # 사람 · 역할의 글은 토큰 수를 알 수 없다. 글이 결과보다 길고 추정치가 증가량의 절반을 넘을 때만 짚는다.
+        if growth and self.letter_chars > sum(self.chars.values()) and self.letter_bytes / 3 > growth / 2:
+            return text + "받은 글이 증가량의 절반을 넘은 것으로 추정한다. 역할에는 결론과 막힌 점만 보내게 한다."
+        if not sum(self.calls.values()):
+            return text + "줄일 항목을 판단할 만큼 측정값이 없다."
+        top = max(self.calls, key=lambda k: (self.calls[k], self.chars.get(k, 0)))
+        if self.chars:
+            most = max(self.chars, key=self.chars.get)
+            if most != top and self.chars[most] > sum(self.chars.values()) / 2:
+                return text + f"확인한 결과 중 {most} 비중이 가장 크다({self.chars[most]:,}자). " + _LEAD_REDUCE[most]
+        return text + f"가장 잦은 명령은 {top} {self.calls[top]}번이다. " + _LEAD_REDUCE[top]
+
+
 @dataclass
 class _Outcome:
     """턴 하나(또는 이어 붙인 몇 턴)의 끝."""
@@ -1851,6 +1952,9 @@ class _Outcome:
     limit_refused: bool = False                # 12-03 전수 조사 Q1: 이 턴 안에 한도 거절(rejected) 사건이 왔다
     api_refused: bool = False                  # 1.31.0: API 키로 연 세션을 API 가 거절했거나(api_refused 사건) 키로 열리지 않았다
     compacted: bool = False                    # 이 턴 안에서 엔진이 대화를 압축했다(12-03 전수 조사 L2)
+    lead_compact: tuple[_LeadTraffic, int | None] | None = None   # 턴 끝에 잔량을 다시 잰 뒤 판정한다
+    counted_calls: set[str] = field(default_factory=set)  # 파일별 도구 사건의 원래 호출 번호
+    largest_post: int | float | None = None    # 잦음 알림은 턴의 모든 압축 뒤 잔량을 본다
     cost_upper: bool = False                   # 1.36.1: 값이 윗값이다 — 다시 연 세션의 첫 값을 엔진이 가리지 못했다(앞 프로세스의 값이 섞였을 수 있다)
     error_kind: str = ""                       # 1.36.2 ⑨: 실패한 결과에 엔진이 붙인 오류 갈래(Claude AssistantMessage.error · Codex codexErrorInfo)
     owner_refused: bool = False                # 1.38.2: 엔진이 「이 세션은 지금 로그인으로 이어 갈 수 없다」로 멈췄다(OWNER_REFUSALS — 보낸 것 없음)
@@ -1903,6 +2007,49 @@ def _daemon_call(fn, *args) -> asyncio.Future:
     return future
 
 
+REOPENED_IDS = 8
+
+
+@dataclass
+class _RoleWindow:
+    """한 역할의 설정이 그대로인 동안만 이어 쓰는 실측치. 대화 자체의 사용량과 분리한다."""
+    engine: str = ""
+    model: str = ""
+    last: int | None = None
+    smallest: int | None = None
+    buffer: int = 0
+    reopened: list[str] = field(default_factory=list)
+
+    def matches(self, role: Role) -> bool:
+        return (self.engine, self.model) == (role.engine, role.model)
+
+    def measure(self, size, buffer=None, cap=None) -> None:
+        if type(size) is not int or size <= 0 or size == cap:
+            return
+        if self.last != size:
+            self.buffer = 0
+        self.last = size
+        self.smallest = min(self.smallest or size, size)
+        if type(buffer) is int and 0 <= buffer < size:
+            self.buffer = buffer
+
+    def context(self) -> dict:
+        if not self.last:
+            return {}
+        return {"max": self.last, "min": self.smallest, **({"compact_buffer": self.buffer} if self.buffer else {})}
+
+    @classmethod
+    def restore(cls, role: Role, saved) -> "_RoleWindow":
+        result = cls(role.engine, role.model)
+        if isinstance(saved, dict) and (saved.get("engine"), saved.get("model")) == (role.engine, role.model):
+            result.measure(saved.get("smallest"))
+            result.measure(saved.get("last"), saved.get("buffer"))
+            ids = saved.get("reopened")
+            if isinstance(ids, list):
+                result.reopened = [s for s in ids[-REOPENED_IDS:] if isinstance(s, str) and s]
+        return result
+
+
 @dataclass
 class _Worker:
     """역할 하나의 줄 · 일꾼 · 세션."""
@@ -1948,7 +2095,8 @@ class _Worker:
     compact_auto: bool = False      # 그 압축은 엔진이 스스로 했다(인계를 새로 적지 못했다 — 알림에 한 줄을 더한다 · 1.35.0 C1)
     restore_note: str = ""          # 다른 눈 검토 S5: 검토로 되돌린 것 — 다음 글 머리에 한 번 싣는다(그 글이 닿으면 지운다)
     compact_base: float | None = None   # 마지막 압축 바로 뒤의 문맥 토큰 — 그 대화가 이어지는 동안 든다
-    compact_base_rough: bool = False    # 그 값이 엔진이 준 「줄인 대화」의 크기다(압축 뒤의 문맥을 못 물었다) — 문맥을 처음 알 때 고쳐 잡는다
+    window: _RoleWindow = field(default_factory=_RoleWindow)
+    lead_traffic: _LeadTraffic = field(default_factory=_LeadTraffic)
     announced: str | None = None    # session.opened 를 이미 적은 세션 id
     busy: bool = False              # 글 하나를 처리하는 중
     turning: bool = False           # 엔진의 턴이 도는 중
@@ -2279,9 +2427,10 @@ class Conductor(rea_host.ReaHost):
                 letter = idle_slots.get("letter")
                 self._idle_slots_letter = letter if isinstance(letter, str) else None
             self._lead_memo = _kept_texts(previous.get("lead_memo"), self._lead_memo)
-            # 1.40.0: 글 번호가 없는 옛 work 실패 메모만 뺀다. 줄을 넣었을 때의 글은 그대로 전한다.
+            # 옛 work 실패 메모와 크기를 재지 않고 큰 파일을 탓하던 이전 판의 총괄 메모는 전하지 않는다.
             self._lead_memo = [text for text in self._lead_memo
-                               if not text.startswith(f"뿌리 .gitignore 에 {WORK_IGNORE} 줄을 넣지 못했어요(")]
+                               if not text.startswith(f"뿌리 .gitignore 에 {WORK_IGNORE} 줄을 넣지 못했어요(")
+                               and not (text.startswith("총괄의 압축이 잦다 — ") and "총괄은 나누지 않는다." in text)]
             self._lost_actions = _kept_texts(previous.get("lost_actions"), self._lost_actions)
             self._restore_compactions(previous.get("compactions"))
             self._restore_role_hints(previous.get("role_hints"))
@@ -2314,6 +2463,14 @@ class Conductor(rea_host.ReaHost):
             self._system_chat("지휘자: 위키가 있어서 위키관리자 역할을 만들었어요")
             self._mark_made_role(WIKI_ROLE)
         self._reload_roles(announce=False)
+        windows = previous.get("context_windows")
+        for name, w in self._workers.items():
+            saved_window = windows.get(name) if isinstance(windows, dict) else None
+            w.window = _RoleWindow.restore(w.role, saved_window)
+            if saved_window is None:  # 이전 판의 세션에서 처음 한 번만 가져온다.
+                saved = roles_mod.read_session(w.role) or {}
+                if saved.get("engine") == w.role.engine and saved.get("role_model") == w.role.model:
+                    w.window.measure(saved.get("context_max"), saved.get("compact_buffer"))
         # 다른 눈 검토 2차 S5: 닿기 전에 꺼졌던 되돌림 알림을 그 역할의 다음 글에 다시 싣는다
         notes = previous.get("restore_notes")
         for name, note in (notes.items() if isinstance(notes, dict) else ()):
@@ -4173,6 +4330,10 @@ class Conductor(rea_host.ReaHost):
                     role = w.role
                 else:
                     w.role, w.switch_reason = role, reason
+                    if not w.window.matches(role):
+                        w.window = _RoleWindow(role.engine, role.model)
+                        if w.session is None:
+                            w.context = None
                 if announce and before != (role.engine, role.model, role.off):
                     self.store.emit("role.changed", role=name, engine=role.engine, model=role.model, off=role.off)
             self.roles[name] = role
@@ -6092,6 +6253,14 @@ class Conductor(rea_host.ReaHost):
                 if (path.startswith(("/", "~")) or ":" in path or ".." in path.split("/")
                         or any(ord(char) < 32 for char in path) or not inside):
                     return {"ok": False, "error": "후보 파일은 프로젝트 뿌리 아래의 상대 경로로 준다: " + pattern}
+            if _again is not None:
+                removed = {item: place for item in review_files if (place := review_hidden_place(item, pattern=True))}
+                if removed:
+                    review_files = [item for item in review_files if item not in removed]
+                    hidden = " · ".join(dict.fromkeys(removed.values()))
+                    brief = f"검토 후보 중 {hidden}의 것은 뺐다: " + ", ".join(removed) + "\n" + brief
+            elif error := review_files_error(review_files):
+                return {"ok": False, "error": error}
             if not isinstance(review_brief, str) or len(review_brief) > 4000:
                 return {"ok": False, "error": "review_brief 는 4000자 이내의 글로 준다"}
             if type(review_keep_going) is not bool:
@@ -7905,6 +8074,8 @@ class Conductor(rea_host.ReaHost):
             if kind == "review_add":
                 rule = validate_reviews([{key: args[key] for key in ("name", "when", "reviewers", "files", "brief",
                                                                      "small", "keep_going") if key in args}])[0]
+                if error := review_files_error(rule["files"]):
+                    raise ConfigError(error)
                 validate_reviews([*config.reviews, rule])
                 why = args.get("why")
                 if not isinstance(why, str) or not why.strip() or len(why) > 4000:
@@ -8566,6 +8737,10 @@ class Conductor(rea_host.ReaHost):
     def _talk_in(self, w: _Worker, letter: Letter) -> None:
         """세션이 받은 글 하나를 그 역할의 대화에 적는다. 일은 머리말 · 규칙 글 없이 제목과 맡긴 내용만 적는다."""
         data: dict[str, Any] = {"what": letter.kind, "text": letter.body}
+        if w.role.lead and letter.kind != "review":
+            w.lead_traffic.letters += 1
+            w.lead_traffic.letter_chars += len(letter.body)
+            w.lead_traffic.letter_bytes += len(letter.body.encode("utf-8", errors="replace"))
         if letter.kind == "task":
             record = self._read_task(letter.ref) or {}
             data.update(title=str(record.get("title") or ""), text=str(record.get("brief") or letter.body), task=letter.ref)
@@ -9750,7 +9925,7 @@ class Conductor(rea_host.ReaHost):
         if w.acked != letter.id:                 # 턴이 시작도 못 했다 — 다시 켤 때 또 넣지 않게 닫아 둔다
             self.post.fail(letter.id, outcome.error or "턴이 시작되지 않았다")
             self._return_gathered(w)
-        await self._after_turn(w, record)
+        self._save_session(w, record)
         if record is not None:
             await self._finish_task(w, letter, record, outcome, before, check_tail=check_tail)
             if not w.role.lead:
@@ -9794,7 +9969,7 @@ class Conductor(rea_host.ReaHost):
     async def _credit_continue(self, w: _Worker, letter: Letter, record: dict | None, outcome: _Outcome, role: Role) -> _Outcome:
         """끊긴 일 턴을 같은 대화의 API 키 세션(_same_talk)으로 한 번 이어 부른다. 같은 대화로 열리지 않으면 다시 보내지 않고 일을
         되돌린다(_credit_handback — 새 대화에 일 글을 다시 실으면 시작한 일을 두 번 한다 · 12-09 다른 눈 검토 A2)."""
-        await self._after_turn(w, record)                 # 끊긴 대화의 기록(세션.json) — 막 연 세션의 첫 턴이어도 같은 대화를 잇게
+        self._save_session(w, record)                     # 끊긴 대화의 기록(세션.json) — 막 연 세션의 첫 턴이어도 같은 대화를 잇게
         self._talk(w, "system", text="지휘자: 일하던 턴이 구독 한도에 끊겨 API 크레딧 세션으로 한 번 이어 불러요")
         await self._close_session(w, "engine-switch")
         if await self._ensure_session(w, letter) or w.session is None or w.stop_requested or self._closing:
@@ -9880,16 +10055,32 @@ class Conductor(rea_host.ReaHost):
         w.queue.extendleft(reversed(taken))
         return taken
 
+    async def _renew_compacted(self, w: _Worker) -> bool:
+        if w.role.session == "keep" or not self._large_base(w):
+            return False
+        # 이후 기준이 바뀌어도 닫기로 한 대화는 다시 열지 않는다. 새 글의 붙임은 _compose가 맡는다.
+        self._save_session(w, renew=True)
+        self._talk(w, "system", text=f"지휘자: {COMPACT_RENEW_REASON} 이어 가요")
+        await self._close_session(w, COMPACT_RENEW_REASON)
+        return True
+
     async def _roll_session(self, w: _Worker, letter: Letter) -> None:
-        """문맥이 커지면 인계를 적고 같은 대화를 압축한다. 못 하는 때만 닫고 다음 글을 새 세션으로 잇는다."""
-        if w.session is None or self._closing or w.role.session == "keep":
+        """이번 턴에 기준을 넘겼으면 압축한다. 지난 압축으로도 많이 남았다면 새 대화로 잇는다."""
+        if w.session is None or self._closing:
             return
         if w.role.session == "fresh":
             if letter.kind == "task":
                 await self._close_session(w, "fresh")
             return
-        tokens = (w.context or {}).get("tokens")
-        if type(tokens) not in (int, float) or not self._over_limit(tokens, (w.context or {}).get("max"), w.compact_base):
+        tokens, window = (w.context or {}).get("tokens"), (w.context or {}).get("max")
+        keep = w.role.session == "keep"
+        if w.compacted:
+            if w.compact_auto:
+                await self._renew_compacted(w)
+            return  # 같은 턴에 또 압축하지 않는다.
+        if type(tokens) not in (int, float) or not self._over_limit(tokens, window, keep_base=w.compact_base if keep else None):
+            return
+        if await self._renew_compacted(w):
             return
         if not w.stop_requested:
             # 압축 전에 인계를 적게 한다(총괄 · 역할 모두 — 사용자 「인수인계 문서정리 압축 다시 시작」). 요약에서 빠지는 것이 있어
@@ -9908,13 +10099,9 @@ class Conductor(rea_host.ReaHost):
             if out.compacted and w.session is not None and not w.stop_requested:
                 # 12-03 전수 조사 L2: 인계를 적는 사이 엔진이 스스로 압축했다 — 또 압축하지 않고 줄어든 문맥을 다시 잡는다
                 # (CTC 두 번: 3만 토큰으로 줄어든 대화를 지휘자가 또 압축해 압축 잦음 알림까지 부풀었다)
-                w.context = None
-                await self._after_turn(w, None)
-                now = (w.context or {}).get("tokens")
-                known = type(now) in (int, float)
-                w.compact_base, w.compact_base_rough = (float(now) if known else None), not known
-                w.compacted, w.compact_auto = True, False   # 다음 글에 「인계를 읽고 잇는다」를 붙인다 — 세션 기록에도 적는다
-                await self._after_turn(w, None)
+                if await self._renew_compacted(w):
+                    return
+                self._save_session(w)        # 자동 압축 뒤의 문맥은 _turn 끝에 이미 한 번 쟀다
                 self._talk(w, "system", text="지휘자: 인계를 적는 사이 엔진이 대화를 압축했어요. 다음 글에서 인계를 읽고 이어 가요")
                 return
         if (not w.stop_requested and w.session is not None
@@ -9993,17 +10180,17 @@ class Conductor(rea_host.ReaHost):
                 result = None
                 reason = "멈췄다" if w.stop_requested else "정한 시간 안에 압축을 마치지 못했다"
             if result is None:
-                self._talk(w, "system", text=f"지휘자: 대화를 압축하지 못해서({reason}) 다음 글부터 새 세션으로 이어 가요",
+                how = "같은 대화로" if w.role.session == "keep" else "새 세션으로"
+                self._talk(w, "system", text=f"지휘자: 대화를 압축하지 못해서({reason}) 다음 글부터 {how} 이어 가요",
                            renewal=w.session_id)
                 return False
             before, after = result.get("pre_tokens"), result.get("post_tokens")
-            w.context = None                                 # 압축 전의 값을 압축 뒤의 값으로 읽지 않게 — 못 물으면 엔진이 준 값을 쓴다
-            await self._after_turn(w, None)                  # 압축 뒤의 문맥 값을 다시 묻는다
+            prior = before if type(before) in (int, float) else (w.context or {}).get("tokens")
+            sample = self._lead_sample(w, prior) if w.role.lead else None
+            w.compacted, w.compact_auto = True, False
+            w.compact_base = after if type(after) in (int, float) else None
+            await self._after_turn(w, None)                  # 압축 뒤의 문맥을 다시 재고 표시와 함께 한 번만 적는다
             now = (w.context or {}).get("tokens")
-            w.compact_base = float(now) if type(now) in (int, float) else (float(after) if type(after) in (int, float) else None)
-            w.compact_base_rough = type(now) not in (int, float) and w.compact_base is not None
-            w.compacted, w.compact_auto = True, False        # 다음 글에 「인계를 읽고 잇는다」를 붙인다 — 세션 기록에도 적는다
-            await self._after_turn(w, None)                  # 그 바닥 값과 압축 표시까지 세션 기록에 적는다(이어 열 때 다시 본다)
             # 엔진이 주는 post_tokens 는 요약된 대화만의 크기다(진짜 세션 11-16: 2,581) — 사람에게는 지시문 · 도구까지 든
             # 지금 문맥(25,190)을 보인다. 이벤트에는 둘 다 남긴다. 지금 문맥을 다음 턴까지 모르는 엔진(Codex — 1.14.1)은
             # 엔진이 준 값을 「줄인 대화」의 크기라고 밝혀 적는다(지금 문맥인 것처럼 적지 않는다 — 11-27 다른 눈의 검수).
@@ -10012,7 +10199,7 @@ class Conductor(rea_host.ReaHost):
                             usage=result.get("usage"), cost_usd=result.get("cost_usd"), seconds=result.get("seconds"),
                             **({"cost_upper": True} if result.get("cost_upper") else {}))
             # Claude · Codex 의 compact() 는 압축 알림을 안에서 소비하고 결과만 준다. _on_event 와 겹치지 않는다.
-            self._record_compaction(w, "roll", w.task_id)       # 12-03 전수 조사 L3: 일 끝 지휘자 압축 · 그 일 번호
+            self._record_compaction(w, "roll", w.task_id, sample=sample)
             known = type(now) in (int, float)
             shown = now if known else after
             counts = (f"({int(before):,} → {'' if known else '줄인 대화 '}{int(shown):,} 토큰)"
@@ -10064,9 +10251,16 @@ class Conductor(rea_host.ReaHost):
             handled = handled if valid(handled) else None
             shared = row.get("shared_at")
             shared = shared if valid(shared) else None
-            if pairs or notified is not None or handled is not None or shared is not None:
+            lead = {}
+            if name == self.config.lead_role:
+                for key in ("commands", "turns", "previous_commands", "previous_turns"):
+                    if type(row.get(key)) is int and row[key] >= 0:
+                        lead[key] = row[key]
+                if valid(row.get("large_at")):
+                    lead["large_at"] = row["large_at"]
+            if pairs or notified is not None or handled is not None or shared is not None or lead:
                 self._compactions[name] = {"times": [t for t, _ in pairs], "marks": [mark for _, mark in pairs],
-                                           "notified_at": notified, "handled_at": handled, "shared_at": shared}
+                                           "notified_at": notified, "handled_at": handled, "shared_at": shared, **lead}
 
     def _split_step(self, name: str) -> str:
         """알림을 보내는 시점의 살아 있는 팀 관계에 맞는 차례 하나."""
@@ -10081,7 +10275,19 @@ class Conductor(rea_host.ReaHost):
             return f"「{name}」 밑에 {added}"
         return (f"팀장(new_role · roles/team-lead)을 만들고 「{name}」를 set_role under로 붙인다. {added}")
 
-    def _record_compaction(self, w: _Worker, kind: str = "auto", task: str | None = None) -> None:
+    @staticmethod
+    def _lead_sample(w: _Worker, before) -> tuple[_LeadTraffic, int | None]:
+        """압축 표식에서 구간을 끊는다. 엔진이 이어서 부른 도구는 다음 구간 몫이다."""
+        traffic, w.lead_traffic = w.lead_traffic, _LeadTraffic(start=None)
+        return traffic, before if type(before) in (int, float) else None
+
+    def _lead_count(self, w: _Worker, key: str) -> None:
+        # 대화가 새로 열려도 알림과 알림 사이의 턴당 횟수는 이어 센다.
+        row = self._compactions.setdefault(w.name, {"times": [], "notified_at": None})
+        row[key] = row.get(key, 0) + 1
+
+    def _record_compaction(self, w: _Worker, kind: str = "auto", task: str | None = None, *,
+                           sample: tuple[_LeadTraffic, int | None] | None = None, largest_post=None) -> None:
         """성공한 압축만 센다. 역할의 잦은 압축은 총괄을 따로 깨워 처리하게 한다.
 
         12-03 전수 조사 L3: 압축마다 종류(auto = 일 도중 엔진 · roll = 일 끝 지휘자)와 일 번호 · 그때 밀린 일의 수를 쥔다(상태 파일에도
@@ -10090,6 +10296,14 @@ class Conductor(rea_host.ReaHost):
         팀에 일을 받을 수 있는 쉬는 팀원이 있으면 팀원을 더하지 않고 팀장에게 나눠 맡기라고 한다(그 뒤에도 잦으면 전처럼 늘린다)."""
         now = self.clock()
         row = self._compactions.setdefault(w.name, {"times": [], "notified_at": None})
+        if w.role.lead:
+            if sample is None:
+                sample = self._lead_sample(w, (w.context or {}).get("tokens"))
+            if w.compact_base is not None:
+                w.lead_traffic.start = int(w.compact_base)
+            if self._large_base(w) or (largest_post is not None
+                                       and largest_post >= self._fresh_above((w.context or {}).get("max")) * COMPACT_RENEW):
+                row["large_at"] = now
         marks = row.get("marks")
         if not isinstance(marks, list) or len(marks) != len(row["times"]):
             marks = [None] * len(row["times"])
@@ -10136,8 +10350,16 @@ class Conductor(rea_host.ReaHost):
             lead = self._lead()
             if w.role.lead:
                 action = "lead"
-                text = ("총괄의 압축이 잦다 — " + detail + "총괄은 나누지 않는다. "
-                        "큰 파일을 직접 읽지 말고 역할에게 맡기고, 결과는 `result` 로 필요한 것만 본다.")
+                traffic, before = sample
+                text = "총괄의 압축이 잦다 — " + detail + traffic.describe(before, row.get("large_at") in times)
+                commands, turns = row.get("commands", 0), row.get("turns", 0)
+                if turns:
+                    rate = f"{commands / turns:.1f}"
+                    if row.get("previous_turns") and "previous_commands" in row:
+                        rate = f"{row['previous_commands'] / row['previous_turns']:.1f} → " + rate
+                    text += f" 알림 사이 턴당 명령 {rate}번."
+                    row["previous_commands"], row["previous_turns"] = commands, turns
+                row["commands"] = row["turns"] = 0
                 if lead is not None and not lead.role.off:
                     self._lead_memo.append(text)
                 told = "총괄은 나누지 않아요"
@@ -10853,6 +11075,13 @@ class Conductor(rea_host.ReaHost):
             # 전처럼 _resume_id 가 가린다 · 모델을 넘기지 않고 연 세션은 제가 알린 모델로 문을 본다)
             if w.session_spec_model and not w.session_role_model and not role.model and role.engine == "claude":
                 policy_changed = policy_changed or w.session_spec_model != (self._spec_model(role) or "")
+            # 상한만 바꾸려고 다시 여는 일은 같은 대화에서 한 번만 한다.
+            if (getattr(w.session, "compact_at_open", False) and w.session_id
+                    and w.window.matches(role) and w.session_id not in w.window.reopened):
+                target = self._auto_compact_tokens(w.window.context(), role.engine)
+                if target and target != w.session.spec.auto_compact_tokens:
+                    w.window.reopened = [*w.window.reopened, w.session_id][-REOPENED_IDS:]
+                    policy_changed = True
             if not switched and not w.narrowed and not policy_changed and self._resume_id(role) == w.session_id:
                 return ""
             # 열린 세션도 다음 일 전에 새로 열기 · 시간 · 문맥 기준을 지킨다.
@@ -10932,6 +11161,8 @@ class Conductor(rea_host.ReaHost):
         if role.effort and role.effort not in engine.efforts:
             return f"모르는 세기다: {role.effort}", True
         saved = roles_mod.read_session(role) or {}
+        if not w.window.matches(role):
+            w.window = _RoleWindow(role.engine, role.model)
         previous_engine = w.session_engine or saved.get("engine") or primary.engine
         switched = previous_engine != role.engine
         # 12-03 전수 조사 L14: 앞 세션을 연 때의 주 엔진(세션 엔진과 다르면 한도 대체였다) — 대체에서 돌아올 때만 「사용량이 풀려」
@@ -10960,6 +11191,13 @@ class Conductor(rea_host.ReaHost):
         for candidate in ((resume, None) if resume else (None,)):
             token = secrets.token_urlsafe(18)    # 세션마다 새 표 — 닫을 때 지운다
             spec = self._spec(w, role, candidate, token, key_file)
+            previous = saved if candidate and saved.get("session_id") == candidate else {}
+            context = w.window.context()
+            if previous:
+                context["tokens"] = previous.get("context_tokens")
+            if not (resume and not candidate):    # 이어 열기 실패 뒤에는 상한 없이 새로 연다
+                spec.context_window = w.window.last
+                spec.auto_compact_tokens = self._auto_compact_tokens(context, role.engine)
             session = engine.session(spec)
             try:
                 await session.open()
@@ -10970,18 +11208,19 @@ class Conductor(rea_host.ReaHost):
                 await self._quiet_close(session)
                 error = f"{type(exc).__name__}: {exc}"
                 continue
-            previous = roles_mod.read_session(role) if candidate else None
+            if candidate and session.session_id and session.session_id != candidate:
+                # 원래 대화를 잇지 못했다. 잘못된 상한 · 지문으로 첫 글을 보내기 전에 새로 연다.
+                await self._quiet_close(session)
+                continue
             w.session, w.resumed, w.proven, w.first_turn = session, bool(candidate), False, True
+            w.context = context or None
+            if w.role.lead:
+                w.lead_traffic = _LeadTraffic.restore(previous.get("lead_traffic"), previous.get("compact_base"))
             if not candidate:                    # 새 대화다 — 앞 대화의 압축 표시 · 문맥 값은 뜻이 없다
-                w.compacted, w.compact_base, w.compact_base_rough, w.compact_auto = False, None, False, False
-                w.context = None                 # 앞 대화의 토큰 수로 막 연 대화를 압축하러 들지 않게(문맥을 못 물은 턴에 옛 값이 남았다)
+                w.compacted, w.compact_base, w.compact_auto = False, None, False
             else:                                # 이어 연 대화 — 지휘자를 다시 켠 뒤에도 압축 뒤의 바닥 값과 압축 알림을 안다
-                base = (previous or {}).get("compact_base")
+                base = previous.get("compact_base")
                 w.compact_base = float(base) if type(base) in (int, float) else None
-                # 바닥 값만 있고 문맥 값이 없는 기록은 압축 뒤의 문맥을 모른 채 닫힌 대화다 — 다음 턴에 고쳐 잡는다(표시를 따로
-                # 적지 않는다: 지휘자를 다시 켰거나 이 역할이 사이에 검토를 맡았어도 기록만으로 안다).
-                w.compact_base_rough = (w.compact_base is not None
-                                        and type((previous or {}).get("context_tokens")) not in (int, float))
                 # 압축 알림은 세션 기록에도 있다: 지휘자를 다시 켰거나, 이 역할이 사이에 검토(새 세션)를 맡아 메모리의 표시가
                 # 지워졌어도, 본 대화를 이어 열면 다음 글에 「인계를 읽고 잇는다」가 붙는다(11-16 최종 검수).
                 # 엔진이 스스로 한 압축이었는지(C1 줄)도 같이 되살린다(둘째 검토 R4 — 검토 · 다시 켠 뒤에 그 줄이 빠졌다)
@@ -11070,13 +11309,27 @@ class Conductor(rea_host.ReaHost):
             return "", False
         return error, False
 
-    def _over_limit(self, tokens, window, base=None) -> bool:
-        """문맥이 기준을 넘었는가. 압축한 뒤에도 기준 위인 대화(base = 압축 바로 뒤의 문맥)는 기준의 COMPACT_REGROW 만큼
-        더 자랄 때까지 넘지 않은 것으로 본다 — 턴마다 다시 압축하거나 새 세션으로 넘기지 않게."""
+    def _over_limit(self, tokens, window, *, keep_base=None) -> bool:
+        """지금 잰 값이 기준을 넘었는가. keep은 압축 뒤에 충분히 자랐을 때만 또 압축한다."""
         limit = self._fresh_above(window)
-        if tokens <= limit:
+        if keep_base is not None and tokens < keep_base + limit * COMPACT_REGROW:
             return False
-        return not (type(base) in (int, float) and tokens < base + limit * COMPACT_REGROW)
+        return tokens > limit
+
+    def _large_base(self, w: _Worker) -> bool:
+        return w.compact_base is not None and w.compact_base >= self._fresh_above((w.context or {}).get("max")) * COMPACT_RENEW
+
+    def _auto_compact_tokens(self, context: dict, engine: str = "") -> int | None:
+        """창을 확인한 뒤부터만 건다. Claude의 창에는 SDK로 잰 자동 압축 여유분도 들어간다."""
+        window = context.get("max")
+        if type(window) is not int or window <= 0:
+            return None
+        limit = self._fresh_above(window)
+        if limit >= window:
+            return None
+        smallest = context.get("min") or window
+        cap = min(smallest * 9 // 10, math.ceil(limit + window * COMPACT_MARGIN) + max(0, context.get("compact_buffer", 0)))
+        return engine_base.compact_limit(engine, cap)
 
     def _fresh_above(self, window) -> float:
         """창의 퍼센트 · 토큰 수 가운데 먼저 닿는 기준. 둘 다 없으면 옛 기준을 쓴다."""
@@ -11116,12 +11369,15 @@ class Conductor(rea_host.ReaHost):
             reasons.append(f"지시문이 바뀌었다({label})")
         unknown_time = False
         if role.session != "keep":
+            if data.get("renew") is True:        # 까닭은 닫을 때 이미 알렸다
+                return None, []
             last, warm = data.get("last_used_at"), float(self.config.session["warm_minutes"])
             unknown_time = type(last) not in (int, float)
             if not unknown_time and self.clock() - last > warm * 60:
                 reasons.append(f"{int((self.clock() - last) // 60)}분 쉬었다({warm:g}분을 넘으면 새로 연다)")
             tokens = data.get("context_tokens")
-            if type(tokens) in (int, float) and self._over_limit(tokens, data.get("context_max"), data.get("compact_base")):
+            if (not data.get("compacted") and type(tokens) in (int, float)
+                    and self._over_limit(tokens, data.get("context_max"))):
                 reasons.append("앞 대화가 길다")
         return (None if reasons or unknown_time else session_id), reasons
 
@@ -11486,24 +11742,8 @@ class Conductor(rea_host.ReaHost):
             self._poke()                         # 메모리가 비기를 기다리던 줄이 다시 살펴보게
         self._touch()
 
-    def _settle_compact_base(self, w: _Worker) -> None:
-        """압축 뒤의 문맥을 못 물어 바닥 값을 엔진이 준 「줄인 대화」의 크기로 잡았으면, 문맥을 처음 안 때 한 번 고쳐 잡는다.
-
-        Codex 가 압축 턴에 알리는 크기에는 지시문 · 도구가 빠져 있다(진짜 세션 11-27: 8,438 · 다음 턴의 문맥 17,037). 그대로 두면
-        압축 뒤에도 기준 가까이 남는 대화를 그 몫만큼 일찍 — 그 몫이 기준의 COMPACT_REGROW 보다 크면 턴마다 — 다시 압축한다.
-        처음 안 문맥에는 그 턴에 새로 자란 것이 들어 있어 기준보다 높게는 잡지 않는다(그 턴에 기준을 훌쩍 넘었으면 바로 압축한다).
-        """
-        if not w.compact_base_rough:
-            return
-        tokens = (w.context or {}).get("tokens")
-        if type(tokens) not in (int, float):
-            return
-        limit = self._fresh_above((w.context or {}).get("max"))
-        w.compact_base = max(float(w.compact_base or 0.0), min(float(tokens), limit))
-        w.compact_base_rough = False
-
-    async def _after_turn(self, w: _Worker, record: dict | None) -> None:
-        """문맥 크기를 묻고(모델 호출 아님) 세션.json 을 고친다."""
+    async def _measure_context(self, w: _Worker, *, compacted: bool) -> None:
+        """사용량과 창 크기를 따로 갱신한다. 압축 직후에는 다시 잰 양을 바닥 값으로 삼는다."""
         session = w.session
         if session is None or not w.session_id:
             return
@@ -11511,9 +11751,33 @@ class Conductor(rea_host.ReaHost):
             usage = await session.context()
         except Exception:  # noqa: BLE001
             usage = None
-        if isinstance(usage, dict):
-            w.context = usage
-            self._settle_compact_base(w)
+        context = dict(usage) if isinstance(usage, dict) else {}
+        # 턴 도중 역할 글이 바뀌어도 지난 세션의 측정은 새 설정에 붙이지 않는다.
+        if w.session_engine and (w.session_engine, w.session_role_model) != (w.role.engine, w.role.model):
+            return
+        if not w.window.matches(w.role):
+            w.window = _RoleWindow(w.role.engine, w.role.model)
+        cap = getattr(getattr(session, "spec", None), "auto_compact_tokens", None)
+        w.window.measure(context.get("max"), context.get("compact_buffer"), cap)
+        context.pop("max", None)
+        context.pop("compact_buffer", None)
+        context.update(w.window.context())
+        if w.window.last and type(context.get("tokens")) in (int, float):
+            context["pct"] = round(context["tokens"] / w.window.last * 100, 1)
+        w.context = context or None
+        if compacted and type(context.get("tokens")) in (int, float):
+            w.compact_base = context["tokens"]    # 못 재면 post_tokens를 지킨다. 다음 일반 턴의 증가분은 섞지 않는다.
+        if w.role.lead and compacted and w.compact_base is not None:
+            w.lead_traffic.start = int(w.compact_base)
+
+    async def _after_turn(self, w: _Worker, record: dict | None) -> None:
+        """별도로 청한 압축 등 일반 턴 밖에서도 문맥을 다시 재서 저장한다."""
+        await self._measure_context(w, compacted=w.compacted)
+        self._save_session(w, record)
+
+    def _save_session(self, w: _Worker, record: dict | None = None, *, renew: bool = False) -> None:
+        if w.session is None or not w.session_id:
+            return
         if record is not None and record["id"] not in w.session_tasks:
             w.session_tasks = (w.session_tasks + [record["id"]])[-20:]
         try:
@@ -11521,6 +11785,8 @@ class Conductor(rea_host.ReaHost):
             roles_mod.write_session(w.role, {
                 "engine": w.role.engine, "primary": w.session_primary or w.role.engine,      # 12-03 전수 조사 L14: 연 때의 주 엔진
                 "session_id": w.session_id, "model": w.session_model or w.role.model,
+                **({"lead_traffic": asdict(w.lead_traffic)} if w.role.lead else {}),
+                **({"renew": True} if renew else {}),
                 "role_model": w.session_role_model, "instructions": w.session_instructions,
                 "instructions_parts": w.session_instructions_parts,
                 "opened_at": w.session_opened, "last_used_at": self.clock(),
@@ -11671,6 +11937,12 @@ class Conductor(rea_host.ReaHost):
                         seconds=round(out.seconds, 1), **({"cost_upper": True} if out.cost_upper else {}))
         self._talk(w, "end", ok=bool(out.got_result and out.ok and not out.error), seconds=round(out.seconds, 1),
                    error=out.error or None, task=w.task_id or None)
+        if (w.session is session and (not w.rolling or out.compacted) and (letter is None or letter.kind != "review")
+                and (out.got_result or out.compacted or out.tool_used or any(out.usage.values()))):
+            await self._measure_context(w, compacted=out.compacted)
+        if out.lead_compact is not None:
+            self._record_compaction(w, "roll" if w.rolling else "auto", w.task_id,
+                                    sample=out.lead_compact, largest_post=out.largest_post)
         self._touch()
         return out
 
@@ -11752,6 +12024,10 @@ class Conductor(rea_host.ReaHost):
             self._emit_live(w, "talk")
         if kind == "session":
             session_id = data.get("session_id")
+            if session_id and w.session_id and str(session_id) != w.session_id:
+                w.context, w.compact_base = w.window.context() or None, None
+                w.lead_traffic = _LeadTraffic()
+                w.session_model, w.session_model_live = None, False
             if session_id:
                 w.session_id = str(session_id)
             w.session_model = data.get("model") or w.session_model
@@ -11781,7 +12057,16 @@ class Conductor(rea_host.ReaHost):
             target = self._shown(str(data.get("target") or ""), path)
             if len(w.tools_pending) > 200:
                 w.tools_pending.clear()
-            w.tools_pending[str(data.get("id"))] = (name, path)
+            category = None
+            call_id = data.get("call_id")
+            if w.role.lead and not data.get("sub") and (not call_id or call_id not in out.counted_calls):
+                if call_id:
+                    out.counted_calls.add(call_id)
+                category = _lead_command(name, path or str(data.get("target") or ""), w.session_own)
+                calls = w.lead_traffic.calls
+                calls[category] = calls.get(category, 0) + 1
+                self._lead_count(w, "commands")
+            w.tools_pending[str(data.get("id"))] = (name, path, category)
             w.now = _brief(f"{name} {target}", 160)
             w.now_tool = str(data.get("id"))
             w.phase, w.phase_text = "tool", _tool_text(name, target)
@@ -11789,7 +12074,11 @@ class Conductor(rea_host.ReaHost):
             self._emit_live(w, "tool", task=w.task_id, name=name, target=_brief(target, 160))
             self._touch()
         elif kind == "tool_result":
-            name, path = w.tools_pending.pop(str(data.get("id")), ("", ""))
+            name, path, category = w.tools_pending.pop(str(data.get("id")), ("", "", None))
+            size = data.get("output_chars")
+            if category and type(size) is int and size >= 0:
+                chars = w.lead_traffic.chars
+                chars[category] = chars.get(category, 0) + size
             if w.now_tool == str(data.get("id")):
                 w.now, w.now_tool = "", None
                 w.phase, w.phase_text = "thinking", "생각 중"
@@ -11800,7 +12089,8 @@ class Conductor(rea_host.ReaHost):
                 failure = data.get("failure")
                 self.store.emit("tool.failed", role=w.name, task=w.task_id,
                                 data={"id": str(data.get("id") or ""), "name": name,
-                                      **engine_base.tool_failure(failure if isinstance(failure, str) else data.get("excerpt"))})
+                                      **engine_base.tool_failure(failure if isinstance(failure, str) else data.get("excerpt"),
+                                                                 status=data.get("status"), exit_code=data.get("exit_code"))})
             if data.get("ok") and path and name in ("Write", "Edit", "MultiEdit", "NotebookEdit", "Delete"):
                 out.wrote[self._rel(path)] = None
             if data.get("ok") and path and name in ("Write", "Edit", "MultiEdit"):
@@ -11842,19 +12132,32 @@ class Conductor(rea_host.ReaHost):
             self.store.emit(kind, role=w.name, task=w.task_id, data=dict(data))
             if kind == "compact":
                 # 12-03 전수 조사 L2 · L3: 이 턴에서 압축했다는 표시(인계 턴이면 또 압축하지 않는다) · 인계 턴 안이면 일 끝 압축으로 센다
-                out.compacted = True
-                self._record_compaction(w, "roll" if w.rolling else "auto", w.task_id)
-                if not w.rolling and not (w.current is not None and w.current.kind == "review"):
+                kind_of_compact = "roll" if w.rolling else "auto"
+                sample = self._lead_sample(w, data.get("pre_tokens")) if w.role.lead else None
+                if not (w.current is not None and w.current.kind == "review"):
                     # 1.35.0(12-10): 일 도중 엔진이 스스로 압축했다(한 턴이 크게 자라거나 keep 대화면 지휘자보다 먼저 온다) — 다음 글에
                     # 「인계를 읽고 잇는다」를 붙인다(인계 턴의 압축은 _roll_session 이 붙인다). 검토 턴은 새 세션이라 본 대화가 아니다
                     # (다른 눈 검토 C2 — 그 표시가 남아 본 대화를 이어 열 때 「방금 압축했다」가 붙었다)
-                    w.compacted, w.compact_auto = True, True
+                    post = data.get("post_tokens")
+                    if type(post) in (int, float):
+                        out.largest_post = max(post, out.largest_post or 0)
+                    w.compact_base = post if type(post) in (int, float) else None
+                    w.compacted, w.compact_auto = True, not w.rolling
+                    if w.role.lead and w.compact_base is not None:
+                        w.lead_traffic.start = int(w.compact_base)
+                if w.role.lead and w.turning:
+                    out.lead_compact = sample         # 알림 시점은 압축 직후 문맥을 다시 잰 다음이다
+                elif not out.compacted:
+                    self._record_compaction(w, kind_of_compact, w.task_id, sample=sample)
+                out.compacted = True
         elif kind == "error":
             out.error = str(data.get("message") or "엔진 오류")
             out.owner_refused = out.owner_refused or _owner_refused(out.error)
             self.store.emit("error", role=w.name, task=w.task_id, message=out.error)
             self._talk(w, "error", text=out.error)
         elif kind == "result":
+            if w.role.lead and not out.got_result:
+                self._lead_count(w, "turns")
             out.got_result = True
             out.ok = bool(data.get("ok"))
             out.text = str(data.get("text") or "")
@@ -12712,7 +13015,7 @@ class Conductor(rea_host.ReaHost):
             return False, count or 1, ""
         return None, 0, "답의 첫 줄이 통과 · 막힘이 아니다: " + out.text[:200]
 
-    def _review_found(self, record: dict, groups: dict | None = None) -> dict[str, Path]:
+    def _review_found(self, record: dict, groups: dict | None = None, *, excluded: set[str] | None = None) -> dict[str, Path]:
         """후보 파일(review_files)에 맞는 지금의 파일 — {뿌리 기준 경로: 진짜 경로}. 뿌리 밖 · 늘 막는 곳은 뺀다.
         groups 를 주면 파일마다 처음 찾은 글롭의 차례를 적는다(_review_pick)."""
         root = self.paths.root.resolve()
@@ -12724,8 +13027,9 @@ class Conductor(rea_host.ReaHost):
                 if not real.is_relative_to(root):
                     continue
                 actual = real.relative_to(root).as_posix()
-                if any(scope.glob_match(p, deny) for p in (relative, actual)
-                       for deny in (*scope.ALWAYS_DENY, ".gaf/**", "team/**")):
+                if review_hidden_place(relative) or (actual != relative and review_hidden_place(actual)):
+                    if excluded is not None and path.is_file():
+                        excluded.add(os.path.normcase(str(real)))
                     continue
                 if path.is_file():
                     found[relative] = real
@@ -12803,7 +13107,12 @@ class Conductor(rea_host.ReaHost):
         if folder.resolve() != folder:
             raise ValueError("후보 사본 폴더가 다른 곳으로 이어져 있다")
         groups: dict[str, int] = {}
-        found = self._review_found(record, groups)
+        excluded: set[str] = set()
+        found = self._review_found(record, groups, excluded=excluded)
+        if not found and excluded:
+            patterns = ", ".join(record["review_files"])
+            raise _HiddenCandidates(f"{patterns} 에 맞는 파일 {len(excluded)}개가 모두 {REVIEW_HIDDEN}이라 뺐다 — "
+                                    "결과물 자리로 옮겨 그 경로를 준다")
         files = self._review_pick(record, found, groups)
         w = self._workers.get(record.get("role"))
         if w is not None and len(found) > len(files):
@@ -13216,6 +13525,8 @@ class Conductor(rea_host.ReaHost):
                             last_snapshot = row
                         elif not row["why"]:
                             row["why"] = "볼 파일이 없다 — " + ", ".join(record["review_files"]) + "에 맞는 파일이 없다"
+                    except _HiddenCandidates as exc:
+                        row["why"] = " · ".join(filter(None, (row["why"], str(exc))))
                     except (OSError, ValueError, RuntimeError) as exc:
                         if not w.stop_requested and not self._closing:
                             row["errors"] += 1
@@ -15218,6 +15529,7 @@ class Conductor(rea_host.ReaHost):
             state["role_hints"] = dict(self._role_hints)
             # 2차 R1: 지금 없는 이름의 기준도 남긴다(손으로 지운 역할이 같은 이름으로 돌아오면 같은 역할 — 「새로 시작」 기준을 잃지 않게)
             state["reports_after"] = {name: dict(mark) for name, mark in self._reports_after.items() if mark}
+            state["context_windows"] = {name: asdict(w.window) for name, w in self._workers.items() if w.window.last}
             state["restore_notes"] = {name: w.restore_note for name, w in self._workers.items() if w.restore_note}     # 2차 S5
             state["wiki"] = self._wiki
             state["jobs"] = self._job_views(full=True)       # 화면은 300자, 복구 기록은 명령 전문이다.
@@ -15227,6 +15539,8 @@ class Conductor(rea_host.ReaHost):
             # 판정이 나게(표시는 시각과 같은 길이일 때만 · 아니면 다음에 켤 때 모름)
             state["compactions"] = {"compact_above_pct": self._compaction_threshold,
                                     "roles": {name: {"times": row["times"][-20:], "notified_at": row["notified_at"],
+                                                     **{key: row[key] for key in ("commands", "turns", "previous_commands",
+                                                                                  "previous_turns", "large_at") if key in row},
                                                      "handled_at": row.get("handled_at"), "shared_at": row.get("shared_at"),
                                                      "marks": ([list(mark) if mark else None for mark in row.get("marks") or ()][-20:]
                                                                if len(row.get("marks") or ()) == len(row["times"]) else [])}

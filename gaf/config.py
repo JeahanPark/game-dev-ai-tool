@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import fnmatch
 import json
 import math
 import os
@@ -119,6 +120,28 @@ def _line_name(value) -> bool:
 REVIEW_KEYS = ("name", "when", "reviewers", "files", "brief", "small", "keep_going")
 REVIEW_SMALL = ("area", "lines", "chars")
 REVIEW_FILES_MAX = 12
+
+
+REVIEW_HIDDEN = "검토에 보이지 않는 곳(team/ · .gaf/ · 늘 막는 곳)"
+
+
+def review_hidden_place(path: str, *, pattern: bool = False) -> str:
+    """후보 글롭은 다른 자리도 가리킬 수 있는 * · ? 를 허용한다. 찾은 파일은 경로 그대로 본다."""
+    from . import scope
+    relative = Path(path.replace("\\", "/")).as_posix()
+    head = relative.partition("/")[0].lower()
+    roots = ("team", ".gaf")
+    if head in roots or (pattern and "*" not in head and "?" not in head
+                         and any(fnmatch.fnmatchcase(root, head) for root in roots)):
+        return "team/ · .gaf/ 안"
+    return "늘 막는 곳" if any(scope.glob_match(relative, deny) for deny in scope.ALWAYS_DENY) else ""
+
+
+def review_files_error(patterns: list[str]) -> str:
+    for pattern in patterns:
+        if review_hidden_place(pattern, pattern=True):
+            return f"후보 파일 {pattern} 은 {REVIEW_HIDDEN}이다 — 결과물 자리(프로젝트 폴더)의 경로를 준다"
+    return ""
 
 
 def validate_reviews(value) -> list[dict]:
@@ -655,6 +678,8 @@ def change_review(paths: Paths, kind: str, rule: dict) -> tuple[Config, bool]:
         was_trusted = not fingerprint or hooks.trusted(paths.root) == fingerprint
         if kind == "review_add":
             updated = validate_reviews([*old_reviews, rule])
+            if error := review_files_error(updated[-1]["files"]):
+                raise ConfigError(error)
         elif kind == "review_remove":
             current = next((row for row in old_reviews if row["name"] == rule.get("name")), None)
             if current is None:

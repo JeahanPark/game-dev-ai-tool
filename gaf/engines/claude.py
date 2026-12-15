@@ -33,7 +33,7 @@ from typing import Any, AsyncIterator, Sequence
 
 from .. import limits
 from .base import (TOOL_SERVER, Engine, EngineEvent, EngineSession, NotRunning, OnLimit, SendRefused, SessionSpec, ToolDef,
-                   failure_parts, session_tools, tool_label)
+                   compact_limit, failure_parts, session_tools, tool_label)
 
 # 지시문 파일이 없는 직접 호출만 이 한도를 쓴다(Windows 명령줄 한도 약 32KB).
 MAX_APPEND_CHARS = 12000
@@ -255,11 +255,14 @@ def _raw_parser(sdk: Any) -> Any:
 
 
 class ClaudeSession(EngineSession):
+    compact_at_open = True
+
     def __init__(self, spec: SessionSpec, options: ClaudeEngineOptions) -> None:
         self.spec = spec
         self.options = options
         self.session_id: str | None = spec.resume
         self.model: str | None = None
+        self._window = spec.context_window
         self._client: Any = None
         self._sdk: Any = None
         self._queue: asyncio.Queue[Any] = asyncio.Queue()
@@ -367,8 +370,13 @@ class ClaudeSession(EngineSession):
         # 기준(get_context_usage 의 maxTokens 의 50%)이 500K → 200K 로 내려가 압축이 잦아졌다. CLI 가 모델 창까지로 자른다(12-10 실측:
         # claude-sonnet-4-6 · claude-haiku-4-5 는 200K · 167K 그대로 · 옛 CLI 2.1.321 도 받는다). 환경변수 CLAUDE_CODE_AUTO_COMPACT_WINDOW 는
         # 이 값보다 앞선다 — 지휘자는 그 이름을 지우고(envclean) 사람이 pass_env 로 일부러 넘긴 때만 남는다
-        settings["autoCompactWindow"] = AUTO_COMPACT_WINDOW
-        kwargs["settings"] = json.dumps(settings)
+        cap = compact_limit("claude", spec.auto_compact_tokens)
+        if cap:
+            kwargs.setdefault("extra_args", {})["autocompact"] = str(cap)
+        else:
+            settings["autoCompactWindow"] = AUTO_COMPACT_WINDOW
+        if settings:
+            kwargs["settings"] = json.dumps(settings)
         if self.options.cli_path:
             kwargs["cli_path"] = self.options.cli_path
         self._client = sdk.ClaudeSDKClient(sdk.ClaudeAgentOptions(**kwargs))
@@ -578,6 +586,7 @@ class ClaudeSession(EngineSession):
                                                                    "failure": masked}))
                         else:
                             out.append(EngineEvent("tool_result", {"id": block.tool_use_id, "ok": True, "excerpt": _short(text, 300)}))
+                        out[-1].data["output_chars"] = len(text)
             return out
         if isinstance(message, sdk.ResultMessage):
             # 1.36.1: total_cost_usd 는 누적이고, 다시 연(resume) 세션이면 앞 프로세스들의 누적을 대화 기록에서 되살려 이어 준다(12-11 겪은
@@ -832,7 +841,22 @@ class ClaudeSession(EngineSession):
             return None
         if not isinstance(usage, dict):
             return None
-        return {"tokens": usage.get("totalTokens"), "max": usage.get("maxTokens"), "pct": usage.get("percentage")}
+        # rawMaxTokens는 모델의 원창이다. 보낸 상한이 그대로 돌아온 때만 새 측정에서 뺀다.
+        tokens, measured = usage.get("totalTokens"), usage.get("rawMaxTokens")
+        if measured is None:
+            measured = usage.get("maxTokens")
+        cap = compact_limit("claude", self.spec.auto_compact_tokens)
+        if type(measured) is int and measured > 0 and measured != cap:
+            self._window = measured
+        window = self._window
+        pct = usage.get("percentage")
+        if type(tokens) in (int, float) and type(window) is int and window > 0:
+            pct = round(tokens / window * 100, 1)
+        context = {"tokens": tokens, "max": window, "pct": pct}
+        threshold = usage.get("autoCompactThreshold")
+        if not cap and type(window) is int and type(threshold) is int and 0 < threshold < window:
+            context["compact_buffer"] = window - threshold
+        return context
 
     async def account(self) -> dict[str, Any] | None:
         """계정 종류(구독 · API)만 — 값이 비밀인 것은 돌려주지 않는다."""

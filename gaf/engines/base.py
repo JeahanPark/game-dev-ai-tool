@@ -13,11 +13,11 @@
   session      {"session_id", "model", "engine", "permission", "resumed"}
   text         {"text", "sub"}                    sub=True 면 서브에이전트의 글
   tool         {"id", "name", "target", "sub"}    target = 파일 경로 · 명령 앞부분 같은 짧은 설명
-                                                  파일 도구(Write · Edit …)면 "path"(자르지 않은 경로)도 싣는다
-  tool_result  {"id", "ok", "excerpt"}           실패면 "failure"(비밀 값을 가린 · 줄 경계를 지킨 글)도 — excerpt 도 가린 한 줄이다
+                                                  파일 도구는 "path", 한 호출을 여러 경로로 나눴으면 같은 "call_id"도 싣는다
+  tool_result  {"id", "ok", "excerpt"}           길이를 알면 output_chars, 실패면 failure, Codex 명령 실패면 status · exit_code도
   limit        {"status", "window", "resets_at", "pct", "windows"}   status: allowed · allowed_warning · rejected
                                                   windows = {창 이름: {"pct", "resets_at", "status"}}
-  compact      {"trigger", "pre_tokens", "post_tokens"}
+  compact      {"trigger", "pre_tokens", "post_tokens"}  압축마다 보낸다. 지휘자가 잦음 횟수만 턴마다 한 번 센다.
   peer_hold    {"from_name", "cause"}             밖의 세션이 보낸 글이 보류됨
   note         {"what", ...}                      그 밖에 적어 둘 것(예: 밖에서 온 턴)
   result       {"ok", "text", "turns", "cost_usd", "usage", "duration_ms", "stop", "denials"}   한 턴의 끝
@@ -34,6 +34,12 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable, Sequence
+
+def compact_limit(engine: str, tokens: int | None) -> int | None:
+    """Claude Code 2.1.346의 숫자 창 하한. 생략할 때는 기존 자동 압축 설정을 쓴다."""
+    if engine == "claude" and (tokens is None or tokens < 100_000):
+        return None
+    return tokens
 
 # 도구 하나를 써도 되는지 지휘자에게 묻는 문: (도구 이름, 도구 입력[, 세션의 지금 폴더]) → (허용?, 거부 이유)
 # 12-03 전수 조사 G1: 엔진이 세션의 지금 폴더를 알면 셋째로 넘긴다(Claude 훅 입력의 cwd) — 모르면 둘만 넘긴다
@@ -81,7 +87,7 @@ def tool_label(name: str) -> str:
     return TOOL_LABELS.get(name, name)
 
 
-# 12-03 전수 조사 E9: 도구의 실패를 지휘자 기록(tool.failed)에 남길 때의 갈래와 가린 앞부분. 갈래는 글의 낱말로 고른다(앞의 것이 먼저).
+# 지휘자 기록(tool.failed)은 명령의 명시 상태를 우선한다. 글로만 온 오류는 첫 줄에서 낱말을 찾는다.
 FAILURE_CHARS = 200
 _FAILURE_WORDS = (
     ("denied", ("denied", "blocked", "not allowed", "permission", "막는", "막았", "막혔", "범위 밖", "하지 않는다", "읽지 않는다",
@@ -271,7 +277,16 @@ def failure_excerpt(value: Any, limit: int = 300) -> str:
     return failure_parts(value, limit)[1]
 
 
-def tool_failure(excerpt: Any) -> dict[str, str]:
+def command_failure(status, exit_code) -> str:
+    """합친 출력은 화면에만 쓴다. 명령이 실패한 까닭은 실행 상태에서 가져온다."""
+    if status == "declined":
+        return "명령 실행이 거절됐다"
+    if type(exit_code) is int and exit_code != 0:
+        return f"종료 코드 {exit_code}"
+    return f"명령 상태 {status}" if status else "명령이 실패했다(상태 없음)"
+
+
+def tool_failure(excerpt: Any, *, status=None, exit_code=None) -> dict[str, str]:
     """도구 결과의 실패 글 → {"category", "error"}. error 는 비밀 값 꼴 · 집 폴더를 가리고(가린 **뒤에** 자른다) FAILURE_CHARS 자까지다.
 
     가리는 것은 mask_secrets(두 엔진의 실패 앞부분과 같은 규칙). 두 엔진이 넘기는 글은 이미 가린 · 줄 경계를 지킨 글(`failure`)이라 다시
@@ -280,9 +295,15 @@ def tool_failure(excerpt: Any) -> dict[str, str]:
     없을 때 Path.home 의 RuntimeError) 그 턴이 끝났다 · 집 폴더 가림만 빼고 원문을 내보내지 않는다)."""
     category = "error"
     try:
-        raw = str(excerpt or "")[:FAILURE_SCAN]
-        lowered = " ".join(raw.split()).casefold()
-        category = next((name for name, words in _FAILURE_WORDS if any(word.casefold() in lowered for word in words)), "error")
+        if status is not None or exit_code is not None:
+            raw = command_failure(status, exit_code)
+            category = "denied" if status == "declined" else "error"
+        else:
+            raw = str(excerpt or "")[:FAILURE_SCAN]
+            if not raw.strip():
+                raw = "도구가 실패했다(까닭 글 없음)"
+            lowered = " ".join(raw.splitlines()[0].split()).casefold()
+            category = next((name for name, words in _FAILURE_WORDS if any(word.casefold() in lowered for word in words)), "error")
         shown = " ".join(mask_secrets(raw).split())
         home = str(Path.home())
         for spelling in sorted({home, home.replace("\\", "/"), home.replace("/", "\\")}, key=len, reverse=True):
@@ -352,6 +373,9 @@ class SessionSpec:
     # 12-03 전수 조사 D1: 사용량이 드는 전송(글 · 도는 턴에 넣는 글 · 압축 명령) 바로 앞에서 엔진이 부르는 문 — 그 사이에 await 를 두지
     # 않는다. 거짓이면 보내지 않는다(턴은 unsent 사건 · 넣기는 SendRefused · 압축은 None). None 이면 문이 없다
     send_gate: Callable[[], bool] | None = None
+    # 이 역할에서 같은 엔진 · 설정 모델로 잰 창과 턴 도중 자동 압축 상한.
+    context_window: int | None = None
+    auto_compact_tokens: int | None = None
 
 
 @dataclass
@@ -368,6 +392,7 @@ class EngineSession(abc.ABC):
     """세션 하나. open → turn(여러 번 · 도는 동안 send) → close."""
 
     session_id: str | None = None
+    compact_at_open: bool = False       # 자동 압축 상한을 바꾸려면 같은 대화를 다시 열어야 한다
     # 이번 turn() 의 글을 엔진 쪽(CLI · 앱 서버)으로 보냈는가 — turn() 이 보내기 전에 밀린 사건을 먼저 내주는 엔진은 그 사이 False ·
     # 보내면 True 다. None 이면 이 엔진은 알리지 않는다(지휘자는 보내기 전으로 보지 않는다 — 12-03 전수 조사 N9 · Conductor._unsent)
     turn_sent: bool | None = None
@@ -395,7 +420,7 @@ class EngineSession(abc.ABC):
         """도는 턴을 멈춘다."""
 
     async def context(self) -> dict[str, Any] | None:
-        """지금 문맥 크기 {"tokens", "max", "pct"} · 모르면 None."""
+        """지금 문맥 크기 {"tokens", "max", "pct"}. 압축 직후에는 max만 알 수도 있다."""
         return None
 
     async def account(self) -> dict[str, Any] | None:
