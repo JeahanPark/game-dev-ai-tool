@@ -19,6 +19,8 @@ import importlib.util
 import json
 import math
 import os
+import random
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -43,8 +45,12 @@ FREE_PATHS = ("/v1/models",)
 MAX_OUTPUT = 32_000                              # 요청 하나의 출력 상한(max_output_tokens) — 미리 잡는 값도 이것으로
 MAX_TURNS = 400                                  # 한 턴의 모델 부름 상한(SDK 기본 10 은 일 하나에 모자란다)
 REQUEST_TIMEOUT = 900.0
-RATE_TRIES = 3                                   # 분당 한도(rate_limit_exceeded) 429 를 다시 보내는 횟수
-RATE_WAIT_MAX = 30.0
+RATE_TRIES = 5                                   # 분당 한도(rate_limit_exceeded — 429 · 흐름 안 error 사건)를 다시 보내는 횟수
+RATE_WAIT_MAX = 30.0                             # 한 번 기다림의 상한(초)
+RATE_BUDGET = 60.0                               # 한 부름에서 기다림을 모두 합친 상한(초 — 분당 한도의 창이 1분이다)
+RATE_CODE = "rate_limit_exceeded"
+RATE_PEEK_MAX = 8 * 1024 * 1024                  # 흐름의 출력 전 사건을 미리 읽는 폭주 상한(바이트) — 읽기는 사건 갈래로 끊는다
+RATE_MIN_WAIT = 1.0                              # 남은 기다림 예산이 이보다 적으면 다시 보내지 않는다(초)
 CREDIT_CODES = openai_spend.CREDIT_CODES
 SPEND_CODE = "gaf_spend_refused"                 # 장부가 거절해 보내지 않은 요청(전송층이 지어 돌려주는 429 의 code)
 GATE_CODE = "gaf_gate_closed"                    # 지휘자의 문(send_gate)이 닫혀 보내지 않은 요청(도는 턴 가운데 — 1.33.0 다른 눈 검토 7)
@@ -259,6 +265,15 @@ class UsageScan:
                 self.usage = response["usage"]
 
 
+def _error_message(raw: bytes) -> str:
+    try:
+        data = json.loads(raw or b"{}")
+    except ValueError:
+        return ""
+    error = data.get("error") if isinstance(data, dict) else None
+    return str(error.get("message") or "") if isinstance(error, dict) else ""
+
+
 def error_code(raw: bytes) -> str | None:
     try:
         data = json.loads(raw or b"{}")
@@ -269,15 +284,75 @@ def error_code(raw: bytes) -> str | None:
     return code if isinstance(code, str) else None
 
 
-def rate_wait(headers: Any, attempt: int) -> float:
-    """분당 한도 429 뒤 기다릴 초 — retry-after(초)를 믿되 RATE_WAIT_MAX 를 넘지 않는다. 없으면 2 · 4 · 8 초."""
-    try:
-        value = float(headers.get("retry-after"))
+_AGAIN = re.compile(r"try again in ((?:\d+(?:\.\d+)?(?:ms|h|m|s))+)", re.I)
+_AGAIN_PART = re.compile(r"(\d+(?:\.\d+)?)(ms|h|m|s)", re.I)
+
+
+def _server_wait(headers: Any, message: str) -> float | None:
+    """서버가 말한 기다림(초) — retry-after-ms · retry-after(초) 머리, 없으면 글의 「try again in 48ms · 1.5s · 1m10s」."""
+    for name, scale in (("retry-after-ms", 0.001), ("retry-after", 1.0)):
+        try:
+            value = float(headers.get(name)) * scale
+        except (TypeError, ValueError, AttributeError):
+            continue
         if math.isfinite(value) and value >= 0:
-            return min(value, RATE_WAIT_MAX)
-    except (TypeError, ValueError, AttributeError):
-        pass
-    return min(2.0 ** (attempt + 1), RATE_WAIT_MAX)
+            return value
+    found = _AGAIN.search(message or "")
+    if not found:
+        return None
+    unit = {"ms": 0.001, "s": 1.0, "m": 60.0, "h": 3600.0}
+    return sum(float(number) * unit[name.lower()] for number, name in _AGAIN_PART.findall(found.group(1)))
+
+
+def rate_wait(headers: Any, attempt: int, message: str = "", *, jitter: float = 0.0) -> float:
+    """분당 한도 뒤 기다릴 초 — 서버가 말한 시간과 2 · 4 · 8 … 초 가운데 큰 쪽 + 흔들기(jitter), 한 번 RATE_WAIT_MAX 상한(1.41.1 —
+    서버는 「48ms」처럼 짧게 말하지만 같은 키의 역할 여럿이 같이 걸리면 바로 다시 보내도 또 걸린다)."""
+    server = _server_wait(headers, message)
+    return min(max(server or 0.0, 2.0 ** (attempt + 1)) + jitter, RATE_WAIT_MAX)
+
+
+def rate_next(headers: Any, attempt: int, message: str, waited: float, *, jitter: float = 0.0) -> float | None:
+    """다시 보내기 전에 기다릴 초 · 다시 보내지 않으면 None. 서버가 말한 시간이 남은 예산(RATE_BUDGET − waited)보다 길면 기다리지 않고
+    넘긴다 — OpenAI 안내(rate-limits · 12-18 총괄이 읽음): 「Retry-After 가 있으면 적어도 그만큼 기다린다」 · 「거절된 요청도 분당 한도에
+    들 수 있다」라 서버 값보다 일찍 보내지 않는다. 남은 예산만큼 줄이는 것은 우리 쪽 덧붙임(2 · 4 · 8 … 물러서기 · 흔들기 · 한 번
+    상한)으로 넘칠 때뿐이고, 줄여도 서버 값 아래로는 가지 않는다. 남은 예산이 RATE_MIN_WAIT 보다 적으면 그만둔다."""
+    server = _server_wait(headers, message)
+    remaining = RATE_BUDGET - waited
+    if attempt >= RATE_TRIES or remaining < RATE_MIN_WAIT or (server is not None and server > remaining):
+        return None
+    return max(min(rate_wait(headers, attempt, message, jitter=jitter), remaining), server or 0.0)
+
+
+def _sse_events(buffer: bytes) -> tuple[list[tuple[str, Any]], bytes]:
+    """SSE 바이트 → ([(사건 이름, data JSON)], 아직 끝나지 않은 나머지). data 가 JSON 이 아니면 None."""
+    events = []
+    while True:
+        cut = min((i for i in (buffer.find(b"\n\n"), buffer.find(b"\r\n\r\n")) if i >= 0), default=-1)
+        if cut < 0:
+            return events, buffer
+        block, buffer = buffer[:cut], buffer[cut:].lstrip(b"\r\n")
+        name, data = "", []
+        for line in block.splitlines():
+            if line.startswith(b"event:"):
+                name = line[6:].strip().decode("utf-8", "replace")
+            elif line.startswith(b"data:"):
+                data.append(line[5:].strip())
+        try:
+            parsed = json.loads(b"\n".join(data)) if data else None
+        except ValueError:
+            parsed = None
+        events.append((name, parsed))
+
+
+_BEFORE_OUTPUT = ("response.created", "response.queued", "response.in_progress")
+
+
+def _stream_rate_error(name: str, data: Any) -> str | None:
+    """흐름의 error 사건이 분당 한도면 그 글(openai 는 이 사건을 상태 코드 없는 APIError 로 던진다), 아니면 None."""
+    if not isinstance(data, dict) or not (name == "error" or data.get("type") == "error"):
+        return None
+    error = data.get("error") if isinstance(data.get("error"), dict) else data
+    return str(error.get("message") or "") if error.get("code") == RATE_CODE else None
 
 
 _GLUE: dict[int, Any] = {}
@@ -309,9 +384,65 @@ def spend_transport(httpx: Any) -> type:
                     self._scan.close()
                     await self._done(self._scan.usage)
 
+    class Replay(httpx.AsyncByteStream):
+        """미리 읽은 조각을 먼저 내고 나머지 흐름을 잇는다."""
+
+        def __init__(self, head: list[bytes], rest, source):
+            self._head, self._rest, self._source = head, rest, source
+
+        async def __aiter__(self):
+            for chunk in self._head:
+                yield chunk
+            if self._rest is not None:
+                async for chunk in self._rest:
+                    yield chunk
+
+        async def aclose(self) -> None:
+            close = getattr(self._source, "aclose", None)
+            if close is not None:
+                await close()
+
     class SpendTransport(httpx.AsyncBaseTransport):
-        def __init__(self, meter: Meter, inner=None, *, sleep=asyncio.sleep):
+        def __init__(self, meter: Meter, inner=None, *, sleep=asyncio.sleep, jitter=None):
             self._meter, self._inner, self._sleep = meter, inner if inner is not None else httpx.AsyncHTTPTransport(), sleep
+            self._jitter = jitter if jitter is not None else (lambda: random.uniform(0.0, 1.0))
+
+        @staticmethod
+        async def _peek(response) -> tuple[list[bytes], Any, str | None]:
+            """흐름의 출력 전 사건들을 읽어 본다 → (읽은 조각, 남은 흐름의 반복자 · 끝났으면 None, 분당 한도 글 · 아니면 None).
+            출력 전(response.created · queued · in_progress)에 error 사건(분당 한도)이 오면 그 부름은 아무것도 내지 않았다. 사건
+            갈래로 끊는다 — created · in_progress 는 응답 객체(지시문 · 도구 정의)를 통째로 실어 둘이면 수십 KB 다(다른 눈 검토 · 바이트
+            상한 64KB 에서는 그 뒤의 한도 사건을 못 봤다). RATE_PEEK_MAX 는 폭주만 막는다. 읽다 끊기면 흐름을 닫고 그대로 던진다."""
+            chunks: list[bytes] = []
+            buffer, size = b"", 0
+            iterator = response.stream.__aiter__()
+            try:
+                while size < RATE_PEEK_MAX:
+                    try:
+                        chunk = await iterator.__anext__()
+                    except StopAsyncIteration:
+                        return chunks, None, None
+                    chunks.append(chunk)
+                    size += len(chunk)
+                    events, buffer = _sse_events(buffer + chunk)
+                    for name, data in events:
+                        if not name and data is None:                  # 주석(「: keep-alive」) · 빈 덩어리
+                            continue
+                        message = _stream_rate_error(name, data)
+                        if message is not None:
+                            return chunks, iterator, message
+                        kind = data.get("type") if isinstance(data, dict) else None
+                        if (name or kind) not in _BEFORE_OUTPUT:
+                            return chunks, iterator, None
+                return chunks, iterator, None
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    close = getattr(iterator, "aclose", None)
+                    if close is not None:
+                        await close()
+                with contextlib.suppress(Exception):
+                    await response.aclose()
+                raise
 
         @staticmethod
         def _clean(request) -> None:
@@ -343,32 +474,55 @@ def spend_transport(httpx: Any) -> type:
             if refused is not None:
                 return httpx.Response(429, json=refused, request=request)
             handed = False
+            waited = 0.0
+            refused = False                # 거절(분당 한도 — 돈이 들지 않았다)을 받고 다시 보내기 전이다
             try:
                 for attempt in range(RATE_TRIES + 1):
+                    refused = False
                     response = await self._inner.handle_async_request(request)
+                    message, wait = None, None
                     if response.status_code < 400:
-                        break
-                    raw = await response.aread()
-                    await response.aclose()
-                    code = error_code(raw)
-                    if response.status_code == 429 and code == "rate_limit_exceeded" and attempt < RATE_TRIES:
-                        await self._sleep(rate_wait(response.headers, attempt))
-                        if self._meter.allow is not None and not self._meter.allow():
-                            # 두 번째 다른 눈 · 4: 기다리는 사이 문이 닫혔다(끄기 · 키 지움 · 장부) — 다시 보내지 않는다(분당 한도 거절은 돈이 들지 않았다)
+                        if "text/event-stream" not in response.headers.get("content-type", ""):
+                            break
+                        # 1.41.1: 200 으로 연 흐름 안의 분당 한도(error 사건) — 출력 전이면 그 부름은 아무것도 내지 않았으니 같은
+                        # 부름을 다시 보낸다(출력이 나온 뒤의 오류는 다시 보내지 않는다 — 같은 출력 · 도구 부름이 두 번 가지 않게)
+                        head, rest, message = await self._peek(response)
+                        if message is None:
+                            stream = Counted(Replay(head, rest, response.stream),
+                                             lambda usage: self._meter.finish_async(ticket, usage, charged=True))
                             handed = True
-                            await self._meter.finish_async(ticket, None, charged=False)
-                            return httpx.Response(429, json=refusal(WORDS["gate"], code=GATE_CODE), request=request)
-                        continue
-                    if code in CREDIT_CODES:
-                        await self._meter.stop_async(code)
-                    handed = True
-                    await self._meter.finish_async(ticket, None, charged=response.status_code >= 500)
-                    return self._plain(response, raw, request)
-                if "text/event-stream" in response.headers.get("content-type", ""):
-                    stream = Counted(response.stream, lambda usage: self._meter.finish_async(ticket, usage, charged=True))
-                    handed = True
-                    return httpx.Response(response.status_code, headers=response.headers, stream=stream, request=request,
-                                          extensions=response.extensions)
+                            return httpx.Response(response.status_code, headers=response.headers, stream=stream, request=request,
+                                                  extensions=response.extensions)
+                        wait = rate_next(response.headers, attempt, message, waited, jitter=self._jitter())
+                        if wait is None:
+                            # 끝까지 안 됐다 — 그 오류를 SDK 에 그대로 넘긴다(classify 가 분당 한도 글로 가른다) · 돈은 들지 않았다
+                            stream = Counted(Replay(head, rest, response.stream),
+                                             lambda usage: self._meter.finish_async(ticket, usage, charged=usage is not None))
+                            handed = True
+                            return httpx.Response(response.status_code, headers=response.headers, stream=stream, request=request,
+                                                  extensions=response.extensions)
+                        refused = True
+                        await response.aclose()
+                    else:
+                        raw = await response.aread()
+                        await response.aclose()
+                        code = error_code(raw)
+                        if response.status_code == 429 and code == RATE_CODE:
+                            wait = rate_next(response.headers, attempt, _error_message(raw), waited, jitter=self._jitter())
+                            refused = wait is not None
+                        if wait is None:
+                            if code in CREDIT_CODES:
+                                await self._meter.stop_async(code)
+                            handed = True
+                            await self._meter.finish_async(ticket, None, charged=response.status_code >= 500)
+                            return self._plain(response, raw, request)
+                    await self._sleep(wait)
+                    waited += wait
+                    if self._meter.allow is not None and not self._meter.allow():
+                        # 두 번째 다른 눈 · 4: 기다리는 사이 문이 닫혔다(끄기 · 키 지움 · 장부) — 다시 보내지 않는다(분당 한도 거절은 돈이 들지 않았다)
+                        handed = True
+                        await self._meter.finish_async(ticket, None, charged=False)
+                        return httpx.Response(429, json=refusal(WORDS["gate"], code=GATE_CODE), request=request)
                 raw = await response.aread()
                 await response.aclose()
                 handed = True
@@ -376,7 +530,8 @@ def spend_transport(httpx: Any) -> type:
                 return self._plain(response, raw, request)
             finally:
                 if not handed:
-                    await self._meter.finish_async(ticket, None, charged=True)      # 보내다 끊겼다 — 미리 잡은 값을 쓴 돈으로
+                    # 보내다 끊겼다 — 미리 잡은 값을 쓴 돈으로. 단 거절을 받고 기다리다 끊긴 것(interrupt · close)은 돈이 들지 않았다
+                    await self._meter.finish_async(ticket, None, charged=not refused)
 
         async def aclose(self) -> None:
             await self._inner.aclose()
@@ -502,6 +657,9 @@ def classify(exc: BaseException) -> tuple[str | None, str]:
             return None, WORDS["gate"]
         if code in CREDIT_CODES:
             return "credits", WORDS["credits"]
+        return None, WORDS["rate"]
+    if status is None and code == RATE_CODE:
+        # 1.41.1: 흐름 안 error 사건의 분당 한도 — openai 는 상태 코드 없는 APIError 로 던진다(전송층이 다시 보내도 안 된 것)
         return None, WORDS["rate"]
     if status == 401:
         return "auth", WORDS["auth"]

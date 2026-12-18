@@ -927,7 +927,7 @@ def _wiki_init(paths, *, fill=True):
     return 0
 
 
-async def _serve(paths, port):
+async def _serve(paths, port, *, crashes: bool = False):
     # 「떠 있나 보기 → 포트 잡기 → 떠 있다고 적기」를 프로젝트마다 한 번에 하나만 한다. 잠금 없이는 serve 둘이 같이 와서 둘 다
     # 「없다」를 보고 떴고, 하나는 server.json 에 없는 숨은 지휘자가 되어 같은 .gaf 를 썼다(11-13 QA 결함-32).
     paths.state_dir.mkdir(parents=True, exist_ok=True)
@@ -937,10 +937,10 @@ async def _serve(paths, port):
         except TimeoutError:
             print("다른 지휘자가 뜨는 중이다 — 잠시 뒤 python -m gaf open 으로 다시 본다", file=sys.stderr)
             return 1
-        return await _serve_locked(paths, port, starting)
+        return await _serve_locked(paths, port, starting, crashes=crashes)
 
 
-async def _serve_locked(paths, port, starting):
+async def _serve_locked(paths, port, starting, *, crashes: bool = False):
     record = read_server(paths)
     if record:
         print("이미 떠 있다: " + str(record.get("url") or f"pid {record.get('pid')} · 포트 {record.get('port')}"))
@@ -950,6 +950,11 @@ async def _serve_locked(paths, port, starting):
         # 12-03 전수 조사 S1(GPT 재검토): 그 지휘자인지 가리지 못한 기록 — 살아 있는 지휘자일 수 있어 둘째를 띄우지 않는다
         print(unknown_server_text(paths, raw), file=sys.stderr)
         return 1
+    if crashes:
+        # 1.41.1: 끄는 기록 없이 꺼진 까닭을 가리게 — 오류 모드를 띄운 셸과 상관없이 정하고(충돌하면 Windows 응용 기록에 남게 · 오류
+        # 상자 없이) 네이티브 충돌의 자리를 .gaf/crash.log 에 쌓는다(12-16 14:12 켜진 프로젝트의 지휘자가 아무 기록 없이 꺼졌다).
+        # 명령으로 뜬 serve 만 한다 — 같은 프로세스에서 이 함수를 부르는 시험의 faulthandler · 오류 모드는 건드리지 않는다.
+        launch.record_crashes(paths, mode=launch.error_mode())
     app = build(paths.root)
     # 1.34.0 B: 프로그램 새 판을 하루 한 번(PC 하나에 한 번) 읽는다 · C1: 서랍 원문 저장소의 최신 판도 같이
     app.conductor.program_check = lambda: newversion.check(others=originals.checks())
@@ -2718,7 +2723,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "pair":
             return _pair(paths)
         if args.command == "serve":
-            return asyncio.run(_serve(paths, args.port))
+            return asyncio.run(_serve(paths, args.port, crashes=True))
         if args.command == "status":
             return _status(paths)
         if args.command == "init":

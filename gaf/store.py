@@ -59,8 +59,12 @@ class Store:
         self._tasks: dict[str, dict] = {}
         self._tasks_unwritten: dict[str, str] = {}       # 파일에 못 쓴 일 번호 → 까닭
         self.task_writes = 0                             # 12-03 GPT 검토 T1-d: 쥔 일 기록이 바뀐 수(지휘자가 기다림 그림을 다시 쓸지 본다)
-        self.seq = max(((_last_record(path, "seq") or {}).get("seq", 0)
-                        for path in self._event_files()), default=0)
+        last = max(((_last_record(path, "seq") or {}) for path in self._event_files()),
+                   key=lambda record: record.get("seq", 0), default={})
+        self.seq = last.get("seq", 0)
+        # 1.41.1: 열 때 사건 기록의 마지막 줄의 때 — 지휘자가 「앞 실행이 언제까지 적었나」로 쓴다. 지휘자를 켜기 전에 서버가 먼저 사건을
+        # 적으므로(공개 문 · 문 포트 오류) 켤 때 읽으면 이번 실행의 것이 된다(다른 눈 검토 1) — seq 를 잡는 같은 읽기에서 쥔다
+        self.opened_last_ts = last.get("ts") if isinstance(last.get("ts"), str) else None
         self._chat_n = (_last_record(paths.chat, "n") or {}).get("n", 0)
         self._inbox_n = (_last_record(self._inbox_log.path, "n") or {}).get("n", 0)
         self._task_counter = (_read_json(self._counter_path) or {}).get("n", 0)

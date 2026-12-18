@@ -15,15 +15,34 @@ import sys
 import time
 import urllib.request
 import webbrowser
+from datetime import datetime
 from pathlib import Path
 
 from .app import check_server, read_server, unknown_server_text
-from . import desktop, preferences, projects, winpath
+from . import __version__, desktop, preferences, projects, winpath
 from .envclean import SESSION_ENV
 from .paths import Paths, file_lock, run_dir
 
 READY_SECONDS = 30                 # 뜨기를 기다리는 시간(초)
 LOG = "serve.log"
+LOG_PREV = "serve.prev.log"       # 1.41.1: 다시 띄우기 바로 앞 실행의 serve.log 한 벌(파이썬 예외로 죽은 자리가 거기 있다)
+# 1.41.1: 지휘자의 네이티브 충돌 자리(faulthandler · 모든 스레드). 실행마다 머리 줄(때 · pid · 판 · 오류 모드)과 실행 번호 줄을 쌓고,
+# 켤 때 CRASH_MAX 를 넘었으면 한 벌(CRASH_PREV)만 남기고 새로 쓴다 — 12-16 14:12 켜진 프로젝트의 지휘자가 아무 기록 없이 꺼졌다
+CRASH_LOG = "crash.log"
+CRASH_PREV = "crash.prev.log"
+CRASH_MAX = 1 << 20
+CRASH_HEAD = "=== "
+# SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX — 디스크 없음 같은 치명 오류 상자와 파일 못 찾음 상자는 끄고, 충돌(GP fault)은
+# Windows 오류 보고에 넘겨 응용 기록(Application Error 1000)에 남긴다. 띄운 셸의 값을 물려받지 않는다(Git Bash 는 0x3 —
+# SEM_NOGPFAULTERRORBOX 가 들어 충돌해도 아무 기록이 없다 · 12-16 실측). 지휘자가 띄우는 세션 · 명령도 이 값을 물려받는다.
+ERROR_MODE = 0x8001
+SERVE_MARK = "--- gaf "                # 1.41.1: serve.log 의 표시 줄 머리 — 한 실행의 몫은 그 번호 줄 다음부터 다음 표시 줄 앞까지다
+SERVE_RUN = SERVE_MARK + "run "        # 띄우기가 띄운 지휘자가 serve.log 에 적는 실행 번호 줄(다음에 켤 때 그 실행의 글을 가린다)
+SERVE_SPAWN = SERVE_MARK + "spawn "    # 옮기지 못해 이어 쓸 때 띄우기가 자식보다 먼저 적는 줄(그 뒤의 글은 앞 실행 몫이 아니다)
+SERVE_SCAN = 4 << 20                   # serve.log 에서 읽는 꼬리(바이트)
+TRACEBACK = "Traceback (most recent call last):"
+_crash_file = None
+_crash_before: tuple[str, int, float] | None = None     # 이번 머리를 적기 전 충돌 기록의 (파일 이름, 크기, 고친 때)
 BREAKAWAY = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
 APP_LOCK_SECONDS = 60
 APP_READY_SECONDS = 15
@@ -200,8 +219,21 @@ def spawn(root, *, popen=subprocess.Popen, keep_order: bool = False):
     options = dict(cwd=str(Path(__file__).resolve().parent.parent), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                    env=env, close_fds=True)
 
+    mode = "wb"
+    try:                                               # 1.41.1: 앞 실행의 serve.log 한 벌을 남긴다
+        os.replace(state / LOG, state / LOG_PREV)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        # 누가 쥐고 있어(꺼진 지휘자가 남긴 자식이 오류 출력을 물려받았다 등) 옮기지 못했다 — 지우지 않고 이어 쓴다(다른 눈 검토 5).
+        # 어느 실행의 글인지는 지휘자가 적는 실행 번호 줄(SERVE_RUN)로 가린다. 2차 재검토 2: 자식을 띄우기 전에 띄우기 표시 줄을 먼저
+        # 적는다 — 다음 실행이 번호 줄을 적기 전에 쓴 글(빌드 · 서버 켜기 · 경고)과 번호 줄 전에 죽은 실행의 글이 앞 실행 몫으로 읽히지 않게
+        mode = "ab"
+        with contextlib.suppress(OSError), (state / LOG).open("ab") as log:
+            log.write(f"{SERVE_SPAWN}{datetime.now().astimezone().isoformat(timespec='seconds')}\n".encode("utf-8"))
+
     def run(**extra):
-        with (state / LOG).open("wb") as log:          # 띄운 쪽은 제 손잡이를 따로 쥔다 — 여기 것은 바로 닫는다
+        with (state / LOG).open(mode) as log:          # 띄운 쪽은 제 손잡이를 따로 쥔다 — 여기 것은 바로 닫는다
             return popen(command, stderr=log, **options, **extra)
 
     if os.name != "nt":
@@ -213,6 +245,202 @@ def spawn(root, *, popen=subprocess.Popen, keep_order: bool = False):
         return run(creationflags=flags | BREAKAWAY)
     except OSError:
         return run(creationflags=flags)
+
+
+def error_mode() -> int | None:
+    """이 지휘자의 Windows 오류 모드를 ERROR_MODE 로 정한다 → 정한 뒤의 값(Windows 밖은 None · 1.41.1 가-3).
+
+    탐침(12-18 · 창 없는 새 무리 · Job 벗어남으로 띄운 python 이 16번지를 객체로 읽어 죽음): 0x3 은 0.5초에 끝나고 기록이 없다 ·
+    0x8001(스스로 정함 · 부모에게서 물려받음 · faulthandler 와 같이)과 0 은 3.8 ~ 4.1초에 끝나며 응용 기록 1000 이 남는다 · 창을 띄운
+    자식도 5.2 ~ 5.6초에 스스로 끝난다 — 어느 꼴에서도 오류 상자는 뜨지 않았다."""
+    if os.name != "nt":
+        return None
+    import ctypes
+
+    kernel = ctypes.WinDLL("kernel32")
+    kernel.SetErrorMode(ERROR_MODE)
+    return int(kernel.GetErrorMode())
+
+
+def record_crashes(paths: Paths, *, mode: int | None = None, enable=None) -> Path | None:
+    """`gaf serve` 가 뜰 때 faulthandler 를 모든 스레드로 켜고 그 출력을 .gaf/crash.log 에 쌓는다 → 그 파일(못 열면 None · 1.41.1 가-1).
+
+    머리 줄 「=== <때> · pid · 판 · 오류 모드 ===」 밑에 지휘자가 켜질 때 실행 번호 줄(crash_run)이 붙는다. 손잡이는 지휘자가 꺼질
+    때까지 쥔다(faulthandler 는 파일 번호로 쓴다)."""
+    global _crash_file, _crash_before
+    import faulthandler
+
+    old, _crash_file, _crash_before = _crash_file, None, None     # 같은 프로세스에서 다시 켜면(시험) 앞 손잡이를 닫아야 옮길 수 있다
+    if old is not None:
+        with contextlib.suppress(OSError):
+            old.close()
+    path = paths.state_dir / CRASH_LOG
+    with contextlib.suppress(OSError):           # 옮기지 못하면(잠김) 이어 쓴다
+        seen = path.stat()
+        name = CRASH_LOG
+        if seen.st_size > CRASH_MAX:
+            os.replace(path, paths.state_dir / CRASH_PREV)
+            name = CRASH_PREV
+        # 다른 눈 검토 4: 이어 쓰기 전의 크기 · 고친 때 — 앞 실행 몫이 언제 마지막으로 적혔나(crash_of)
+        _crash_before = (name, seen.st_size, seen.st_mtime)
+    try:
+        paths.state_dir.mkdir(parents=True, exist_ok=True)
+        handle = path.open("ab", buffering=0)
+    except OSError:
+        return None
+    head = (f"{CRASH_HEAD}{datetime.now().astimezone().isoformat(timespec='seconds')} · pid {os.getpid()} · gaf {__version__}"
+            + (f" · 오류 모드 {mode:#06x}" if mode is not None else "") + " ===\n")
+    try:
+        handle.write(head.encode("utf-8"))
+        (enable or faulthandler.enable)(file=handle, all_threads=True)
+    except (OSError, RuntimeError, ValueError):
+        handle.close()
+        return None
+    _crash_file = handle
+    return path
+
+
+def crash_run(run_id: str) -> None:
+    """켜진 지휘자의 실행 번호를 충돌 기록의 이번 머리 밑에 적는다(충돌 기록을 켜지 않았으면 아무것도 안 한다)."""
+    if _crash_file is not None:
+        with contextlib.suppress(OSError, ValueError):
+            _crash_file.write(f"run {run_id}\n".encode("utf-8"))
+
+
+def crash_of(paths: Paths, run_id: str) -> tuple[Path | None, str, float | None]:
+    """그 실행(run_id)의 충돌 기록 몫 → (그 파일, 머리 · 번호 줄을 뺀 글, 그 몫을 마지막으로 적은 때). 그 실행의 머리가 없으면
+    (None, "", None) — 켜지 않았던 실행.
+
+    적은 때는 이번에 이어 쓰기 전(record_crashes)의 그 파일의 고친 때다 — 그 몫이 그때 파일의 마지막 몫일 때만 안다(아니면 None)."""
+    for name in (CRASH_LOG, CRASH_PREV):
+        path = paths.state_dir / name
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        before = _crash_before if _crash_before is not None and _crash_before[0] == name else None
+        old = data[:before[1]] if before is not None else data
+        sections: list[list[str]] = []
+        for line in data.decode("utf-8", errors="replace").splitlines():
+            if line.startswith(CRASH_HEAD) or not sections:
+                sections.append([])
+            sections[-1].append(line)
+        older = len([line for line in old.decode("utf-8", errors="replace").splitlines() if line.startswith(CRASH_HEAD)])
+        for index, lines in enumerate(sections):
+            if f"run {run_id}" in lines:
+                body = [line for line in lines[1:] if not re.fullmatch(r"run [0-9a-f]{1,40}", line)]
+                last = before is not None and index == older - 1          # 이어 쓰기 전 파일의 마지막 몫
+                return path, "\n".join(body).strip(), (before[2] if last else None)
+    return None, "", None
+
+
+def stderr_is_log(paths: Paths) -> bool:
+    """이 프로세스의 오류 출력이 그 프로젝트의 serve.log 인가(띄우기 spawn 이 띄운 지휘자)."""
+    try:
+        return os.path.samestat(os.fstat(2), os.stat(paths.state_dir / LOG))
+    except (OSError, ValueError):
+        return False
+
+
+def mark_serve_log(paths: Paths, run_id: str) -> bool:
+    """띄우기가 띄운 지휘자면 serve.log 에 실행 번호 줄을 적는다 → 적었나. 다음에 켤 때 serve.log · serve.prev.log 가운데 그 실행의
+    글을 이 줄로 가린다 — 옮기기 실패 · 사이에 낀 실패한 띄우기 · 터미널에서 켠 실행의 글을 잃은 실행 것으로 가리키지 않게(다른 눈 검토 5)."""
+    if not stderr_is_log(paths):
+        return False
+    try:
+        os.write(2, f"{SERVE_RUN}{run_id} · {datetime.now().astimezone().isoformat(timespec='seconds')}\n".encode("utf-8"))
+    except OSError:
+        return False
+    return True
+
+
+def _ends_with_traceback(lines: list[str]) -> bool:
+    """글이 파이썬 traceback 으로 끝나나 — 마지막 「… Traceback (most recent call last):」 머리 뒤가 들여 쓴 줄(자리)과 끝의 예외 줄
+    하나뿐인가(예외 묶음은 모두 들여 쓴다). 예외 줄 뒤로 다른 글이 이어졌으면 도는 동안 찍힌 기록이다."""
+    heads = [index for index, line in enumerate(lines) if line.strip().endswith(TRACEBACK)]
+    if not heads:
+        return False
+    rest = [line for line in lines[heads[-1] + 1:] if line.strip()]
+    return len([line for line in rest if not line.startswith((" ", "\t"))]) <= 1
+
+
+def serve_log_of(paths: Paths, run_id: str) -> tuple[Path | None, bool]:
+    """그 실행(run_id)의 serve.log 몫(그 번호 줄 다음부터 다음 표시 줄 앞까지) → (파일, 꺼짐의 까닭일 오류 글이 있나). 그 실행의 번호 줄이
+    없으면 (None, False).
+
+    오류 글은 「Fatal Python error」가 있거나 그 몫이 traceback 으로 끝날 때만 센다 — 도는 동안 찍힌 asyncio · 스레드 예외 기록을
+    꺼짐의 까닭처럼 가리키지 않게(다른 눈 검토 6)."""
+    mark = f"{SERVE_RUN}{run_id} "
+    for name in (LOG, LOG_PREV):
+        path = paths.state_dir / name
+        try:
+            with path.open("rb") as stream:
+                size = stream.seek(0, os.SEEK_END)
+                stream.seek(max(0, size - SERVE_SCAN))
+                text = stream.read().decode("utf-8", errors="replace")
+        except OSError:
+            continue
+        lines = text.splitlines()
+        starts = [index for index, line in enumerate(lines) if line.startswith(mark)]
+        if not starts:
+            continue
+        part = lines[starts[-1] + 1:]
+        ends = [index for index, line in enumerate(part) if line.startswith(SERVE_MARK)]    # 다음 실행 번호 줄 · 띄우기 표시 줄
+        part = part[:ends[0]] if ends else part
+        return path, any("Fatal Python error" in line for line in part) or _ends_with_traceback(part)
+    return None, False
+
+
+def boot_time() -> float | None:
+    """이 PC 가 켜진 때(초 · 못 읽으면 None) — 끄는 기록 없이 꺼진 지휘자의 까닭을 가린다(지금까지는 대부분 PC 가 다시 켜진 것이었다)."""
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            kernel = ctypes.WinDLL("kernel32")
+            kernel.GetTickCount64.restype = ctypes.c_ulonglong
+            return time.time() - kernel.GetTickCount64() / 1000
+        if hasattr(time, "CLOCK_BOOTTIME"):
+            return time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
+    except (OSError, AttributeError, ValueError):
+        pass
+    return None
+
+
+def logon_time() -> float | None:
+    """이 Windows 로그인 세션이 시작된 때(초 · Windows 밖이나 못 읽으면 None).
+
+    빠른 시작(fast startup)으로 끈 PC 는 켜진 때가 바뀌지 않는다 — 그때도 로그인 세션은 새로 열리므로 같이 본다(로그아웃도 지휘자를 끈다)."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class Info(ctypes.Structure):                  # WTSINFOW
+            _fields_ = [("State", ctypes.c_int), ("SessionId", wintypes.DWORD), *((name, wintypes.DWORD) for name in (
+                "IncomingBytes", "OutgoingBytes", "IncomingFrames", "OutgoingFrames", "IncomingCompressedBytes",
+                "OutgoingCompressedBytes")), ("WinStationName", wintypes.WCHAR * 32), ("Domain", wintypes.WCHAR * 17),
+                ("UserName", wintypes.WCHAR * 21), *((name, ctypes.c_longlong) for name in (
+                    "ConnectTime", "DisconnectTime", "LastInputTime", "LogonTime", "CurrentTime"))]
+
+        wts = ctypes.WinDLL("wtsapi32")
+        wts.WTSQuerySessionInformationW.argtypes = (wintypes.HANDLE, wintypes.DWORD, ctypes.c_int,
+                                                    ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.DWORD))
+        wts.WTSFreeMemory.argtypes = (ctypes.c_void_p,)
+        buffer, size = ctypes.c_void_p(), wintypes.DWORD()
+        # 이 세션(WTS_CURRENT_SESSION) · WTSSessionInfo(24)
+        if not wts.WTSQuerySessionInformationW(None, 0xFFFFFFFF, 24, ctypes.byref(buffer), ctypes.byref(size)):
+            return None
+        try:
+            if size.value < ctypes.sizeof(Info):
+                return None
+            stamp = ctypes.cast(buffer, ctypes.POINTER(Info)).contents.LogonTime
+        finally:
+            wts.WTSFreeMemory(buffer)
+    except (OSError, AttributeError, ValueError):
+        return None
+    return stamp / 1e7 - 11644473600 if stamp > 0 else None       # FILETIME(1601 부터 100ns) → 초
 
 
 def probe(record) -> bool:

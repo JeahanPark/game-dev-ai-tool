@@ -655,6 +655,11 @@ def _previous_run(saved: Any) -> dict | None:
     return None
 
 
+# 1.41.1 2차 재검토 1: 충돌 기록의 그 실행 몫이 「살아남은 예외」인가 — 마지막 사건이 그 몫보다 이만큼(초) 넘게 뒤일 때만(총괄이 정한 값 ·
+# 진짜로 죽을 때 Windows 가 끝내는 동안 잰 3.8 ~ 5.6초에 여유)
+LOST_SURVIVED_SECONDS = 10
+
+
 def _parent_process() -> dict:
     """이 지휘자를 띄운 프로세스의 번호와 실행 파일 이름(12-03 전수 조사 L15 — 누가 다시 켰나).
 
@@ -1955,6 +1960,7 @@ class _Outcome:
     lead_compact: tuple[_LeadTraffic, int | None] | None = None   # 턴 끝에 잔량을 다시 잰 뒤 판정한다
     counted_calls: set[str] = field(default_factory=set)  # 파일별 도구 사건의 원래 호출 번호
     largest_post: int | float | None = None    # 잦음 알림은 턴의 모든 압축 뒤 잔량을 본다
+    last_post: int | float | None = None       # 1.41.1: 이 턴 마지막 압축의 post_tokens(모르면 None) — 새 대화로 닫는 판정
     cost_upper: bool = False                   # 1.36.1: 값이 윗값이다 — 다시 연 세션의 첫 값을 엔진이 가리지 못했다(앞 프로세스의 값이 섞였을 수 있다)
     error_kind: str = ""                       # 1.36.2 ⑨: 실패한 결과에 엔진이 붙인 오류 갈래(Claude AssistantMessage.error · Codex codexErrorInfo)
     owner_refused: bool = False                # 1.38.2: 엔진이 「이 세션은 지금 로그인으로 이어 갈 수 없다」로 멈췄다(OWNER_REFUSALS — 보낸 것 없음)
@@ -2093,6 +2099,7 @@ class _Worker:
     first_turn: bool = True
     compacted: bool = False         # 압축 뒤 첫 글에 인계를 읽으라는 알림을 붙인다(쉬어서 닫혀도 남는다 · 새 대화를 열면 지운다)
     compact_auto: bool = False      # 그 압축은 엔진이 스스로 했다(인계를 새로 적지 못했다 — 알림에 한 줄을 더한다 · 1.35.0 C1)
+    compact_post: float | None = None   # 1.41.1: 엔진이 턴 안에서 한 마지막 압축의 post_tokens(줄인 대화만의 크기 · 모르면 None)
     restore_note: str = ""          # 다른 눈 검토 S5: 검토로 되돌린 것 — 다음 글 머리에 한 번 싣는다(그 글이 닿으면 지운다)
     compact_base: float | None = None   # 마지막 압축 바로 뒤의 문맥 토큰 — 그 대화가 이어지는 동안 든다
     window: _RoleWindow = field(default_factory=_RoleWindow)
@@ -2315,6 +2322,7 @@ class Conductor(rea_host.ReaHost):
         self._closing = False
         self._started_at: float | None = None
         self._run_id = ""                            # 켤 때마다 새로 짓는 실행 번호(12-03 전수 조사 L15 — 켜기 · 끄기 사건과 state.json 의 run)
+        self._jobs_cut = 0                           # 1.41.1: 켤 때 「끊긴 것」으로 적은 배경 일의 수(감시로 다시 뜨는 것은 빼고 · _restore_jobs)
         self._stop_note: dict | None = None          # 끄라는 청의 길 · 조건 — 끄기 사건에 싣는다(12-03 전수 조사 L15)
         # Claude 모델 목록을 마지막으로 읽으러 간 때 — 기본 모델의 창에 막혀 다시 읽는 것은 MODELS_REFRESH_SECONDS 에 한 번(12-03 전수 조사 N5)
         self._models_tried_at: float | None = None
@@ -2370,6 +2378,10 @@ class Conductor(rea_host.ReaHost):
         self.paths.ensure()
         self._started, self._closing = True, False
         self._run_id, self._stop_note = secrets.token_hex(4), None
+        from . import launch
+
+        launch.crash_run(self._run_id)           # 1.41.1: 충돌 기록(serve 가 켰을 때)의 이번 머리 밑에 실행 번호를 적는다
+        launch.mark_serve_log(self.paths, self._run_id)     # 띄우기가 띄웠으면 serve.log 에도 — 다음에 켤 때 이 실행의 글을 가린다
         self._team_queues.clear()                # 팀 줄은 아래 _recover에서 우편과 일 기록으로 다시 만든다.
         self._update = None
         self._update_cancelled = set()
@@ -2487,19 +2499,23 @@ class Conductor(rea_host.ReaHost):
                                max_hops=int(self.config.limits["max_hops"]), clock=self.clock)
         # 12-03 전수 조사 L15: 다시 켜진 까닭을 가리게 실행 번호 · 판 · 명령줄 · 띄운 프로세스 · 앞 실행(제대로 꺼졌나)을 싣는다
         # (12-02 20:52 누가 다시 켰는지 기록으로 알 수 없었다)
+        before = _previous_run(previous.get("run"))
         self.store.emit("conductor.started", pid=os.getpid(), run=self._run_id, version=__version__,
                         argv=[str(arg)[:300] for arg in sys.argv[:16]], parent=_parent_process(),
-                        previous=_previous_run(previous.get("run")))
+                        previous=before)
         self._ignore_work()                      # 1.38.0: 첫 일의 git 읽기(_handle 의 _git_before)보다 먼저 — 일은 _recover 부터 줄에 든다
         self._check_engines()
         self._git_measures = None
-        self._recover()
+        cut_tasks = self._recover()
         # 1.40.0: 누계는 메모리에만 둔다. 다시 켜서 이어 가는 일도 앞 실행에서 거절된 시도의 값은 없다.
         self._git_measures = {}
         self._recover_blocked()
         self._wiki_recover()
         self._program_updated(previous)
         watches = self._restore_jobs(previous.get("jobs"))
+        if before is not None and not before["stopped"]:
+            # 1.41.1: 끊긴 일(_recover · _restore_jobs 가 「끊긴 것」으로 적은 수)까지 본 뒤에 알릴지 정한다
+            self._tell_lost(before["run"], cut_tasks, self._jobs_cut)
         shutil.rmtree(self.paths.state_dir / "research" / "tmp", ignore_errors=True)     # 꺼지며 중단된 조사가 일하던 폴더
         await self._restart_watches(watches)
         self._check_program()                    # 1.34.0 B: 켤 때 하루가 지났으면 새 판을 읽고 · 앞의 올림 결과를 알린다
@@ -2516,6 +2532,89 @@ class Conductor(rea_host.ReaHost):
         if ((reading is None or reading.done()) and "claude" in self._mode_engines()
                 and ("claude" not in self._accounts or not self.known_models("claude"))):
             self._claude_account_task = asyncio.create_task(self._read_claude_account(), name="gaf-claude-account")
+
+    def _tell_lost(self, run: str, cut_tasks: int, cut_jobs: int) -> None:
+        """앞 실행이 끄는 기록 없이 사라졌다 — 사건 conductor.lost 는 늘 남기고, 화면 알림은 까닭을 모를 때만 낸다(1.41.1).
+
+        12-16 14:12 켜진 프로젝트의 지휘자가 아무 기록 없이 꺼져 까닭(네이티브 충돌 · 밖에서 끔 · PC 다시 켜짐)을 가리지 못했다. 보통은
+        프로그램을 켜 둔 채 PC 를 끄므로, 그 사이 PC 가 다시 켜졌거나 다시 로그인했고 · 꺼질 때의 충돌 기록이 없고(그 실행 몫이 있고, 비었거나
+        살아남은 예외뿐이다) · 앞 serve.log 에 오류 글이 없고 · 끊긴 일이 0 이면 알리지 않는다(총괄 결정 — 살아남은 덤프는 꺼진 까닭이 아니다).
+        진단이 켜기를 막지 않게 실패는 error 사건 한 줄로 남긴다. 스스로 다시 켜지는 않는다."""
+        try:
+            self._judge_lost(run, cut_tasks, cut_jobs)
+        except Exception as exc:                  # 다른 눈 검토 7
+            self.store.emit("error", message=f"갑자기 꺼진 앞 실행({run})을 살피지 못했다: {type(exc).__name__}: {exc}"[:300])
+
+    def _judge_lost(self, run: str, cut_tasks: int, cut_jobs: int) -> None:
+        from . import launch
+
+        last_at = self.store.opened_last_ts       # 이번 실행이 무엇을 적기 전(store 를 열 때)의 마지막 사건
+        last = _iso_epoch(last_at, math.inf) if last_at else math.inf
+        last = None if math.isinf(last) else last
+        boot, logon = launch.boot_time(), launch.logon_time()
+        if last is None:
+            restarted: str | bool | None = None
+        elif boot is not None and boot > last:
+            restarted = "boot"
+        elif logon is not None and logon > last:
+            restarted = "logon"
+        elif boot is not None and logon is not None:
+            restarted = False
+        else:
+            restarted = None                     # 빠른 시작으로 끈 PC 는 켜진 때가 그대로라 로그인한 때 없이는 가리지 못한다
+        crash_path, body, written = launch.crash_of(self.paths, run)
+        # 다른 눈 검토 4: faulthandler 는 잡혀서 살아남은 예외도 적는다 — 마지막 사건이 그 몫보다 LOST_SURVIVED_SECONDS 넘게 뒤면(그 뒤로도
+        # 사건이 이어졌다) 충돌로 말하지 않는다. 2차 재검토 1: 다른 스레드에서 진짜로 죽을 때도 Windows 가 끝내는 몇 초 동안 이벤트 루프가
+        # 사건을 더 적는다(launch.error_mode 의 잰 값 3.8 ~ 5.6초) — 그만큼은 충돌로 센다
+        survived = bool(body) and written is not None and last is not None and last - written > LOST_SURVIVED_SECONDS
+        crash = bool(body) and not survived
+        serve_path, serve_error = launch.serve_log_of(self.paths, run)
+        cut = cut_tasks + cut_jobs
+        again = restarted in ("boot", "logon")
+        quiet = again and crash_path is not None and not crash and not serve_error and not cut
+        level = "info" if again and not crash and not serve_error else "warn"
+
+        def at(moment):
+            return None if moment is None else datetime.fromtimestamp(moment).astimezone().isoformat(timespec="seconds")
+
+        def where(path):
+            return None if path is None else path.relative_to(self.paths.root).as_posix()
+
+        def stamp(moment):
+            return datetime.fromtimestamp(moment).strftime("%m-%d %H:%M")
+
+        self.store.emit("conductor.lost", data={
+            "run": run, "last_at": last_at, "boot_at": at(boot), "logon_at": at(logon), "restarted": restarted,
+            "crash_log": where(crash_path), "crash_body": bool(body), "crash_written_at": at(written), "crash": crash,
+            "serve_log": where(serve_path), "serve_error": serve_error, "cut_tasks": cut_tasks, "cut_jobs": cut_jobs,
+            "told": not quiet, "level": None if quiet else level})
+        if quiet:
+            return
+        parts = ["지난번에 프로그램이 갑자기 꺼졌어요" + (f"(마지막 기록 {stamp(last)})." if last is not None else ".")]
+        if crash or serve_error:                 # 파일 자리부터 — 까닭 풀이(PC 가 다시 켜지면 …)는 붙이지 않는다
+            if crash:
+                parts.append(f"충돌 기록은 {where(crash_path)} 에 남아 있어요.")
+            if serve_error:
+                parts.append(f"오류 글은 {where(serve_path)} 에 남아 있어요.")
+            # 2차 재검토 3: 그 사이 다시 켜졌으면 사실만 한 문장 — 도는 중 찍힌 traceback 이 마지막 글이면 재부팅이 가려졌다
+            if restarted == "boot":
+                parts.append(f"그 사이 PC 가 다시 켜지기도 했어요({stamp(boot)}).")
+            elif restarted == "logon":
+                parts.append(f"그 사이 Windows 에 다시 로그인하기도 했어요({stamp(logon)}).")
+        else:
+            if restarted == "boot":
+                parts.append(f"그 사이 PC 가 다시 켜졌어요({stamp(boot)}) — PC 가 다시 켜지면 프로그램도 같이 꺼져요.")
+            elif restarted == "logon":
+                parts.append(f"그 사이 Windows 에 다시 로그인했어요({stamp(logon)}) — 로그아웃하거나 PC 를 껐다 켜면 프로그램도 같이 꺼져요.")
+            elif restarted is False:
+                parts.append("PC 는 그 사이 계속 켜져 있었어요.")
+            else:
+                parts.append("그 사이 PC 가 다시 켜졌는지는 알 수 없어요.")
+            if crash_path is not None:           # 파일에 살아남은 예외 · 도는 중 기록이 있어도 꺼질 때의 것은 없다(2차 재검토 3)
+                parts.append("꺼질 때의 충돌 · 오류 기록은 없어요.")
+        if cut:
+            parts.append(f"하던 일 {cut}개가 끊겼어요.")
+        self._notice(f"lost:{run}", level, " ".join(parts))
 
     def login_targets(self) -> list[str]:
         from . import preferences
@@ -3060,8 +3159,8 @@ class Conductor(rea_host.ReaHost):
             except Exception as exc:  # noqa: BLE001 — 점검이 죽어도 지휘자는 돈다
                 self.store.emit("error", message=f"점검 실패: {type(exc).__name__}: {exc}")
 
-    def _recover(self) -> None:
-        """돌던 일은 중단으로, 확인 안 된 글은 다시 줄에(설계 §6.6)."""
+    def _recover(self) -> int:
+        """돌던 일은 중단으로, 확인 안 된 글은 다시 줄에(설계 §6.6) → 「끊긴 것」으로 적은 일의 수(1.41.1 — 갑자기 꺼진 앞 실행의 알림)."""
         assert self.post is not None
         pending = self.post.pending()
         self._team_queues.clear()
@@ -3143,6 +3242,7 @@ class Conductor(rea_host.ReaHost):
             names = ", ".join(f"{r.get('id')}({r.get('role')} · {_brief(r.get('title'), 40)})" for r in interrupted)
             self._system_chat(f"지휘자가 다시 켜졌어요. 중단된 일: {names}. 필요하면 다시 맡겨 주세요.")
             self._lead_memo.append(f"지휘자가 꺼졌다 켜지면서 이 일들이 중단됐다: {names}. 사람이 다시 하라고 하기 전에는 다시 맡기지 않는다.")
+        return len(interrupted)
 
     def _wiki_enabled(self) -> bool:
         return (self.paths.root / "wiki/index.md").is_file()
@@ -7175,6 +7275,7 @@ class Conductor(rea_host.ReaHost):
                 interrupted.append(text)
                 row["noticed"] = True
         self._prune_jobs()
+        self._jobs_cut = len(interrupted)
         if interrupted:
             names = ", ".join(interrupted)
             self._system_chat("지휘자가 다시 켜졌어요. 중단된 배경 일: " + names)
@@ -10055,8 +10156,17 @@ class Conductor(rea_host.ReaHost):
         w.queue.extendleft(reversed(taken))
         return taken
 
-    async def _renew_compacted(self, w: _Worker) -> bool:
-        if w.role.session == "keep" or not self._large_base(w):
+    async def _renew_compacted(self, w: _Worker, post=None) -> bool:
+        """압축해도 남는 양이 크면 새 대화로 닫는다. post 는 엔진이 턴 안에서 한 마지막 압축의 post_tokens 다 — 숫자면 그것으로만
+        본다(1.41.1). post 는 줄인 대화만의 크기고 잰 값(compact_base)에는 지시문 · 도구까지 든다(켜진 프로젝트의 총괄 · Claude: post
+        7,519 → 잰 문맥 56,612). 지시문 · 도구는 새 대화에도 실리니 새 대화로 줄일 수 있는 것은 대화뿐이다 — 압축이 잘 됐는데
+        (141,819 → 49,242) 턴 끝까지 더 자란 잰 값으로 닫으면 압축에 쓴 값만 버린다. 모르면 지금처럼 잰 값(_large_base)."""
+        if w.role.session == "keep":
+            return False
+        if type(post) in (int, float):
+            if post < self._fresh_above((w.context or {}).get("max")) * COMPACT_RENEW:
+                return False
+        elif not self._large_base(w):
             return False
         # 이후 기준이 바뀌어도 닫기로 한 대화는 다시 열지 않는다. 새 글의 붙임은 _compose가 맡는다.
         self._save_session(w, renew=True)
@@ -10076,11 +10186,13 @@ class Conductor(rea_host.ReaHost):
         keep = w.role.session == "keep"
         if w.compacted:
             if w.compact_auto:
-                await self._renew_compacted(w)
+                await self._renew_compacted(w, w.compact_post)
             return  # 같은 턴에 또 압축하지 않는다.
         if type(tokens) not in (int, float) or not self._over_limit(tokens, window, keep_base=w.compact_base if keep else None):
             return
-        if await self._renew_compacted(w):
+        # 1.41.1 재검토: 같은 물음(지난 압축이 많이 남겼나)은 자리마다 같은 값으로 — 이 대화의 마지막 압축이 엔진의 자동 압축이고
+        # post 를 알면 그것으로 본다(턴 끝에 잰 compact_base 에는 그 턴에서 자란 양이 들어 있다) · 지휘자 압축 뒤 · 모르면 잰 값
+        if await self._renew_compacted(w, w.compact_post):
             return
         if not w.stop_requested:
             # 압축 전에 인계를 적게 한다(총괄 · 역할 모두 — 사용자 「인수인계 문서정리 압축 다시 시작」). 요약에서 빠지는 것이 있어
@@ -10099,7 +10211,7 @@ class Conductor(rea_host.ReaHost):
             if out.compacted and w.session is not None and not w.stop_requested:
                 # 12-03 전수 조사 L2: 인계를 적는 사이 엔진이 스스로 압축했다 — 또 압축하지 않고 줄어든 문맥을 다시 잡는다
                 # (CTC 두 번: 3만 토큰으로 줄어든 대화를 지휘자가 또 압축해 압축 잦음 알림까지 부풀었다)
-                if await self._renew_compacted(w):
+                if await self._renew_compacted(w, out.last_post):
                     return
                 self._save_session(w)        # 자동 압축 뒤의 문맥은 _turn 끝에 이미 한 번 쟀다
                 self._talk(w, "system", text="지휘자: 인계를 적는 사이 엔진이 대화를 압축했어요. 다음 글에서 인계를 읽고 이어 가요")
@@ -10187,7 +10299,7 @@ class Conductor(rea_host.ReaHost):
             before, after = result.get("pre_tokens"), result.get("post_tokens")
             prior = before if type(before) in (int, float) else (w.context or {}).get("tokens")
             sample = self._lead_sample(w, prior) if w.role.lead else None
-            w.compacted, w.compact_auto = True, False
+            w.compacted, w.compact_auto, w.compact_post = True, False, None
             w.compact_base = after if type(after) in (int, float) else None
             await self._after_turn(w, None)                  # 압축 뒤의 문맥을 다시 재고 표시와 함께 한 번만 적는다
             now = (w.context or {}).get("tokens")
@@ -10301,8 +10413,9 @@ class Conductor(rea_host.ReaHost):
                 sample = self._lead_sample(w, (w.context or {}).get("tokens"))
             if w.compact_base is not None:
                 w.lead_traffic.start = int(w.compact_base)
-            if self._large_base(w) or (largest_post is not None
-                                       and largest_post >= self._fresh_above((w.context or {}).get("max")) * COMPACT_RENEW):
+            # 1.41.1: 그 턴 압축의 post 를 알면 post 로만(새 대화로 닫는 판정과 같은 눈) · 모를 때만 잰 값(_large_base)
+            if (largest_post >= self._fresh_above((w.context or {}).get("max")) * COMPACT_RENEW if largest_post is not None
+                    else self._large_base(w)):
                 row["large_at"] = now
         marks = row.get("marks")
         if not isinstance(marks, list) or len(marks) != len(row["times"]):
@@ -11217,7 +11330,7 @@ class Conductor(rea_host.ReaHost):
             if w.role.lead:
                 w.lead_traffic = _LeadTraffic.restore(previous.get("lead_traffic"), previous.get("compact_base"))
             if not candidate:                    # 새 대화다 — 앞 대화의 압축 표시 · 문맥 값은 뜻이 없다
-                w.compacted, w.compact_base, w.compact_auto = False, None, False
+                w.compacted, w.compact_base, w.compact_auto, w.compact_post = False, None, False, None
             else:                                # 이어 연 대화 — 지휘자를 다시 켠 뒤에도 압축 뒤의 바닥 값과 압축 알림을 안다
                 base = previous.get("compact_base")
                 w.compact_base = float(base) if type(base) in (int, float) else None
@@ -12141,6 +12254,7 @@ class Conductor(rea_host.ReaHost):
                     post = data.get("post_tokens")
                     if type(post) in (int, float):
                         out.largest_post = max(post, out.largest_post or 0)
+                    out.last_post = w.compact_post = post if type(post) in (int, float) else None
                     w.compact_base = post if type(post) in (int, float) else None
                     w.compacted, w.compact_auto = True, not w.rolling
                     if w.role.lead and w.compact_base is not None:
