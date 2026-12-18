@@ -162,6 +162,18 @@
       "tests": ["tests/test_rea_setup.py"]
     },
     {
+      "id": "blender", "group": "A", "name": "Blender(외부 도구 — 3D 손보기 · 형식 변환 · 렌더)", "kind": "download",
+      "version": "5.2.6", "pin": "exact",
+      "url": "https://download.blender.org/release/Blender5.2/blender-5.2.6-windows-x64.zip",
+      "top": "blender-5.2.6-windows-x64", "size": 405737032, "unpacked": 945143854, "longest": 168,
+      "sha256": "005457c5228eb777adadc3587a8d8eef864cac730b92001f6cffd1918c1f033e",
+      "source": "https://download.blender.org/release/Blender5.2/blender-5.2.6.sha256", "install": "setup", "login": null,
+      "license": "GPL-3.0-or-later(받아서 불러 쓰기만 — 나눠 주지 않는다)",
+      "note": "설치 · 맞추기 · 지휘자를 켤 때(뒤에서) 각 PC 가 공식 서버에서 받아 ~/.gaf/tools/blender/app 에 푼다(약 406MB · 푼 크기 약 0.95GB · Windows x64) · PC 에 따로 깐 블렌더는 건드리지 않는다 · 판을 올릴 때 unpacked(푼 크기) · longest(묶음 안 가장 긴 경로)도 같이 잰다 — longest 는 파일 경로와 폴더 경로 + 12 가운데 큰 쪽",
+      "check": [{"type": "blender-index", "series": "5.2"}],
+      "tests": ["tests/test_blender.py"]
+    },
+    {
       "id": "tailscale", "group": "A", "name": "Tailscale(폰 · 다른 PC 에서 쓰기)", "kind": "winget",
       "winget": "Tailscale.Tailscale", "version": null, "pin": "none", "sha256": null,
       "source": "https://tailscale.com/download/windows", "install": "person",

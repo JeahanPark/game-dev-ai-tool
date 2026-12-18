@@ -179,6 +179,68 @@ def change_tool(action, name, fields, *, expected=_UNSET) -> list[dict]:
     return updated
 
 
+SEED_FILE = "external-tools-seeded.json"     # 프로그램이 목록에 한 번 넣은 줄의 표식 — 목록 파일 밖(목록의 꼴이 엄격하다) · 받은 폴더 밖
+BLENDER_KEYS = {name_key("blender"), name_key("블렌더")}
+BLENDER_MAKES = "3D 손보기 · 형식 변환 · 렌더"
+# 쓰는 법 — 늘 같은 글이다. 경로를 적지 않는다: 문이 .gaf/ 아래 경로를 막고(scope._gaf_in_command) 줄은 넣은 뒤 고치지 않는다
+# (판 번호도 같은 까닭으로 적지 않는다). `gaf blender <인자…>` 가 받아 둔 블렌더를 인자 그대로 띄운다.
+BLENDER_HOW = ("프로그램이 받아 둔 Blender. 창 없이: gaf blender -b --factory-startup --python-exit-code 1 -P <스크립트.py> -- <인자>"
+               " · 끝 코드가 0 이어도 결과 파일이 생겼는지 확인한다 · 스크립트와 결과는 그 일의 쓰기 범위 안에 둔다")
+
+
+def _seeded(target) -> dict:
+    """표식 파일 → {줄 열쇠: 기록}. 없으면 {} · 꼴이 깨졌으면 ValueError(그때는 다시 넣지도 않는다)."""
+    import json
+    try:
+        data = json.loads(target.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    if (not isinstance(data, dict) or type(data.get("schema")) is not int or data["schema"] != 1
+            or set(data) != {"schema", "seeded"} or not isinstance(data["seeded"], dict)):
+        raise ValueError("표식 파일의 꼴이 깨졌다")
+    return data["seeded"]
+
+
+def seed_blender(exe) -> str:
+    """프로그램이 받아 둔 블렌더를 이 PC 의 외부 도구 목록에 한 번만 넣는다(개발1 의 받기 · 맞추기 · 켤 때가 부른다 — 여러 번 불러도 같다).
+
+    "added" 줄을 넣었다 · "kept" 같은 이름(blender · 블렌더)이 이미 있어 그대로 두고 표식만 남겼다 · "done" 전에 한 번 했다(줄을 뺐어도
+    다시 넣지 않는다) · "skipped" 이번엔 못 했다(세션이 띄운 프로세스 · 실행 파일이 없음 · 목록이나 표식을 못 읽음 · 못 씀 · 잠금을 못 쥠 ·
+    목록이 찼음 — 다음에 다시). 표식은 목록 옆 파일이고 사람의 고침과 같은 잠금 안에서 목록 → 표식 차례로 쓴다 — 그 사이에 죽으면 다음
+    부름이 같은 이름을 보고 "kept" 라 줄은 하나다. run 은 사람만 적는 칸이라 비운다 · terms_checked · ledger 는 그 PC 의 사람이 확인한 날 ·
+    장부가 아니라 비운다."""
+    global _seen
+    if os.environ.get("GAF_SESSION"):
+        return "skipped"
+    try:
+        folder = user_dir()
+        mark = folder / SEED_FILE
+        if "blender" in _seeded(mark):                 # 싸게 — 잠금 없이 표식부터
+            return "done"
+        path = os.path.abspath(exe)
+        if not os.path.isfile(path):
+            return "skipped"
+        tool = {"name": "Blender", "makes": BLENDER_MAKES, "how": BLENDER_HOW, "guide": "", "cost": "none",
+                "terms_checked": "", "ledger": "", "on": True, "run": []}
+        target = folder / TOOL_FILE
+        with file_lock(target):
+            seeded = _seeded(mark)
+            if "blender" in seeded:
+                return "done"
+            rows = _read(target)                       # 못 읽으면 아무것도 쓰지 않는다
+            if any(name_key(r["name"].strip()) in BLENDER_KEYS for r in rows):
+                result = "kept"
+            else:
+                _atomic_json(target, {"schema": 1, "tools": validate_tools(rows + [tool])})
+                _seen = None
+                result = "added"
+            at = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+            _atomic_json(mark, {"schema": 1, "seeded": {**seeded, "blender": {"at": at, "result": result}}})
+        return result
+    except (OSError, ValueError, TypeError, RecursionError):
+        return "skipped"
+
+
 def merged_tools(project_tools, root) -> tuple[list[dict], str]:
     pc, error = read_tools()
     known = {name_key(r["name"]) for r in pc}

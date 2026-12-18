@@ -15471,6 +15471,20 @@ class Conductor(rea_host.ReaHost):
             return "PC 화면에서만 지워요"
         return ""
 
+    def parts_report(self):
+        """1.42.0: 블렌더 뒤 받기 스레드(gaf/blender.py)의 사건을 이 고리로 넘기는 손 — 사건을 적고 화면 상태를 새로 쓴다(외부 도구 목록에
+        넣은 줄이 지휘자를 다시 켜지 않아도 보이게). 고리가 닫힌 뒤에 온 것은 삼킨다. 일 · 배경 일로 세지 않는다."""
+        loop = asyncio.get_running_loop()
+
+        def land(kind: str, data: dict) -> None:
+            self.store.emit(kind, data=data)
+            self._touch()
+
+        def report(kind: str, **data) -> None:
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(land, kind, data)
+        return report
+
     def notice_views(self, *, remote: bool = False) -> list[dict]:
         """화면에 줄 알림 — 못 지우는 알림에는 까닭(hold)을 붙인다.
 

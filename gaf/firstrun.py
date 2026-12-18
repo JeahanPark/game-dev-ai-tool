@@ -260,6 +260,17 @@ def install_parts(*, selected, run, which, version=None, interactive=True, busy=
         why = parts.program_install(part, run=run, which=which, upgrade=upgrade)
         if why:
             missed.append(f"{label}({why})")
+    # 1.42.0(12-18 사용자 「블렌더는 넣어줘」): 블렌더는 그 자리에서 받는다 — 관리자 확인이 없어 사람 없는 설치에서도 받고, 못 받아도 설치를
+    # 멈추지 않는다(나중에 `gaf parts sync` · 지휘자를 켤 때 뒤에서 이어 받는다). 이미 있으면 외부 도구 목록에 한 번 넣기만 본다
+    item, row = found.get("blender"), table.get("blender")
+    if item is not None and row is not None and item.state != "skip":
+        from . import blender
+
+        if item.state != "same":
+            print(f"{row['name']} — {'받는다' if item.state == 'missing' else '올린다'}", flush=True)
+        done = blender.ensure(manual=True, say=lambda text: print(text, flush=True))
+        if not done["ok"]:
+            missed.append(f"Blender({done['error']})")
     return missed
 
 
@@ -486,7 +497,7 @@ def setup(root=None, *, engine=None, non_interactive=False, no_login=False,
         if waiting:
             print("프로그램이 켜지면 화면의 「로그인」 단추를 누른다")
 
-        print("[4/6] 나머지 부품(다른 AI · Pillow · Git · Unity CLI · 옵시디언)")
+        print("[4/6] 나머지 부품(다른 AI · Pillow · Git · Unity CLI · 옵시디언 · Blender)")
         # 1.32.0(12-08 사용자 「내가 컴퓨터를 여러대 쓰는데 어디는 작동되고 어디는 안되고 이러면 안되잖아」): 표의 「설치 때」 부품을 묻지 않고
         # 다 넣는다 — 옵시디언을 묻던 것(1.19.0 F7)도 없앴다. 못 넣은 것은 설치를 멈추지 않고 알리기만 한다(gaf parts sync 가 이어 한다).
         extra = {key: value for key, value in (("busy", busy), ("version", version)) if value is not None}

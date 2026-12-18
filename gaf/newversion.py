@@ -121,7 +121,7 @@ CHUNK = 1 << 16
 _HOSTS = {"api.github.com": ("GitHub", "이"), "github.com": ("GitHub", "이"), "codeload.github.com": ("GitHub", "이"),
           "pypi.org": ("PyPI", "가"), "registry.npmjs.org": ("npm", "이"), "huggingface.co": ("Hugging Face", "가"),
           "nodejs.org": ("nodejs.org", "가"), "api.adoptium.net": ("Adoptium", "이"), "endoflife.date": ("endoflife.date", "가"),
-          "pkgs.tailscale.com": ("Tailscale", "이")}
+          "pkgs.tailscale.com": ("Tailscale", "이"), "download.blender.org": ("Blender", "가")}
 
 
 def _who(url: str) -> tuple[str, str]:

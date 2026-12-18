@@ -96,6 +96,8 @@ def _parser():
             child.add_argument("--tail", type=int, default=50, metavar="N")
         if action == "run":
             child.add_argument("argv", nargs="*", metavar="유니티인자")
+    # 도움말 목록에 보이기만 한다 — main 이 argparse 앞에서 가로채 뒤의 인자를 하나도 풀지 않고 블렌더에 넘긴다(1.42.0)
+    commands.add_parser("blender", add_help=False, help="이 프로그램이 받아 둔 Blender 를 띄운다 — 뒤의 인자를 그대로 넘긴다(세션은 늘 창 없이)")
 
     serve = command("serve", "지휘자와 뷰어를 띄운다")
     serve.add_argument("--port", type=int, default=None, metavar="번호")
@@ -977,6 +979,7 @@ async def _serve_locked(paths, port, starting, *, crashes: bool = False):
         print(projects.UNKNOWN + " — 이 PC 에 정해 둔 포트를 몰라 빈 번호로 띄워요(원격 길이 그 포트로 넘기면 닿지 않아요 · 다음에 켤 때 "
               "다시 봐요)", file=sys.stderr, flush=True)
     saved_port = (projects.row_of(paths.root, saved or []) or {}).get("port", 0)
+    fetch = None
     server = Server(app, port=(app.config.server["port"] or saved_port) if port is None else port,
                     dictation=Dictation(env_key=voice_key, words=lambda: [app.config.project, *app.conductor.roles]))
     if not (paths.role_dir(app.config.lead_role) / "역할.md").is_file() and not has_roles(paths):
@@ -994,6 +997,11 @@ async def _serve_locked(paths, port, starting, *, crashes: bool = False):
         starting.close()                       # 적었다 — 이제 다른 serve 는 「이미 떠 있다」를 본다
         install_commands(app, server.port)
         await app.conductor.start()
+        if crashes:
+            # 1.42.0: 블렌더가 없거나 판이 표와 다르면 뒤에서 받는다 — 이미 쓰는 PC 가 새 판으로 올라온 뒤 받는 길(올림은 PC 프로그램을 맞추지
+            # 않는다). 지휘자 안의 daemon 스레드라 지휘자가 꺼지거나 죽으면 같이 끝난다 · 명령으로 뜬 serve 만(시험 · 임시 사용자 폴더는 걸지 않는다)
+            from . import blender
+            fetch = blender.start_background(app.conductor.parts_report())
         server.watch_public_route()            # 1.28.2: 공개 길 기록과 진짜 Tailscale 설정을 켤 때 · 10분마다 견준다(알리기만)
         if not projects.remember(paths.root, app.config.project, front=not keep_order):      # 이 PC에서 연 프로젝트 목록(프로젝트 밖)
             # 12-03 전수 조사 C10: 목록을 못 읽었으면 덮어쓰지 않고(다른 프로젝트 줄 · 원격 설정을 지키려고) 알리기만 한다
@@ -1001,6 +1009,8 @@ async def _serve_locked(paths, port, starting, *, crashes: bool = False):
         print(server.url, flush=True)
         await server.shutdown.wait()
     finally:
+        if fetch is not None:
+            fetch[1].set()                     # 뒤 받기는 다음 조각에서 그만둔다(기다리지 않는다 — 프로세스가 끝나면 같이 끝난다)
         try:
             await server.stop()
         finally:
@@ -2558,9 +2568,13 @@ def main(argv: list[str] | None = None) -> int:
             stream.reconfigure(encoding=encoding)
         except (AttributeError, OSError, ValueError):
             pass
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["blender"]:
+        # 1.42.0: 받아 둔 블렌더를 그대로 띄운다 — 뒤의 것(-b · -- · -P · --version · --help)을 argparse 가 먹지 않게 먼저 가로챈다
+        from . import blender
+        return blender.run_cli(argv[1:])
     parser = _parser()
     try:
-        argv = list(sys.argv[1:] if argv is None else argv)
         forwarded = None
         if argv[:2] in (["lock", "run"], ["unity", "run"]) and "--" in argv:
             at = argv.index("--")

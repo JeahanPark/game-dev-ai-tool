@@ -329,7 +329,7 @@ def _rea(run, which) -> list[Check]:
 def _part_word(found) -> str:
     name = found.name.split("(", 1)[0]
     if found.state == "missing":
-        return f"{name} 없음"
+        return f"{name} 없음" + (f" — {found.detail}" if found.detail else "")     # 1.42.0: 「받는 중」
     return f"{name} {found.have}(표 {found.want})" + (f" — {found.detail}" if found.detail else "")
 
 
@@ -351,6 +351,21 @@ def _parts(run, which, version) -> list[Check]:
 
 def _parts_fix(off) -> str:
     """고칠 길(1.32.0 다른 눈 검토 2): 파이썬 쪽은 켜진 프로그램이 쓰는 가상 환경이라 끈 뒤에 — PC 프로그램만이면 켜 둔 채로 된다."""
+    from . import blender
+
+    # 1.42.0: 누가 받는 중인 Blender 는 기다리면 된다 — 그때 parts sync 를 치면 「다른 곳에서 받는 중」으로 끝난다
+    # 끈 뒤 맞추는 길이면 덧붙이지 않는다 — 끄면 뒤 받기도 멈추고 그 parts sync 가 Blender 도 받는다
+    waiting = [item for item in off if item.id == blender.PART and item.detail == blender.FETCHING_DETAIL]
+    off = [item for item in off if item not in waiting]
+    wait = "기다리면 된다(Blender 를 받는 중 — 몇 분 뒤 python -m gaf doctor)"
+    if not off:
+        return wait
+    fix, stops = _parts_fix_of(off)
+    return f"{fix} · Blender 는 {wait}" if waiting and not stops else fix
+
+
+def _parts_fix_of(off) -> tuple[str, bool]:
+    """→ (고칠 길, 프로그램을 끈 뒤에 하는 길인가)."""
     from . import parts
 
     try:
@@ -359,10 +374,10 @@ def _parts_fix(off) -> str:
         kinds = {}
     ids = {item.id for item in off}
     if "python" in ids:
-        return "python -m gaf shutdown 으로 프로그램을 끈 뒤 설치.cmd 를 다시 연다"
+        return "python -m gaf shutdown 으로 프로그램을 끈 뒤 설치.cmd 를 다시 연다", True
     if any(kinds.get(part, "pypi") in parts.PYTHON_PARTS for part in ids):
-        return "python -m gaf shutdown 으로 프로그램을 끈 뒤 python -m gaf parts sync"
-    return "python -m gaf parts sync"
+        return "python -m gaf shutdown 으로 프로그램을 끈 뒤 python -m gaf parts sync", True
+    return "python -m gaf parts sync", False
 
 
 def _gpt_api(find_spec) -> Check:

@@ -89,6 +89,18 @@ class Miss(Exception):
 
 
 # ---------------------------------------------------------------- 읽기
+# 글로 읽는 주소 — 블렌더 파일 서버의 판 목록(HTML)만이다. 나머지 주소는 지금처럼 JSON 으로 푼다.
+BLENDER_INDEX = re.compile(r"https://download\.blender\.org/release/Blender[0-9]{1,3}\.[0-9]{1,3}/")
+_MONTHS = {name: number for number, name in enumerate(
+    ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
+
+
+def _decode(url: str, body: bytes):
+    """받은 바이트 → 값. 블렌더 판 목록 주소면 글 그대로 · 아니면 JSON."""
+    text = body.decode("utf-8", "replace")
+    return text if BLENDER_INDEX.fullmatch(url) else json.loads(text)
+
+
 def fetch_json(url: str, *, opener=None):
     """https 로 JSON 하나를 읽는다 → 값 · 못 읽으면 None(막힘 · 404 · 끊김 모두) — 총괄의 도구가 쓴다."""
     if urllib.parse.urlsplit(url).scheme != "https":
@@ -96,7 +108,7 @@ def fetch_json(url: str, *, opener=None):
     try:
         body = newversion.get(url, opener=opener, limit=LIMIT, json_body=urllib.parse.urlsplit(url).hostname == GITHUB_HOST,
                               gzip=True)
-        return json.loads(body.decode("utf-8", "replace"))
+        return _decode(url, body)
     except (newversion.Failed, ValueError, RecursionError):
         return None
 
@@ -261,6 +273,30 @@ def _adoptium(fetch, feature):
     return {"latest": name.removeprefix("jdk-"), "date": _iso_day((data[0].get("binary") or {}).get("updated_at"))} if name else None
 
 
+def _blender_index(fetch, series):
+    """블렌더 파일 서버의 한 줄(예: 5.2) 목록 → 그 줄의 Windows x64 zip 가운데 가장 큰 판과 그 날. 그 줄 밖(5.3)은 보지 않는다(LTS 줄을 지킨다)."""
+    if not isinstance(series, str) or not re.fullmatch(r"[0-9]{1,3}\.[0-9]{1,3}", series):
+        return None
+    text = fetch(f"https://download.blender.org/release/Blender{series}/")
+    if not isinstance(text, str):
+        return None
+    best = None
+    for number, day in re.findall(rf'href="blender-{re.escape(series)}\.([0-9]{{1,4}})-windows-x64\.zip"'
+                                  r'(?:>[^<\n]{0,256}</a>[ \t]{1,64}([0-9]{1,2}-[A-Za-z]{3}-[0-9]{4}))?', text):
+        if best is None or int(number) > best[0]:
+            best = (int(number), day)
+    if best is None:
+        return None
+    date = ""
+    parts = best[1].split("-") if best[1] else []
+    if len(parts) == 3 and parts[1].lower() in _MONTHS:
+        try:
+            date = datetime.date(int(parts[2]), _MONTHS[parts[1].lower()], int(parts[0])).isoformat()
+        except ValueError:
+            date = ""
+    return {"latest": f"{series}.{best[0]}", "date": date}
+
+
 def _endoflife(fetch, product, cycle):
     data = fetch(f"https://endoflife.date/api/{product}.json")
     if not isinstance(data, list):
@@ -314,7 +350,7 @@ def job_key(row: dict, check: dict) -> str:
         target = f"{check.get('repo')}/{check.get('path')}"
     else:
         target = check.get("package") or check.get("repo") or check.get("gist") or check.get("model") or check.get("id") \
-            or check.get("feature") or check.get("line") or ""
+            or check.get("feature") or check.get("line") or check.get("series") or ""
     base = _base(row, check)
     return f"{kind}:{target}" + (f"@{base}" if base else "")
 
@@ -361,6 +397,8 @@ def fetch_fact(row: dict, check: dict, fetch) -> dict | None:
         found = _adoptium(fetch, check["feature"])
     elif kind == "endoflife":
         found = _endoflife(fetch, check["product"], check["cycle"])
+    elif kind == "blender-index":
+        found = _blender_index(fetch, check["series"])
     elif kind == "winget":
         found = _winget(fetch, check["id"])
     elif kind == "tailscale":
@@ -385,6 +423,8 @@ def judge_item(row: dict, check: dict, fact: dict | None) -> dict:
         where = f"{check.get('product')} {check.get('cycle')}"
     elif kind == "tailscale":
         where = "Tailscale"
+    elif kind == "blender-index":
+        where = f"Blender {check.get('series')} 줄"
     result = {"id": row["id"], "group": row.get("group"), "where": where, "current": current, "date": "", **(fact or {"latest": None})}
     if fact is None:
         result["state"] = UNKNOWN
@@ -565,7 +605,7 @@ class Reader:
                 deadline = time.monotonic() + left if self._clock is time.monotonic else None
                 body = newversion.get(url, limit=LIMIT, timeout=min(TIMEOUT, left), json_body=github, gzip=True,
                                       deadline=deadline, received=self.received)
-                value = json.loads(body.decode("utf-8", "replace"))
+                value = _decode(url, body)
         except Exception as error:  # noqa: BLE001 — 무엇이든 그 주소만 못 읽음(다른 눈 검토 M2 — 깊은 JSON 의 RecursionError 도)
             miss = _miss_of(error)
             if github and isinstance(error, newversion.Busy):

@@ -24,7 +24,8 @@
 | `yt-dlp`(영상 정보를 받는 도구) — 레퍼런스 조사에서 YouTube 출처를 켤 때만 | PyPI | Unlicense(공개 도메인). YouTube 를 쓰는 조건은 YouTube 의 약관을 따른다 — 그 약관은 자동 접근을 막는다(승인 카드에 적혀 있다) |
 | `rea-agents` 7.1.0(REA — 게임 빌드를 뜯어보는 분석 도구) — 사람이 REA 를 켤 때만(승인 카드 · `gaf rea on`) | npm 저장소(registry.npmjs.org). 같이 깔리는 선택 부품 Frida 는 설치 스크립트가 미리 지은 파일을 GitHub 릴리스에서 받는다 | MIT(Copyright (c) 2026 morluto). 묶여 오는 것 가운데 `openpgp` 는 LGPL-3.0+ · 선택 부품 `frida` 는 LGPL-2.0 WITH WxWindows-exception-3.1 이다. 7.1.0 에서 새로 들어온 의존 25개(`@napi-rs/lzma` 등)는 MIT · ISC · 0BSD 다. 이 프로그램의 자리(`~/.gaf/tools/rea/`)에만 깔린다 |
 | Node.js 22.24.0 — REA 를 켤 때, 맞는 판의 Node 가 PC 에 없을 때만 | nodejs.org(받은 묶음의 SHA-256 을 nodejs.org 에 적힌 값과 맞춘 뒤 푼다) | MIT 와 묶인 것들의 라이선스(nodejs.org 의 LICENSE). 이 프로그램의 자리(`~/.gaf/tools/node/`)에만 풀고 PC 의 Node 는 건드리지 않는다 |
+| Blender 5.2.6 LTS(외부 도구 — 3D 손보기 · 형식 변환 · 렌더) — 설치 · `gaf parts sync` · 지휘자를 켤 때 | download.blender.org(받은 묶음의 크기 · SHA-256 을 이 프로그램에 적힌 값과 맞춘 뒤 푼다) | GPL-3.0-or-later — 이 프로그램은 블렌더를 나눠 주지 않고 각 PC 가 받아 따로 띄우기만 한다. 이 프로그램의 자리(`~/.gaf/tools/blender/`)에만 풀고 PC 에 따로 깐 블렌더는 건드리지 않는다 |
 
 레퍼런스 조사(1.15.0)가 켰을 때 부르는 바깥 서비스: Reddit 의 글은 공개 아카이브 **Arctic Shift**(`arctic-shift.photon-reddit.com` — 운영자의 안내 「free service, be considerate」 · 이 프로그램은 요청 사이를 3초 두고 조사 하나에 서른 번까지만 부른다)에서, YouTube 의 영상 정보는 yt-dlp 가 YouTube 에서 받는다. 두 곳 다 로그인 · 쿠키 없이 부르고, 받은 글의 권리는 글쓴이와 그 서비스에 있다 — 프로그램은 발췌를 이 PC 의 프로젝트 폴더에만 두고 기본으로 git 에 올리지 않는다.
 
-Claude · Anthropic, ChatGPT · Codex · OpenAI, Obsidian, Tailscale 은 각 회사의 상표다. 이 프로그램은 그 회사들과 관계가 없다.
+Claude · Anthropic, ChatGPT · Codex · OpenAI, Obsidian, Tailscale, Blender 는 각 회사 · 재단의 상표다. 이 프로그램은 그곳들과 관계가 없다.

@@ -293,6 +293,9 @@ def status(*, run=subprocess.run, which=shutil.which, version=importlib.metadata
             if when == "person" and exe is None:
                 state = "skip"
             found.append(Found(each["id"], each["name"], each.get("version"), have, state))
+        elif kind == "download" and when == "setup" and each["id"] == "blender":
+            from . import blender                  # 1.42.0: 프로그램이 받아 두는 블렌더(받은 것을 실행하지 않고 판 파일만 본다)
+            found.append(blender.found(each))
     return found
 
 
@@ -520,6 +523,17 @@ def sync(*, run=subprocess.run, which=shutil.which, version=importlib.metadata.v
     locks: list[Path] = []
     for found in status(run=run, which=which, version=version, path=path):
         each = table[found.id]
+        if each["kind"] == "download" and each.get("install") == "setup" and found.id == "blender":
+            # 1.42.0: 사람이 부른 맞추기는 그 자리에서 받는다(버린 판도) · 같으면 외부 도구 목록에 한 번 넣기만 본다 — 파이썬만 맞출 때는 건너뛴다
+            if only == "python" or found.state == "skip":
+                continue
+            from . import blender
+            if found.state != "same":
+                say(f"{each['name']} — {'받는다' if found.state == 'missing' else '올린다'}")
+            done = blender.ensure(manual=True, say=say)
+            if not done["ok"]:
+                program_failed.append(f"{each['name'].split('(')[0]}({done['error']})")
+            continue
         if found.state in ("same", "skip"):
             continue
         if each["kind"] in PYTHON_PARTS:
