@@ -235,6 +235,13 @@ class PostOffice:
             letter = self._letters.get(letter_id)
             return letter is not None and letter.error is not None
 
+    def received(self, letter_id) -> bool:
+        """받는 세션에 닿은 글인가(1.42.1 — 「앞 일 막힘」 판정). 아직 줄에 있음 · 받지 못하고 닫힘(실패) · 받은 뒤 되돌림은 False.
+        모르는 번호는 True — 기록을 넘길 때 빠지는 글은 받은 글뿐이다(받지 않은 글은 실패한 것까지 남긴다 · _rotate). 메모리의 표 한 칸만 본다."""
+        with self._lock:
+            letter = self._letters.get(letter_id)
+            return letter is None or (letter.acked_at is not None and letter.error is None)
+
     def fail(self, letter_id, error: str) -> None:
         with self._lock:
             self._record("failed", replace(self._get(letter_id), error=error))

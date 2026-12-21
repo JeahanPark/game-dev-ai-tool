@@ -3207,7 +3207,7 @@ class Conductor(rea_host.ReaHost):
                         # 12-03 전수 조사 T4: 팀장이 없거나 꺼졌으면 보통 글처럼 실패로 닫고 알린다(팀 줄에 영영 남지 않게 · 팀원은 배정이 본다)
                         why = "팀장이 없거나 꺼져 있어요"
                         self.post.fail(letter.id, why)
-                        self._close_record(record, "problem", why)
+                        self._close_record(record, "problem", why, reply=None)       # 1.42.1: 알림으로 전한다(회신 글 없음)
                         self._notice(f"post:{letter.id}", "warn", f"팀 줄의 일 {record['id']}({letter.sender} → {team})을 못 맡겼어요: {why}")
                         continue
                     self._titles[record["id"]] = str(record.get("title") or "")
@@ -3225,7 +3225,7 @@ class Conductor(rea_host.ReaHost):
                 why = "받는 역할이 없거나 꺼져 있어요"
                 self.post.fail(letter.id, why)
                 if record is not None:
-                    self._close_record(record, "problem", why)
+                    self._close_record(record, "problem", why, reply=None)           # 1.42.1: 알림으로 전한다(회신 글 없음)
                 self._notice(f"post:{letter.id}", "warn", f"글 {letter.id}({letter.sender} → {letter.to})을 못 전했어요: {why}")
                 continue
             try:
@@ -3238,6 +3238,7 @@ class Conductor(rea_host.ReaHost):
                 self._titles[record["id"]] = str(record.get("title") or "")
             self._enqueue(w, letter)
         self._dispatch_teams()
+        self._settle_replies()                    # 1.42.1: 줄을 다시 만든 뒤 — 거둔 회신은 「줄에 있는 회신」이 아니다
         if interrupted:
             names = ", ".join(f"{r.get('id')}({r.get('role')} · {_brief(r.get('title'), 40)})" for r in interrupted)
             self._system_chat(f"지휘자가 다시 켜졌어요. 중단된 일: {names}. 필요하면 다시 맡겨 주세요.")
@@ -5181,7 +5182,7 @@ class Conductor(rea_host.ReaHost):
         record = self._read_task(letter.ref)
         if record is None or record.get("status") != "queued":
             return
-        self._close_record(record, "problem", why)
+        self._close_record(record, "problem", why, reply=None)                       # 1.42.1: 알림으로 전한다(회신 글 없음)
         self._titles.pop(record["id"], None)
         assigner = self._workers.get(record.get("from"))
         to = assigner.name if assigner is not None and not assigner.role.off and not assigner.role.lead else None
@@ -9818,8 +9819,8 @@ class Conductor(rea_host.ReaHost):
         if w.acked != letter.id and self.post is not None:
             safely(lambda: self.post.fail(letter.id, message))
         if open_task:                            # 결과 글이 가야 총괄이 「일 끝」을 기다리다 멈추지 않는다
-            safely(lambda: self._reply(w, letter, f"# 일 {record['id']} 끝: {record.get('title', '')} — "
-                                                  f"{STATUS_WORDS['problem']}", message, ref=record["id"]))
+            safely(lambda: self._note_reply(record, self._reply(w, letter, f"# 일 {record['id']} 끝: {record.get('title', '')} — "
+                                                                           f"{STATUS_WORDS['problem']}", message, ref=record["id"])))
         elif letter.kind != "task" and w.role.lead:
             safely(lambda: self._system_chat(f"총괄에게 간 글 {letter.id}을 처리하다 지휘자 안에서 오류가 났어요: "
                                              f"{type(exc).__name__}: {exc}"))
@@ -10725,6 +10726,11 @@ class Conductor(rea_host.ReaHost):
                 self._human_no += 1
                 self._poke()
             self._clear_blocked(task)
+            # 1.42.1 D11: 사람이 카드에 답했으면 그 결과는 받은 것이다(회신이 받지 못하고 닫혔어도 — 사람이 보고 정했다). 총괄이 처리한 턴 ·
+            # 다시 켤 때의 낡은 줄 치우기(_clear_blocked)는 우편 상태가 판정한다
+            answered = self._read_task(task)
+            if answered is not None:
+                self._note_reply(answered, None)
             self.store.emit("decision.answered", role=decision["from"], id=decision["id"], question=_brief(decision["first"], 200))
             self._flush_now()
             return {**result, "id": decision["id"]}
@@ -14013,6 +14019,12 @@ class Conductor(rea_host.ReaHost):
                       cost_usd=round(out.cost_usd, 6), usage=dict(out.usage), outside=outside,
                       wrote=list(dict.fromkeys([*out.wrote, *record.get("observed_wrote", [])]))[:50],
                       session=(w.session_id or "")[:8], seconds=round(out.seconds, 1))
+        if status in ("blocked", "problem"):
+            # 1.42.1: 회신 번호는 아래 _reply 뒤에 붙인다(_note_reply). 첫 쓰기부터 「아직 붙이지 않음」("")을 적어 회신 전에 끊겨도 다시 켤 때
+            # 1.42.1 앞의 옛 기록(칸 없음)과 가린다 — 다시 끝맺는 기록에 옛 번호를 남기지 않는다
+            record["reply"] = ""
+        else:
+            record.pop("reply", None)
         self._note_finished(record)
         if out.cost_upper:
             record["cost_upper"] = True             # 1.36.1: 윗값이라고 밝힌다(_Outcome.cost_upper)
@@ -14092,6 +14104,7 @@ class Conductor(rea_host.ReaHost):
         reply = self._reply(w, letter, f"# 일 {record['id']} 끝: {record.get('title', '')} — {STATUS_WORDS[status]}",
                             reply_text, ref=record["id"], outside=outside, wrote=record["wrote"], check=checked, review=reviewed,
                             blocked=self._blocked_eligible(record), notes=reply_notes)
+        self._note_reply(record, reply)
         self._blocked_task_finished(record, reply)
 
     def _made_by_others(self, w: _Worker) -> frozenset[str]:
@@ -14315,8 +14328,9 @@ class Conductor(rea_host.ReaHost):
             self._close_record(record, "problem", text, "no_session")
             self._titles.pop(record["id"], None)
             from .lead_tools import check_line
-            self._reply(w, letter, f"# 일 {record['id']} 끝: {record.get('title', '')} — {STATUS_WORDS['problem']}",
-                        record["result"], ref=record["id"], check=check_line(record))
+            self._note_reply(record, self._reply(w, letter, f"# 일 {record['id']} 끝: {record.get('title', '')} — "
+                                                            f"{STATUS_WORDS['problem']}", record["result"], ref=record["id"],
+                                                 check=check_line(record)))
         elif w.role.lead:
             self._system_chat(f"총괄 세션을 열지 못했어요: {error}")
         else:
@@ -14349,8 +14363,10 @@ class Conductor(rea_host.ReaHost):
         measured, work = self._git_measures.pop(task, None) or (_GitMeasure(), _GitMeasure())
         return {**measured.event(), **work.event("work_git")}
 
-    def _close_record(self, record: dict, status: str, text: str, kind: str = "") -> None:
-        """일을 턴 없이 닫는다. kind 는 「앞 일 막힘」 줄의 까닭 갈래(END_KIND_WORDS — 세션을 열지 못함 등 · R4-7)."""
+    def _close_record(self, record: dict, status: str, text: str, kind: str = "", *, reply: str | None = "") -> None:
+        """일을 턴 없이 닫는다. kind 는 「앞 일 막힘」 줄의 까닭 갈래(END_KIND_WORDS — 세션을 열지 못함 등 · R4-7).
+        reply 는 막힘 · 문제의 결과 회신 글 번호(1.42.1) — "" 는 아직 붙이지 않음(회신을 보내는 곳이 _note_reply 로 붙인다 · 그 전에 넘어지면
+        아무도 받지 않은 것으로 남는다) · None 은 회신 글 없이 알림으로 전한 곳(받은 것)이 분명히 적는다."""
         record.setdefault("verify", "not_run")
         record.update(status=status, finished_at=self._iso(), result=record.get("result") or text)
         self._note_finished(record)
@@ -14358,8 +14374,10 @@ class Conductor(rea_host.ReaHost):
             w = self._workers.get(str(record.get("role")))
             record["ending"] = {"kind": kind, "error": "",
                                 "engine": (w.session_engine or w.role.engine) if w is not None else ""}
+            record["reply"] = reply
         else:
             record.pop("ending", None)
+            record.pop("reply", None)
         self.store.write_task(record)
         self.store.emit("task.finished", role=record.get("role"), task=record.get("id"), status=status,
                         summary=_brief(text, 200), turns=record.get("turns") or 0,
@@ -14376,11 +14394,14 @@ class Conductor(rea_host.ReaHost):
 
     def _last_of(self, record: dict) -> dict:
         # 1.36.2 ⑨: 「앞 일 막힘」 줄의 까닭(why)과 끝난 때(at — 일 기록의 finished_at 이라 다시 켜도 그대로다)
+        # 1.42.1: 막힘 · 문제면 결과 회신 글 번호(reply — 「앞 일 막힘」을 받을 때까지만 · _result_unread). "" 는 아직 붙이지 않음 ·
+        # 칸이 없는 기록(1.42.1 앞에 끝난 일)은 칸을 비워 둔다 — 다시 켤 때 _settle_replies 가 가린다
         w = self._workers.get(str(record.get("role")))
         return {"task": record.get("id"), "title": record.get("title"), "status": record.get("status"),
                 "verify": record.get("verify", "not_run"), "reviewed": bool(record.get("review")),
                 "summary": _brief(record.get("result"), 200), "at": record.get("finished_at"),
-                "why": end_reason(record, w.role.engine if w is not None else "")}
+                "why": end_reason(record, w.role.engine if w is not None else ""),
+                **({"reply": record["reply"]} if record.get("status") in ("blocked", "problem") and "reply" in record else {})}
 
     def _read_task(self, task_id) -> dict | None:
         try:
@@ -15538,7 +15559,7 @@ class Conductor(rea_host.ReaHost):
             status, reason = ("waiting", w.wait_reason) if w.wait_reason and not w.turning else ("working", "")
         elif w.queue:
             status, reason = ("waiting", w.wait_reason) if w.wait_reason else ("working", "")
-        elif w.last is not None and w.last.get("status") in ("blocked", "problem"):
+        elif w.last is not None and w.last.get("status") in ("blocked", "problem") and self._result_unread(w.last):
             status = "blocked"
         else:
             status = "idle"
@@ -15549,6 +15570,56 @@ class Conductor(rea_host.ReaHost):
                       + ("사람의 새 말이 있기 전에는 다른 세션의 글 · 일을 받지 않아요" if w.held_by is None
                          else f"{w.held_by}의 새 글 · 일이나 사람의 새 말이 있기 전에는 다른 역할의 글을 받지 않아요"))
         return status, reason
+
+    def _result_unread(self, last: dict) -> bool:
+        """1.42.1(12-21 사용자 「저렇게 뜨면 … 일이 안끝난것처럼 보이잖아」): 막힘 · 문제로 끝난 일의 결과를 아직 아무도 받지 않았나.
+
+        「앞 일 막힘」은 맡긴 쪽(팀장 · 총괄)이 그 결과를 받을 때까지만이다. 받았다 = 결과 회신 글이 받는 세션에 닿았다(우편의 받음
+        확인 — 되돌리면 다시 받지 않은 것 · 멈춘 총괄의 줄에 서 있기만 한 것은 아직). 맨 위 막힘으로 지켜보기에 올라 있으면 거기서 내려올
+        때까지(총괄이 처리한 턴 · 사람 카드가 닫힐 때). 회신 글 없이 대화 · 알림으로 전한 결과(reply None)는 받은 것이다. 받지 못하고
+        닫힌 회신(실패)은 아무도 받지 않았다 — 그 역할의 다음 일까지 남는다. 역할마다 표 두 칸만 본다(파일 · 우편 전체를 읽지 않는다)."""
+        if last.get("task") in self._blocked_pending:
+            return True
+        letter = last.get("reply", "")
+        if letter is None:
+            return False
+        if not letter:
+            return True                           # 아직 회신을 붙이지 않았다(끝맺는 중) — 옛 규칙 그대로
+        return self.post is None or not self.post.received(letter)
+
+    def _note_reply(self, record: dict, reply: Letter | None) -> None:
+        """1.42.1: 막힘 · 문제로 끝난 일의 결과 회신 글 번호를 일 기록(reply — 다시 켜도 같은 판정)과 역할 줄(last.reply)에 적는다.
+        None 은 회신 글 없이 대화 · 알림으로 전했다는 뜻이다."""
+        if record.get("status") not in ("blocked", "problem"):
+            return
+        record["reply"] = reply.id if reply is not None else None
+        self.store.write_task(record)
+        w = self._workers.get(str(record.get("role")))
+        if w is not None and w.last is not None and w.last.get("task") == record.get("id"):
+            w.last["reply"] = record["reply"]
+        self._touch()
+
+    def _settle_replies(self) -> None:
+        """1.42.1: 다시 켤 때 회신 글 번호를 아직 붙이지 않은 막힘 · 문제 기록을 줄에 있는 그 일의 회신 글(보낸 이 = 그 역할)에 잇는다.
+        (가) 칸이 없는 기록(1.42.1 앞에 끝난 일) — 줄에 회신이 없으면 None(받은 것): 옛 표시를 되살리지 않는다.
+        (나) ""(이 판이 쓴 기록 — 회신 번호를 적기 전에 꺼졌다) — 줄에 회신이 없으면 "" 그대로: 아무도 받지 않았다(그 역할의 다음 일까지 막힘 ·
+        회신을 다시 보내지는 않는다). (다) 번호 · None 은 건드리지 않는다. 붙인 값은 일 기록에도 적는다(다음에 켤 때도 같게). 지켜보기는 따로 본다."""
+        assert self.post is not None
+        waiting = {(letter.ref, letter.sender): letter.id for letter in self.post.pending() if letter.kind == "reply"}
+        for w in self._workers.values():
+            last = w.last
+            if last is None or last.get("status") not in ("blocked", "problem"):
+                continue
+            old = "reply" not in last
+            if not old and last["reply"] != "":
+                continue
+            found = waiting.get((last.get("task"), w.name))
+            last["reply"] = found if found is not None else (None if old else "")
+            record = self._read_task(last.get("task"))
+            if (record is not None and record.get("status") == last.get("status")
+                    and ("reply" not in record or record["reply"] != last["reply"])):
+                record["reply"] = last["reply"]
+                self.store.write_task(record)
 
     def _status_stamp(self, w: _Worker) -> tuple[str, str]:
         key = self._role_status(w)
