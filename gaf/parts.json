@@ -4,7 +4,7 @@
   "parts": [
     {
       "id": "claude-agent-sdk", "group": "A", "name": "Claude SDK(+ 묶인 Claude Code CLI)", "kind": "pypi",
-      "package": "claude-agent-sdk", "version": "0.2.193", "cli": "2.1.346", "pin": "exact", "sha256": null,
+      "package": "claude-agent-sdk", "version": "0.2.201", "cli": "2.1.354", "pin": "exact", "sha256": null,
       "source": "https://pypi.org/project/claude-agent-sdk/", "install": "setup",
       "login": "프로그램 화면의 로그인 단추(각자의 Claude 구독)",
       "license": "MIT(부품) · Claude Code · Claude 사용은 Anthropic 약관과 각자의 구독",
