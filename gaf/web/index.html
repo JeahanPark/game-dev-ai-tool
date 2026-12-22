@@ -1033,7 +1033,8 @@ function liveText(role) {
   if (role.turn_seconds == null) return role.reason || '기다림';
   const elapsed = elapsedSeconds(), idle = Math.floor((role.idle_seconds || 0) + elapsed), total = Math.floor(role.turn_seconds + elapsed);
   // 1분이 넘으면 「3분 10초」 꼴로 — 「190초」보다 한눈에 읽힌다
-  return (total < 60 ? total + '초' : Math.floor(total / 60) + '분 ' + total % 60 + '초') + ' · ' + (role.phase_text || '생각 중') + (idle >= 120 ? ' · ' + minuteAge(idle) + ' 새 움직임 없음' : '');
+  // 1.42.3: 앞은 일한 시간 · 뒤는 지금 하는 것
+  return '일한 지 ' + (total < 60 ? total + '초' : Math.floor(total / 60) + '분 ' + total % 60 + '초') + ' · 지금 ' + (role.phase_text || '생각 중') + (idle >= 120 ? ' · ' + minuteAge(idle) + ' 새 움직임 없음' : '');
 }
 function updateLive() {
   const role = current(), on = !!role && (role.turn_seconds != null || role.status === 'working' || role.status === 'waiting');
